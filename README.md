@@ -1,5 +1,9 @@
 ![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
 
+## WRX branch status
+
+**WRX steering output is disabled on the device.** This branch can identify the donor configuration and record vehicle data. See the [comma 4 tester handoff](tools/car_porting/WRX_TESTING.md) before flashing a WRX for a MADS test.
+
 ## 🌞 What is sunnypilot?
 [sunnypilot](https://github.com/sunnyhaibin/sunnypilot) is a fork of comma.ai's openpilot, an open source driver assistance system. sunnypilot offers the user a unique driving experience for over 300+ supported car makes and models with modified behaviors of driving assist engagements. sunnypilot complies with comma.ai's safety rules as accurately as possible.
 
