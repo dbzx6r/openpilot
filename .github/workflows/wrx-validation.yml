@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  WRX_COMMIT: bd7cfacb7dd1a2848756576a88d95177c084735c
+  WRX_COMMIT: 1ac786e8af8db625cce8ed6509aefe86057d030f
 
 jobs:
   target:
@@ -49,10 +49,13 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends libgles2 libegl1
       - run: ./tools/op.sh build
       - run: ./tools/op.sh test openpilot/sunnypilot/mads/tests
-      - name: Verify the MADS-enabled card persists passive safety
-        run: ./tools/op.sh test openpilot.selfdrive.car.tests.test_car_interfaces.TestCarInterfaces.test_wrx_mads_passive
+      - name: Verify passive card safety and MADS steering state on the bench
+        run: |
+          ./tools/op.sh test -v \
+            openpilot.selfdrive.car.tests.test_car_interfaces.TestCarInterfaces.test_wrx_mads_passive \
+            openpilot.selfdrive.car.tests.test_car_interfaces.TestCarInterfaces.test_wrx_angle_command_uses_mads_lateral_state
       - name: Exercise the generated WRX car interface
-        run: ./tools/op.sh test openpilot/selfdrive/car/tests/test_car_interfaces.py -v -k WRX
+        run: ./tools/op.sh test openpilot/selfdrive/car/tests/test_car_interfaces.py -v -k SUBARU_WRX_2026
 
   subaru:
     name: Subaru interface, fingerprints and safety tests
@@ -74,7 +77,7 @@ jobs:
         working-directory: opendbc_repo
         run: |
           source setup.sh
-          python -m unittest discover -s opendbc/car/subaru/tests
+          python -m unittest discover -v -s opendbc/car/subaru/tests
           python -m unittest opendbc.car.tests.test_fw_fingerprint
       - name: Run Subaru safety tests with UBSan
         working-directory: opendbc_repo
