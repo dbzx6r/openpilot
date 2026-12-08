@@ -5,7 +5,7 @@ from openpilot.common.parameterized import parameterized
 from openpilot.common.fuzzy import capnp_random_dict, fuzzy_test
 from openpilot.common.params import Params
 
-from openpilot.cereal import custom
+from openpilot.cereal import custom, messaging
 from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, gen_empty_fingerprint
 from opendbc.car.car_helpers import interfaces
@@ -23,6 +23,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
 
 MAX_EXAMPLES = int(os.environ.get('MAX_EXAMPLES', '60'))
 ALL_ECUS = tuple(sorted({ecu for ecus in FW_VERSIONS.values() for ecu in ecus} |
@@ -32,11 +33,8 @@ DLC_TO_LEN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
 
 
 class TestCarInterfaces(OpenpilotTestCase):
-  def test_wrx_mads_passive(self):
-    params = Params()
-    params.put_bool("OpenpilotEnabledToggle", True, block=True)
-    params.put_bool("Mads", True, block=True)
-
+  @staticmethod
+  def wrx_manual_interface():
     platform = SUBARU.SUBARU_WRX_2026
     interface = interfaces[platform]
     firmware = [CarParams.CarFw(brand="subaru", ecu=ecu, address=address, fwVersion=versions[0])
@@ -44,12 +42,53 @@ class TestCarInterfaces(OpenpilotTestCase):
     fingerprint = gen_empty_fingerprint()
     cp = interface.get_params(platform, fingerprint, firmware, alpha_long=True, is_release=False, docs=False)
     cp_sp = interface.get_params_sp(cp, platform, fingerprint, firmware, alpha_long=True, is_release_sp=False, docs=False)
+    return interface(cp, cp_sp)
+
+  def test_wrx_mads_passive(self):
+    params = Params()
+    params.put_bool("OpenpilotEnabledToggle", True, block=True)
+    params.put_bool("Mads", True, block=True)
+    ci = self.wrx_manual_interface()
     # Exercise card's normal safety selection and the CarParams consumed by pandad.
-    Car(CI=interface(cp, cp_sp), RI=interface.RadarInterface(cp, cp_sp))
+    Car(CI=ci, RI=ci.RadarInterface(ci.CP, ci.CP_SP))
     with car.CarParams.from_bytes(params.get("CarParams")) as published:
       assert published.alternativeExperience & ALTERNATIVE_EXPERIENCE.ENABLE_MADS
       assert published.passive
       assert [config.safetyModel for config in published.safetyConfigs] == [CarParams.SafetyModel.noOutput]
+
+  def test_wrx_angle_command_uses_mads_lateral_state(self):
+    # Exercise the software handoff from a simulated MADS decision to the controller.
+    # Calling apply directly lets us examine the result without a Panda or sendcan socket.
+    ci = self.wrx_manual_interface()
+    ci.update([])
+    cs = car.CarState(vEgo=10., vEgoRaw=10., steeringAngleDeg=0.)
+    ci.CS.out = cs.as_reader()
+    params = Params()
+    params.put("CarParamsSP", custom.CarParamsSP.new_message().to_bytes(), block=True)
+    controls = ControlsExt(ci.CP, params)
+    sm = messaging.SubMaster(["carState", "selfdriveState", "selfdriveStateSP"])
+    sm.data["carState"] = ci.CS.out
+    assert not sm["selfdriveState"].active
+    assert not sm["carState"].cruiseState.enabled
+
+    cc = car.CarControl(enabled=False, longActive=False)
+    cc.actuators.steeringAngleDeg = 2.
+    cc_sp = custom.CarControlSP.new_message().as_reader()
+    frame = 0
+    for mads_active in (False, True, False):
+      decision = custom.SelfdriveStateSP.new_message()
+      decision.mads.available = True
+      decision.mads.active = mads_active
+      sm.data["selfdriveStateSP"] = decision.as_reader()
+      cc.latActive = controls.get_lat_active(sm)
+      assert cc.latActive == mads_active
+      for _ in range(4):  # Two 50 Hz steering updates cover the handoff and subsequent tracking.
+        actuators, _can_messages = ci.apply(cc.as_reader(), cc_sp, frame * 10_000_000)
+        frame += 1
+      if mads_active:
+        assert 0. < actuators.steeringAngleDeg <= cc.actuators.steeringAngleDeg
+      else:
+        assert actuators.steeringAngleDeg == cs.steeringAngleDeg
 
   @parameterized.expand([(car,) for car in sorted(PLATFORMS)] + [MOCK.MOCK], ids=lambda car_name: car_name)
   @fuzzy_test(max_examples=20)
