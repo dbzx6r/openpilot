@@ -8,7 +8,8 @@ permissions:
   contents: read
 
 env:
-  WRX_COMMIT: 7ed85e78bc96aee2ab45182edc440faa4768146d
+  WRX_COMMIT: 1aaf500bbcae8dc0c6d1ef47f3481bf06e12c1b9
+  WRX_OPENDBC_COMMIT: a86e5a453a4f3e407fd38e12aa4ac79a0fb7fd1a
 
 jobs:
   target:
@@ -56,6 +57,8 @@ jobs:
             openpilot.selfdrive.car.tests.test_car_interfaces.TestCarInterfaces.test_wrx_angle_command_uses_mads_lateral_state
       - name: Exercise the generated WRX car interface
         run: ./tools/op.sh test openpilot/selfdrive/car/tests/test_car_interfaces.py -v -k SUBARU_WRX_2026
+      - name: Verify the saved WRX route evidence fixtures
+        run: ./tools/op.sh test -v tools/car_porting/tests/test_wrx_evidence.py
 
   subaru:
     name: Subaru interface, fingerprints and safety tests
@@ -71,6 +74,7 @@ jobs:
       - name: Check out and verify the vehicle dependency
         run: |
           git submodule update --init --depth=1 opendbc_repo
+          test "$(git rev-parse HEAD:opendbc_repo)" = "$WRX_OPENDBC_COMMIT"
           test "$(git rev-parse HEAD:opendbc_repo)" = "$(git -C opendbc_repo rev-parse HEAD)"
           git -C opendbc_repo log -1 --format='%H %s'
       - name: Run Subaru and firmware matching tests
@@ -83,7 +87,7 @@ jobs:
         working-directory: opendbc_repo
         run: |
           source .venv/bin/activate
-          SAFETY_COVERAGE=0 python -m unittest discover -s opendbc/safety/tests -p 'test_subaru*.py'
+          SAFETY_COVERAGE=0 python -m unittest discover -v -s opendbc/safety/tests -p 'test_subaru*.py'
 
   arm:
     name: Native comma 4 AGNOS build
