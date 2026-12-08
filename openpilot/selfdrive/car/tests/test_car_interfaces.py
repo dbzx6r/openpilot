@@ -3,16 +3,20 @@ import os
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized
 from openpilot.common.fuzzy import capnp_random_dict, fuzzy_test
+from openpilot.common.params import Params
 
 from openpilot.cereal import custom
 from opendbc.car.structs import car
-from opendbc.car import DT_CTRL
+from opendbc.car import DT_CTRL, gen_empty_fingerprint
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.fingerprints import FW_VERSIONS
 from opendbc.car.fw_versions import FW_QUERY_CONFIGS
 from opendbc.car.structs import CarParams
 from opendbc.car.mock.values import CAR as MOCK
+from opendbc.car.subaru.values import CAR as SUBARU
 from opendbc.car.values import PLATFORMS
+from opendbc.safety import ALTERNATIVE_EXPERIENCE
+from openpilot.selfdrive.car.card import Car
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -28,6 +32,25 @@ DLC_TO_LEN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
 
 
 class TestCarInterfaces(OpenpilotTestCase):
+  def test_wrx_mads_passive(self):
+    params = Params()
+    params.put_bool("OpenpilotEnabledToggle", True, block=True)
+    params.put_bool("Mads", True, block=True)
+
+    platform = SUBARU.SUBARU_WRX_2026
+    interface = interfaces[platform]
+    firmware = [CarParams.CarFw(brand="subaru", ecu=ecu, address=address, fwVersion=versions[0])
+                for (ecu, address, _), versions in FW_VERSIONS[platform].items()]
+    fingerprint = gen_empty_fingerprint()
+    cp = interface.get_params(platform, fingerprint, firmware, alpha_long=True, is_release=False, docs=False)
+    cp_sp = interface.get_params_sp(cp, platform, fingerprint, firmware, alpha_long=True, is_release_sp=False, docs=False)
+    # Exercise card's normal safety selection and the CarParams consumed by pandad.
+    Car(CI=interface(cp, cp_sp), RI=interface.RadarInterface(cp, cp_sp))
+    with car.CarParams.from_bytes(params.get("CarParams")) as published:
+      assert published.alternativeExperience & ALTERNATIVE_EXPERIENCE.ENABLE_MADS
+      assert published.passive
+      assert [config.safetyModel for config in published.safetyConfigs] == [CarParams.SafetyModel.noOutput]
+
   @parameterized.expand([(car,) for car in sorted(PLATFORMS)] + [MOCK.MOCK], ids=lambda car_name: car_name)
   @fuzzy_test(max_examples=20)
   def test_car_interfaces(self, car_name, fuzzy):
