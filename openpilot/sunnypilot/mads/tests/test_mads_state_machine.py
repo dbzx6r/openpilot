@@ -4,7 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-
+from unittest.mock import patch
 
 from openpilot.cereal import custom
 from openpilot.common.realtime import DT_CTRL
@@ -42,6 +42,9 @@ class MockMADS:
 
 class TestMADSStateMachine(OpenpilotTestCase):
   def setup_method(self):
+    # make_event replaces the lkasEnable entry with synthetic event types. Restore
+    # the normal mapping after each case, including when a test fails.
+    self.enterContext(patch.dict(EVENTS_SP))
     mocker = self._fixture("mocker")
     self.mads = MockMADS(mocker)
     self.state_machine = StateMachine(self.mads)

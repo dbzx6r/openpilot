@@ -130,7 +130,8 @@ class TestWrxMadsSpeedCutoff(OpenpilotTestCase):
     run_frames(mads, sd, cs)
     assert mads.state_machine.state == State.disabled
     cs.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.lkas, pressed=True)]
-    run_frames(mads, sd, cs)
+    mads.update(cs)
+    assert sd.events_sp.has(EventNameSP.lkasEnable) and sd.events_sp.contains(ET.ENABLE)
     assert mads.active and mads.enabled
     assert mads.state_machine.state == State.enabled
 
