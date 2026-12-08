@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  WRX_COMMIT: 8fefe65d96c7650ac445d53e7f996540663161be
+  WRX_COMMIT: 7ed85e78bc96aee2ab45182edc440faa4768146d
 
 jobs:
   target:
