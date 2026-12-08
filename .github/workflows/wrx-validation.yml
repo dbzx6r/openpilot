@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  WRX_COMMIT: 1ac786e8af8db625cce8ed6509aefe86057d030f
+  WRX_COMMIT: 8fefe65d96c7650ac445d53e7f996540663161be
 
 jobs:
   target:
@@ -48,7 +48,7 @@ jobs:
       - run: ./tools/op.sh setup
       - run: sudo apt-get install -y --no-install-recommends libgles2 libegl1
       - run: ./tools/op.sh build
-      - run: ./tools/op.sh test openpilot/sunnypilot/mads/tests
+      - run: ./tools/op.sh test -v openpilot/sunnypilot/mads/tests
       - name: Verify passive card safety and MADS steering state on the bench
         run: |
           ./tools/op.sh test -v \
