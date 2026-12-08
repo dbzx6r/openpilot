@@ -42,7 +42,16 @@ class StateMachine:
   def check_contains_in_list(self) -> bool:
     return bool(self._events.contains_in_list(GEARS_ALLOW_PAUSED) or self._events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT))
 
-  def update(self):
+  def update(self, *, steering_available: bool = True):
+    if not steering_available:
+      # Neither an ACC/button enable nor a silent resume from paused can take
+      # precedence over a loss of steering availability.
+      if self.state != State.disabled:
+        self._events_sp.add(EventNameSP.manualSteeringRequired)
+        self.ss_state_machine.current_alert_types.append(ET.USER_DISABLE)
+      self.state = State.disabled
+      return False, False
+
     # soft disable timer and current alert types are from the state machine of openpilot
     # decrement the soft disable timer at every step, as it's reset on
     # entrance in SOFT_DISABLING state

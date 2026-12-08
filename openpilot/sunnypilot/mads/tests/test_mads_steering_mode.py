@@ -9,7 +9,8 @@ from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import log, custom
 from opendbc.car import structs
-from openpilot.selfdrive.selfdrived.events import Events
+from opendbc.car.subaru.values import CAR as SUBARU
+from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
@@ -77,6 +78,61 @@ def run_frames(mads, sd, cs, n=1):
     sd.CS_prev = cs
     sd.events.clear()
     sd.events_sp.clear()
+
+
+class TestWrxMadsSpeedCutoff(OpenpilotTestCase):
+  @parameterized.expand([(State.enabled, "vEgo"), (State.paused, "vEgoRaw"), (State.overriding, "vEgoRaw"),
+                         (State.softDisabling, "vEgo")], names=["state", "speed"])
+  def test_disables_and_requires_fresh_engagement(self, mocker, state, speed):
+    mads, sd = make_mads(mocker, MadsSteeringModeOnBrake.PAUSE)
+    sd.CP.brand = "subaru"
+    sd.CP.carFingerprint = SUBARU.SUBARU_WRX_2026
+    sd.CP.minSteerSpeed = SUBARU.SUBARU_WRX_2026.config.specs.minSteerSpeed
+    sd.state_machine.current_alert_types = []
+    sd.enabled = True  # factory ACC remains engaged throughout
+    mads.state_machine.state = state
+    mads.enabled = True
+    mads.active = state != State.paused
+    mads.unified_engagement_mode = mads.main_enabled_toggle = True
+
+    cs = make_car_state(v_ego=10.0)
+    cs.vEgoRaw = 10.0
+    setattr(cs, speed, sd.CP.minSteerSpeed)
+    cs.cruiseState.enabled = True
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.lkas, pressed=True)]
+    sd.CS_prev.cruiseState.available = False
+    sd.events.add(EventName.pcmEnable)
+    sd.events.add(EventName.speedTooLow)
+    mads.update(cs)
+    assert mads.state_machine.state == State.disabled
+    assert not mads.active and not mads.enabled
+    assert sd.events_sp.has(EventNameSP.manualSteeringRequired)
+    assert ET.USER_DISABLE in sd.state_machine.current_alert_types
+    assert not sd.events_sp.has(EventNameSP.lkasEnable)
+    assert sd.events.has(EventName.pcmEnable) and sd.events.has(EventName.speedTooLow)
+    assert sd.enabled and cs.cruiseState.enabled
+
+    # A new engagement event while still at the cutoff must also be rejected;
+    # the steering takeover alert should fire only on the original transition.
+    sd.CS_prev = cs
+    sd.events_sp.clear()
+    sd.state_machine.current_alert_types.clear()
+    mads.update(cs)
+    assert mads.state_machine.state == State.disabled
+    assert not sd.events_sp.has(EventNameSP.manualSteeringRequired)
+    assert ET.USER_DISABLE not in sd.state_machine.current_alert_types
+
+    # ACC staying on as speed recovers is not a fresh engagement edge.
+    sd.events.clear()
+    cs = make_car_state(v_ego=10.0)
+    cs.vEgoRaw = 10.0
+    cs.cruiseState.enabled = True
+    run_frames(mads, sd, cs)
+    assert mads.state_machine.state == State.disabled
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.lkas, pressed=True)]
+    run_frames(mads, sd, cs)
+    assert mads.active and mads.enabled
+    assert mads.state_machine.state == State.enabled
 
 
 # should_silent_lkas_enable across all modes

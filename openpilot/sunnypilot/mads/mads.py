@@ -9,6 +9,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
+from opendbc.car.subaru.values import CAR as SUBARU, wrx_above_min_steer_speed
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
 from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
@@ -213,10 +214,14 @@ class ModularAssistiveDrivingSystem:
 
     self.data_sample()
 
-    self.update_events(CS)
+    # A WRX speed cutoff ends lateral assist even if ACC stays engaged. Leave
+    # stock engagement and safety events intact while lateral assist is unavailable.
+    steering_available = self.CP.carFingerprint != SUBARU.SUBARU_WRX_2026 or wrx_above_min_steer_speed(self.CP, CS)
+    if steering_available:
+      self.update_events(CS)
 
     if not self.CP.passive and self.selfdrive.initialized:
-      self.enabled, self.active = self.state_machine.update()
+      self.enabled, self.active = self.state_machine.update(steering_available=steering_available)
 
     # Copy of previous SelfdriveD states for MADS events handling
     self.selfdrive.enabled_prev = self.selfdrive.enabled
