@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  WRX_COMMIT: pending
+  WRX_COMMIT: bd7cfacb7dd1a2848756576a88d95177c084735c
 
 jobs:
   target:
