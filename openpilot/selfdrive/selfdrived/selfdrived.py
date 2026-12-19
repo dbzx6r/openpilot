@@ -7,6 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import WRX_CARS
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -586,6 +587,10 @@ class SelfdriveD:
       clear_event_types.add(ET.WARNING)
     if self.enabled or (ET.NO_ENTRY not in (c := self.state_machine.current_alert_types) and (ET.ENABLE in c or ET.USER_DISABLE in c)):
       clear_event_types.add(ET.NO_ENTRY)
+    # EyeSight can request steering within the engagement chime's 200 ms
+    # lifetime. Do not let that higher-priority chime mask the takeover alert.
+    if self.CP.carFingerprint in WRX_CARS and self.events_sp.has(custom.OnroadEventSP.EventName.manualSteeringRequired):
+      clear_event_types.add(ET.ENABLE)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
     callback_args = [self.CP, CS, self.sm, self.is_metric,

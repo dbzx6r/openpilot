@@ -105,6 +105,52 @@ class TestWrxMads(unittest.TestCase):
         alerts = self.sd.events_sp.create_alerts(self.sd.state_machine.current_alert_types)
         self.assertTrue(any(a.alert_type == "manualSteeringRequired/userDisable" for a in alerts))
 
+  def test_eyesight_selected_before_acc(self):
+    # The camera can be selected before its first request. Clearing the
+    # display while it is still requesting must not create a new start.
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 14):
+      selection = 1 if i in (3, 4) else 2 if i == 5 else 0
+      sample = self.wrx_sample(i, main=i >= 2, cancel=i in (2, 11), acc=4 <= i <= 10 or i == 13,
+                               selection=selection, camera=5 <= i <= 8, brake=False)
+      cs, _ = self.ci.update([sample])
+      self.assertEqual(cs.invalidLkasSetting, 3 <= i <= 5)
+      self.assertEqual(cs.stockLkas, 5 <= i <= 8)
+      self.assertEqual(self.step(cs), i == 13, i)
+      self.assertEqual(self.sd.enabled, i == 13, i)
+
+  def test_eyesight_selection_during_braking(self):
+    # Remain Active applies to the brake alone. EyeSight selection ends
+    # lateral assistance even if no camera torque or angle request follows.
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 11):
+      sample = self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=i == 4, brake=5 <= i <= 8, selection=int(i == 6))
+      cs, _ = self.ci.update([sample])
+      self.assertFalse(cs.stockLkas)
+      self.assertEqual(self.step(cs), i in (4, 5), i)
+      self.assertEqual(self.mads.enabled, i in (4, 5), i)
+
+  def test_eyesight_selection_cleared_within_batch(self):
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in (1, 2, 3, 4, 6, 7):
+      batch = [self.wrx_sample(5, main=True, acc=True, brake=False, selection=1)] if i == 6 else []
+      batch.append(self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=i >= 4, brake=False))
+      cs, _ = self.ci.update(batch)
+      self.assertEqual(cs.invalidLkasSetting, i == 6)
+      self.assertEqual(self.step(cs), i == 4, i)
+      self.assertEqual(self.sd.events_sp.has(EventNameSP.manualSteeringRequired), i == 6)
+
+  def test_dashboard_confirmation_never_retries_main(self):
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 10):
+      # Main status and display can lag the first cancel indication. A
+      # subsequent dashboard fault and recovery must not retrigger MADS.
+      dash = {"Cruise_On": 1, "Display_Own_Car": i >= 4, "Cruise_Fault": i == 7}
+      cs, _ = self.ci.update([self.wrx_sample(i, main=i >= 3, cancel=2 <= i <= 5, brake=False, dashboard=dash)])
+      self.assertEqual(cs.accFaulted, i == 7, i)
+      self.assertFalse(self.step(cs), i)
+      self.assertFalse(self.sd.enabled)
+
   def test_unified_brake_after_acc_drops(self):
     # Synthetic extension of the recorded ACC start. A brake press alone
     # follows the selected policy. Cancel during the hold always wins.
@@ -204,7 +250,7 @@ class TestWrxMads(unittest.TestCase):
           states.append(self.step(cs))
         self.assertEqual(states, expected)
 
-  def wrx_sample(self, frame, *, main, brake, acc=False, cancel=False, camera=False):
+  def wrx_sample(self, frame, *, main, brake, acc=False, cancel=False, camera=False, selection=0, dashboard=None):
     values = {
       (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
       (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
@@ -213,7 +259,8 @@ class TestWrxMads(unittest.TestCase):
       (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": cancel},
       (CanBus.alt, "Brake_Status"): {"Brake": brake},
       (CanBus.alt, "Wheel_Speeds"): dict.fromkeys(("FL", "FR", "RL", "RR"), 40),
-      (CanBus.camera, "ES_DashStatus"): {"Cruise_On": 1},
+      (CanBus.camera, "ES_DashStatus"): {"Cruise_On": 1, "Display_Own_Car": 1} if dashboard is None else dashboard,
+      (CanBus.camera, "ES_LKAS_State"): {"LKAS_Dash_State": selection},
       (CanBus.camera, "ES_LKAS_ANGLE"): {"LKAS_Request": camera},
     }
     frames = [self.pack(msg.name, parser.bus, values.get((parser.bus, msg.name), {}))

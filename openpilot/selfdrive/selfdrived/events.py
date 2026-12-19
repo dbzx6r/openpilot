@@ -4,6 +4,7 @@ import os
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import WRX_CARS
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
@@ -206,6 +207,8 @@ def invalid_lkas_setting_alert(CP: car.CarParams, CS: car.CarState, sm: messagin
     text = "Enable your car's LKAS to engage"
   elif CP.brand == "nissan":
     text = "Disable your car's stock LKAS to engage"
+  elif CP.carFingerprint in WRX_CARS:
+    text = "EyeSight lane centering selected"
   return NormalPermanentAlert("Invalid LKAS setting", text)
 
 
