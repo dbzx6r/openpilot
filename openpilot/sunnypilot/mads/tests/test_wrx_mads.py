@@ -99,7 +99,9 @@ class TestWrxMads(unittest.TestCase):
     self.ci.CS.update(self.ci.can_parsers)
     for i in range(1, 12):
       values = {
-        (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": i >= 3},
+        (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
+        (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
+        (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": i >= 3, "Cruise_Cancel": i == 3},
         (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": i == 3},
         (CanBus.alt, "Brake_Status"): {"Brake": 5 <= i <= 8},
         (CanBus.alt, "Wheel_Speeds"): dict.fromkeys(("FL", "FR", "RL", "RR"), 40),
@@ -110,7 +112,8 @@ class TestWrxMads(unittest.TestCase):
       cs, _ = self.ci.update([(i * 50_000_000, frames)])
       self.assertTrue(cs.canValid)
       self.assertFalse(cs.standstill)
-      self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.unknown)
+      self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.drive)
+      self.assertEqual(cs.stockLkas, i == 7)
       self.assertEqual(cs.cruiseState.available, i >= 3)
       self.assertFalse(cs.cruiseState.enabled)
       self.assertEqual(cs.brakePressed, 5 <= i <= 8)
