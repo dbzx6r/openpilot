@@ -6,7 +6,7 @@ Three comma 4 sessions on stock-based 548445f covered 14 full log segments. Time
 
 The first session showed a clutch transition at 380.104 s near 25 mph. Lateral control dropped at 380.107 s. The manual gearbox passed through neutral. EyeSight continued to report active cruise on bus 1 (ES_Status). From 380.114 to 386.354 s the controller requested 625 ES_Distance cancels on bus 1, sharing identifier 0x221 with EyeSight. The CAN controller reported bit errors, error-passive operation and three additional core resets. CAN became invalid at 385.755 s. ACC reported a fault at 386.305 s and the steering error bit rose at 386.465 s. There was no increase in the Panda transmit rejection count during this episode.
 
-This sequence implicates competing transmissions. It cannot establish the electrical cause or rule out wiring issues. The final session included three lateral engagements with no injected cancels, no further increase in bus 1 errors after identification and no equivalent steering fault. Panda blocked two angle frames at disengagement. Keep the permission checks.
+This sequence implicates competing transmissions. It cannot establish the electrical cause or rule out wiring issues. The final session included three lateral engagements with no injected cancels, no further increase in bus 1 errors after identification and no equivalent steering fault. Panda blocked two angle frames at disengagement. Keep the permission checks. A received ES_Distance cancel rose about 59 ms before the first of those ACC drops and in the same packet batch as the second. Treat this as an early inhibit on the 2024, never as a button press or authority to engage.
 
 ## Restart
 
