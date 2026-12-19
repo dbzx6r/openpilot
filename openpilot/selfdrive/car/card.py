@@ -18,6 +18,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
+from opendbc.car.subaru.values import WRX_CARS
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -188,10 +189,14 @@ class Car:
     """carState update loop, driven by can"""
 
     can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
-    can_list = can_capnp_to_list(can_strs)
+    # A failed Panda receive can contain a prefix of decoded frames. Do
+    # not use partial WRX updates or hide them behind a later good event.
+    can_list = can_capnp_to_list(can_strs, skip_invalid=self.CP.carFingerprint in WRX_CARS)
 
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
+    if len(can_list) != len(can_strs):
+      CS.canValid = False
     CS_SP = convert_to_capnp(CS_SP)
 
     # Update radar tracks from CAN
@@ -199,14 +204,14 @@ class Car:
 
     self.sm.update(0)
 
-    can_rcv_valid = len(can_strs) > 0
+    can_rcv_valid = len(can_list) > 0
 
     # Check for CAN timeout
     if not can_rcv_valid:
       self.can_rcv_cum_timeout_counter += 1
 
     if can_rcv_valid and REPLAY:
-      self.can_log_mono_time = messaging.log_from_bytes(can_strs[0]).logMonoTime
+      self.can_log_mono_time = can_list[0][0]
 
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, self.sm['longitudinalPlanSP'])
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric)

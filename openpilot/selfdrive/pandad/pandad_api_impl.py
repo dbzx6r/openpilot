@@ -57,12 +57,13 @@ def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True):
   return dat.to_bytes()
 
 
-def can_capnp_to_list(strings, msgtype='can'):
+def can_capnp_to_list(strings, msgtype='can', *, skip_invalid=False):
   """Convert Cap'n Proto serialized bytes to list of CAN messages.
 
   Args:
     strings: Tuple/list of serialized Cap'n Proto bytes
     msgtype: 'can' or 'sendcan'
+    skip_invalid: Omit events marked invalid, even if they contain partial data
 
   Returns:
     List of tuples [(nanos, [(address, data, src), ...]), ...]
@@ -72,6 +73,8 @@ def can_capnp_to_list(strings, msgtype='can'):
 
   for s in strings:
     with log.Event.from_bytes(s, traversal_limit_in_words=NO_TRAVERSAL_LIMIT) as event:
+      if skip_invalid and not event.valid:
+        continue
       frames = getattr(event, msgtype)
 
       # Cache schema fields on first frame for faster access
