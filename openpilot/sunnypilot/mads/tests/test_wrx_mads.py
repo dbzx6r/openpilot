@@ -12,6 +12,7 @@ from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR, DBC, CanBus
+from opendbc.car.subaru.wrx_cruise import CruiseOutcome
 from openpilot.cereal import custom, log
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.selfdrived.events import ET, Events
@@ -239,13 +240,31 @@ class TestWrxMads(unittest.TestCase):
             self.assertEqual(active, i == 9, i)
             self.assertEqual(self.mads.enabled, i == 9, i)
 
-  def test_pause_does_not_start_from_main_during_braking(self):
-    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
-    for i in range(10):
-      cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=1 <= i <= 4)
-      cs.cruiseState.available = 2 <= i <= 6 or i >= 8
-      self.assertEqual(self.step(cs), i >= 8, i)
-      self.assertEqual(self.mads.enabled, i >= 8, i)
+  def test_no_new_session_from_main_during_braking(self):
+    for mode in (MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.REMAIN_ACTIVE):
+      self.mads.steering_mode_on_brake = mode
+      for pressed_at in (1, 2):
+        with self.subTest(mode=mode, pressed_at=pressed_at):
+          for i in range(11):
+            cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=pressed_at <= i <= 4)
+            cs.cruiseState.available = 2 <= i <= 6 or 8 <= i < 10
+            self.assertEqual(self.step(cs), 8 <= i < 10, i)
+            self.assertEqual(self.mads.enabled, 8 <= i < 10, i)
+
+  def test_shared_switch_outcomes(self):
+    # The pulse can precede the actual state change by one counter. A
+    # transition log must never substitute for a button event or grant.
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 16):
+      sample = self.wrx_sample(i, main=4 <= i < 13, brake=False, acc=7 <= i < 9,
+                               cancel=i in (3, 4, 5, 8, 9, 10, 13, 14))
+      cs, _ = self.ci.update([sample])
+      expected = {4: CruiseOutcome.MAIN_ON, 9: CruiseOutcome.ACC_TO_STANDBY, 13: CruiseOutcome.MAIN_OFF}
+      self.assertEqual(self.ci.wrx_switch.outcome, expected.get(i, CruiseOutcome.NONE), i)
+      self.assertFalse(cs.buttonEvents)
+      if i in expected:
+        self.assertTrue(cs.blockPcmEnable)
+      self.assertEqual(self.step(cs), i == 7, i)
 
   def test_reverse_or_fault_during_pause_needs_fresh_engagement(self):
     self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE

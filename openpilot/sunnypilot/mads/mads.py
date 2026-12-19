@@ -135,8 +135,9 @@ class ModularAssistiveDrivingSystem:
       # pedal event below must not undo a base no-entry decision.
       if self.events.has(EventName.pcmEnable) and not self.selfdrive.enabled:
         return True
-      # Pause can resume a prior session, never queue one on the pedal.
-      if self.steering_mode_on_brake == MadsSteeringModeOnBrake.PAUSE and CS.brakePressed:
+      # Remain Active can retain an existing session on the pedal. A
+      # first main transition during a brake hold must not initiate one.
+      if CS.brakePressed:
         return True
     # Disengagement wins over a simultaneous gear pause or gas input.
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed:
