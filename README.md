@@ -1,3 +1,9 @@
+## WRX development branch
+
+This branch builds on [TPNxl's openpilot WRX port](https://github.com/TPNxl/openpilot/commit/334400858497f7dac7a75efd63f3433d9b8243b2).
+The 2024 manual fingerprint comes from a stationary recording. The 2024 configuration is dashcam-only while forward direction and steering behavior remain unverified.
+The 2026 tS manual retains the donor's experimental cruise-dependent control path on development builds with matching firmware. The donor assumes a forward gear on that configuration. Release builds keep angle control disabled.
+
 <div align="center" style="text-align: center;">
 
 <h1>openpilot</h1>
