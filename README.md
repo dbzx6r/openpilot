@@ -1,8 +1,12 @@
 ## WRX development branch
 
 This branch builds on [TPNxl's openpilot WRX port](https://github.com/TPNxl/openpilot/commit/334400858497f7dac7a75efd63f3433d9b8243b2).
-The 2024 manual fingerprint comes from a stationary recording. The 2024 configuration is dashcam-only while forward direction and steering behavior remain unverified.
-The 2026 tS manual retains the donor's experimental cruise-dependent control path on development builds with matching firmware. The donor assumes a forward gear on that configuration. Release builds keep angle control disabled.
+Experimental lateral control requires a matching manual WRX firmware set and engaged factory cruise. Openpilot leaves longitudinal control to EyeSight. Release builds remain dashcam-only. Neither configuration measures travel direction directly.
+
+- The 2026 tS retains TPNxl's manual gear assumption and cruise engagement logic.
+- The 2024 6MT uses the same EyeSight engagement signal. It assumes a forward gear only during a qualifying adaptive cruise engagement. It requires 20 mph to enter and drops out below 16 mph, following the [2024 WRX guide, p. 104](https://static.oemdtc.com/OwnerManual/MSA5B2405A.pdf#page=106). Clutch, neutral, braking or lost input data also stop steering requests and require a new cruise engagement. This can cancel cruise during a normal shift.
+
+The 2024 camera, ABS and engine responses come from a stationary capture. Vehicle parameters are inherited from the 2026 tS. The capture cannot establish steering response, dynamic signal validity or direction. Validate with instrumented bench testing and moving reference data before considering road use. Other years, firmware combinations and CVTs are unverified.
 
 <div align="center" style="text-align: center;">
 

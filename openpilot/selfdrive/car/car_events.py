@@ -3,6 +3,7 @@ from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
+from opendbc.car.subaru.values import CAR as SUBARU
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -55,6 +56,12 @@ class CarEvents:
             events.add(EventName.cruiseDisabled)
       if self.CP.minEnableSpeed > 0 and CS.vEgo < 0.001:
         events.add(EventName.manualRestart)
+
+    elif self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024:
+      # EyeSight can remain engaged with the clutch down. Disengage immediately
+      # instead of waiting for the common wrongGear soft-disable timer.
+      if CS.cruiseState.enabled and CS.blockPcmEnable:
+        events.add(EventName.pcmDisable)
 
     elif self.CP.brand == 'toyota':
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3

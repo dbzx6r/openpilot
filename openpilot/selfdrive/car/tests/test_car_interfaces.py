@@ -9,7 +9,9 @@ from opendbc.car.fingerprints import FW_VERSIONS
 from opendbc.car.fw_versions import FW_QUERY_CONFIGS
 from opendbc.car.structs import CarParams
 from opendbc.car.mock.values import CAR as MOCK
+from opendbc.car.subaru.values import CAR as SUBARU
 from opendbc.car.values import PLATFORMS
+from openpilot.selfdrive.car.car_events import CarEvents, EventName
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -22,6 +24,22 @@ DLC_TO_LEN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
 
 
 class TestCarInterfaces(OpenpilotTestCase):
+  def test_SUBARU_WRX_2024_cruise_events(self):
+    cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)
+    events = CarEvents(cp)
+    prev = car.CarState.new_message()
+    cc = car.CarControl.new_message()
+    for active, blocked, enable, disable in [(False, False, False, True), (True, False, True, False),
+                                              (True, True, False, True), (True, True, False, True),
+                                              (False, False, False, True), (True, True, False, True)]:
+      cs = car.CarState.new_message(blockPcmEnable=blocked)
+      cs.cruiseState.available = True
+      cs.cruiseState.enabled = active
+      names = events.update(cs, prev, cc).names
+      self.assertEqual(EventName.pcmEnable in names, enable)
+      self.assertEqual(EventName.pcmDisable in names, disable)
+      prev = cs
+
   @parameterized.expand([(car,) for car in sorted(PLATFORMS)] + [MOCK.MOCK], ids=lambda car_name: car_name)
   @fuzzy_test(max_examples=60)
   def test_car_interfaces(self, car_name, fuzzy):
