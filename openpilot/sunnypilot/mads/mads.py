@@ -9,6 +9,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
+from opendbc.car.subaru.values import WRX_CARS
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
 from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
@@ -117,6 +118,16 @@ class ModularAssistiveDrivingSystem:
       self.lateral_mismatch_counter += 1
 
   def update_events(self, CS: structs.CarState):
+    # WRX cruise main can rise during EyeSight cancellation. Consume that edge
+    # even if the veto clears in the same update. Never defer it until release.
+    if self.CP.carFingerprint in WRX_CARS and (CS.blockPcmEnable or self.selfdrive.CS_prev.blockPcmEnable or
+                                              self.events.has(EventName.buttonCancel)):
+      self.events.remove(EventName.pcmEnable)
+      self.events.remove(EventName.buttonEnable)
+      if self.enabled:
+        self.events_sp.add(EventNameSP.lkasDisable)
+      return
+
     if not self.selfdrive.enabled and self.enabled:
       if CS.standstill:
         if self.events.has(EventName.doorOpen):

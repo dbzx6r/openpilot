@@ -9,6 +9,7 @@ from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import log, custom
 from opendbc.car import structs
+from opendbc.car.subaru.values import CAR as SUBARU
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param
@@ -45,10 +46,11 @@ def make_params_mock(mocker, values):
   return params
 
 
-def make_mads(mocker, steering_mode):
+def make_mads(mocker, steering_mode, brand="hyundai", fingerprint=""):
   sd = mocker.MagicMock()
   sd.CP = structs.CarParams()
-  sd.CP.brand = "hyundai"
+  sd.CP.brand = brand
+  sd.CP.carFingerprint = fingerprint
   sd.CP_SP = structs.CarParamsSP()
   sd.params = mocker.MagicMock()
   sd.params.get_bool = mocker.MagicMock(side_effect=lambda k: {
@@ -77,6 +79,41 @@ def run_frames(mads, sd, cs, n=1):
     sd.CS_prev = cs
     sd.events.clear()
     sd.events_sp.clear()
+
+
+class TestWrxCruiseMain(OpenpilotTestCase):
+  @parameterized.expand([(True, False), (False, True)], names=["blocked", "previously_blocked"])
+  def test_blocked_main_edge_is_consumed(self, mocker, blocked, previously_blocked):
+    mads, sd = make_mads(mocker, MadsSteeringModeOnBrake.REMAIN_ACTIVE, "subaru", SUBARU.SUBARU_WRX_2024)
+    mads.main_enabled_toggle = True
+    sd.CS_prev.cruiseState.available = False
+    sd.CS_prev.blockPcmEnable = previously_blocked
+    cs = make_car_state()
+    cs.blockPcmEnable = blocked
+    mads.update(cs)
+    assert not sd.events_sp.has(EventNameSP.lkasEnable)
+    assert not mads.enabled
+    sd.CS_prev = cs
+    run_frames(mads, sd, make_car_state(), 3)
+    assert not mads.enabled
+
+  @parameterized.expand([True, False], names=["button_cancel"])
+  def test_cancel_wins_over_brake_setting(self, mocker, button_cancel):
+    mads, sd = make_mads(mocker, MadsSteeringModeOnBrake.REMAIN_ACTIVE, "subaru", SUBARU.SUBARU_WRX_2024)
+    mads.state_machine.state = State.enabled
+    mads.enabled = mads.active = True
+    cs = make_car_state(brake_pressed=True)
+    cs.blockPcmEnable = not button_cancel
+    if button_cancel:
+      sd.events.add(EventName.buttonCancel)
+    sd.events.add(EventName.pedalPressed)
+    sd.events.add(EventName.pcmEnable)
+    mads.update(cs)
+    assert sd.events.has(EventName.buttonCancel) == button_cancel
+    assert sd.events.has(EventName.pedalPressed)
+    assert not sd.events.has(EventName.pcmEnable)
+    assert sd.events_sp.has(EventNameSP.lkasDisable)
+    assert not mads.enabled
 
 
 # should_silent_lkas_enable across all modes
