@@ -80,6 +80,24 @@ class TestWrxMads(unittest.TestCase):
         self.assertEqual(self.step(cs), unified and 4 <= i < 7, i)
         self.assertEqual(self.sd.enabled, 4 <= i < 7, i)
 
+  def test_acc_drop_and_return_in_one_update(self):
+    self.ci.CS.update(self.ci.can_parsers)
+    frame = 0
+    for drop_during_start in (False, True):
+      with self.subTest(drop_during_start=drop_during_start):
+        for i in range(1, 12):
+          frame += 1
+          # The middle sub-sample has no cancel or fault. Only the
+          # interrupted ACC status distinguishes this from a steady hold.
+          sequence = [4 <= i <= 7 or i == 10]
+          if i == (4 if drop_during_start else 5):
+            sequence = [True, False, True]
+          batch = [self.wrx_sample(frame, main=2 <= i < 11, cancel=i == 2, acc=acc, brake=False) for acc in sequence]
+          cs, _ = self.ci.update(batch)
+          self.assertTrue(cs.canValid)
+          self.assertEqual(self.step(cs), (i == 4 and not drop_during_start) or i == 10)
+          self.assertEqual(self.mads.enabled, self.mads.active)
+
   def test_no_engagement_on_acc_recovery(self):
     # An invalid interval can make ACC appear to drop and rise. The base
     # machine runs first, so checking this in MADS alone would be too late.
@@ -311,6 +329,7 @@ class TestWrxMads(unittest.TestCase):
     values = {
       (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
       (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
+      (CanBus.alt, "WRX_Direction"): {f"State_{i}": 1 for i in range(1, 5)},
       (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": main, "Cruise_Cancel": cancel},
       (CanBus.alt, "ES_Status"): {"Cruise_Activated": acc},
       (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": cancel},
@@ -392,7 +411,7 @@ class TestWrxMads(unittest.TestCase):
     # The stock ACC state may stay high throughout the gap and recovery.
     self.ci.CS.update(self.ci.can_parsers)
     frame = 0
-    for address in (0x3ac, 0x40, 0x241, 0x13a, 0x11a, 0x119):
+    for address in (0x3ac, 0x40, 0x241, 0x13a, 0x11a, 0x119, 0x22d):
       with self.subTest(address=hex(address)):
         for i in range(1, 24):
           frame += 1
