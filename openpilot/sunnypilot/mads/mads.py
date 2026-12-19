@@ -117,14 +117,19 @@ class ModularAssistiveDrivingSystem:
              if ps.safetyModel not in IGNORED_SAFETY_MODES):
       self.lateral_mismatch_counter += 1
 
+  def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
+    prev = self.selfdrive.CS_prev
+    # Main already high at startup is not a switch edge. A new request
+    # outside a forward gear must not become a deferred start on shifting.
+    if not self.enabled and (not prev.canValid or not CS.canValid or CS.gearShifter != GearShifter.drive):
+      return True
+    # Disengagement wins over a simultaneous gear pause or gas input.
+    if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed:
+      return True
+    return not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)
+
   def update_events(self, CS: structs.CarState):
-    # WRX main-off must win over a simultaneous gear pause, even without a
-    # cancel pulse. Consume any main-on edge coincident with a veto or its release.
-    # In Disengage mode the pedal also takes priority over a gear pause or
-    # simultaneous gas input, even when no new pedal event was emitted.
-    brake_disengage = self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed
-    if self.CP.carFingerprint in WRX_CARS and (not CS.cruiseState.available or brake_disengage or CS.blockPcmEnable or
-                                              self.selfdrive.CS_prev.blockPcmEnable or self.events.has(EventName.buttonCancel)):
+    if self.CP.carFingerprint in WRX_CARS and self.wrx_engagement_blocked(CS):
       self.events.remove(EventName.pcmEnable)
       self.events.remove(EventName.buttonEnable)
       if self.enabled:

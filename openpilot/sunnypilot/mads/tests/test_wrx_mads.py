@@ -57,7 +57,7 @@ class TestWrxMads(unittest.TestCase):
 
   def test_passive_update_does_not_actuate(self):
     # Even an idealized main edge must leave the passive production update inactive.
-    cs = structs.CarState(gearShifter="drive", vEgo=12.)
+    cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
     cs.cruiseState.available = True
     self.mads.update(cs)
     self.assertFalse(self.mads.enabled)
@@ -72,7 +72,7 @@ class TestWrxMads(unittest.TestCase):
       with self.subTest(stop=stop):
         end = 50 if stop == "after_brake_release" else 35
         for frame in range(60):
-          cs = structs.CarState(gearShifter="drive", vEgo=12., brakePressed=10 <= frame < 45)
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=10 <= frame < 45)
           cs.cruiseState.available = frame >= 2 and (frame < end or stop == "camera_veto")
           cs.blockPcmEnable = frame == end and stop == "camera_veto"
           self.assertFalse(cs.cruiseState.enabled)
@@ -81,15 +81,17 @@ class TestWrxMads(unittest.TestCase):
   def test_main_off_during_braking_cannot_resume_on_gear_change(self):
     # Main can drop without a separate cancel event. A simultaneous low-speed
     # gear change must not convert that disengagement to a resumable pause.
+    self.assertFalse(self.step(structs.CarState(canValid=True, gearShifter="drive")))
     for gear in ("neutral", "unknown", "reverse"):
       with self.subTest(gear=gear):
         for frame in range(7):
-          cs = structs.CarState(gearShifter=gear if frame in (2, 3) else "drive", vEgo=1., brakePressed=1 <= frame <= 4)
+          cs = structs.CarState(canValid=True, gearShifter=gear if frame in (2, 3) else "drive", vEgo=1., brakePressed=1 <= frame <= 4)
           cs.cruiseState.available = frame < 2
           self.assertEqual(self.step(cs), frame < 2, frame)
           self.assertEqual(self.mads.enabled, frame < 2, frame)
 
   def test_brake_modes_without_acc(self):
+    self.assertFalse(self.step(structs.CarState(canValid=True, gearShifter="drive")))
     for mode, expected in (
       (MadsSteeringModeOnBrake.REMAIN_ACTIVE, [True, True, True, True, False]),
       (MadsSteeringModeOnBrake.PAUSE, [True, False, False, True, False]),
@@ -99,16 +101,17 @@ class TestWrxMads(unittest.TestCase):
         self.mads.steering_mode_on_brake = mode
         states = []
         for i in range(5):
-          cs = structs.CarState(gearShifter="drive", vEgo=12., brakePressed=i in (1, 2))
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=i in (1, 2))
           cs.cruiseState.available = i != 4
           states.append(self.step(cs))
         self.assertEqual(states, expected)
 
-  def wrx_sample(self, frame, *, main, brake, cancel=False, camera=False):
+  def wrx_sample(self, frame, *, main, brake, acc=False, cancel=False, camera=False):
     values = {
       (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
       (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
       (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": main, "Cruise_Cancel": cancel},
+      (CanBus.alt, "ES_Status"): {"Cruise_Activated": acc},
       (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": cancel},
       (CanBus.alt, "Brake_Status"): {"Brake": brake},
       (CanBus.alt, "Wheel_Speeds"): dict.fromkeys(("FL", "FR", "RL", "RR"), 40),
@@ -148,7 +151,7 @@ class TestWrxMads(unittest.TestCase):
         for frame in range(7):
           braking = frame == brake_frame or (overlap == "held" and frame == 1)
           gear = "neutral" if overlap == "neutral" and braking else "drive"
-          cs = structs.CarState(gearShifter=gear, vEgo=1., brakePressed=braking, gasPressed=braking and overlap == "gas")
+          cs = structs.CarState(canValid=True, gearShifter=gear, vEgo=1., brakePressed=braking, gasPressed=braking and overlap == "gas")
           cs.cruiseState.available = frame >= 2
           self.assertEqual(self.step(cs), 2 <= frame < brake_frame, frame)
           self.assertEqual(self.mads.enabled, 2 <= frame < brake_frame, frame)
@@ -164,6 +167,54 @@ class TestWrxMads(unittest.TestCase):
       self.assertEqual(cs.brakePressed, i == 5)
       self.assertEqual(self.step(cs), i == 3)
       self.assertEqual(self.mads.enabled, i == 3)
+
+  def test_startup_with_main_already_on(self):
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 7):
+      cs, _ = self.ci.update([self.wrx_sample(i, main=True, brake=False)])
+      self.assertTrue(cs.cruiseState.available)
+      self.assertFalse(self.step(cs))
+      self.assertFalse(self.mads.enabled)
+
+  def test_main_request_outside_drive_is_not_queued(self):
+    for gear in ("neutral", "reverse", "unknown"):
+      with self.subTest(gear=gear):
+        for i in range(6):
+          cs = structs.CarState(canValid=True, gearShifter=gear if i == 2 else "drive", vEgo=1.)
+          cs.cruiseState.available = i >= 2
+          self.assertFalse(self.step(cs))
+          self.assertFalse(self.mads.enabled)
+
+  def test_stale_brake_and_recovery(self):
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.DISENGAGE
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 100):
+      _, frames = self.wrx_sample(i, main=i >= 76, brake=False)
+      if 80 <= i < 90:
+        frames = [msg for msg in frames if msg[0] != 0x13c]
+      cs, _ = self.ci.update([(i * 20_000_000, frames)])
+      # The parser still accepts the bus at the first stale sample.
+      if i == 87:
+        self.assertTrue(cs.canValid)
+      self.assertEqual(cs.blockPcmEnable, 87 <= i < 90, i)
+      self.assertEqual(self.step(cs), 76 <= i < 87, i)
+      self.assertEqual(self.mads.enabled, 76 <= i < 87, i)
+
+  def test_acc_cancel_with_main_retained(self):
+    # The single CRUISE switch can return ACC to standby with main still on.
+    # A change in when the ACC status arrives must not cause a restart.
+    self.ci.CS.update(self.ci.can_parsers)
+    for sequence, delta in enumerate((0, 1, -1)):
+      with self.subTest(acc_drop_relative_to_cancel=delta):
+        for i in range(1, 13):
+          frame = 12 * sequence + i
+          sample = self.wrx_sample(frame, main=i >= 3, brake=False, acc=4 <= i < 7 + delta, cancel=7 <= i <= 9)
+          cs, _ = self.ci.update([sample])
+          self.assertTrue(cs.canValid)
+          self.assertEqual(cs.cruiseState.available, i >= 3)
+          self.assertEqual(cs.cruiseState.enabled, 4 <= i < 7 + delta)
+          self.assertEqual(self.step(cs), 3 <= i < 7, i)
+          self.assertEqual(self.mads.enabled, 3 <= i < 7, i)
 
   def test_recorded_main_cancel_pattern(self):
     # Reconstruct the paired edge and release seen on the manual. Keep the decoder's actual gear.

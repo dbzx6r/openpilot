@@ -87,14 +87,20 @@ class TestWrxCruiseMain(OpenpilotTestCase):
     mads, sd = make_mads(mocker, MadsSteeringModeOnBrake.REMAIN_ACTIVE, "subaru", SUBARU.SUBARU_WRX_2024)
     mads.main_enabled_toggle = True
     sd.CS_prev.cruiseState.available = False
+    sd.CS_prev.canValid = True
     sd.CS_prev.blockPcmEnable = previously_blocked
     cs = make_car_state()
+    cs.canValid = True
+    cs.gearShifter = "drive"
     cs.blockPcmEnable = blocked
     mads.update(cs)
     assert not sd.events_sp.has(EventNameSP.lkasEnable)
     assert not mads.enabled
     sd.CS_prev = cs
-    run_frames(mads, sd, make_car_state(), 3)
+    clear = make_car_state()
+    clear.canValid = True
+    clear.gearShifter = "drive"
+    run_frames(mads, sd, clear, 3)
     assert not mads.enabled
 
   @parameterized.expand([True, False], names=["button_cancel"])
