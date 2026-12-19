@@ -82,10 +82,11 @@ class TestWrxMads(unittest.TestCase):
   def test_no_engagement_on_acc_recovery(self):
     # An invalid interval can make ACC appear to drop and rise. The base
     # machine runs first, so checking this in MADS alone would be too late.
-    for gap in ("invalid", "timeout", "blocked"):
+    for gap in ("invalid", "timeout", "blocked", "sensor"):
       with self.subTest(gap=gap):
         for i in range(8):
           cs = structs.CarState(canValid=not (i == 2 and gap == "invalid"), canTimeout=i == 2 and gap == "timeout",
+                                vehicleSensorsInvalid=i == 2 and gap == "sensor",
                                 blockPcmEnable=(i == 2 and gap == "blocked") or i == 7, gearShifter="drive")
           cs.cruiseState.available = True
           cs.cruiseState.enabled = i in (1, 3, 4, 6)
@@ -171,6 +172,35 @@ class TestWrxMads(unittest.TestCase):
             enabled = 4 <= i < end
             self.assertEqual(self.mads.enabled, enabled, i)
             self.assertEqual(active, enabled and not (mode == MadsSteeringModeOnBrake.PAUSE and braking), i)
+
+  def test_rejected_acc_start_cannot_enable_mads_on_brake(self):
+    # The base machine rejects the ACC request. Do not turn that rejection
+    # into a lateral-only start when MADS consumes the pedal event.
+    self.ci.CS.update(self.ci.can_parsers)
+    frame = 0
+    for mode in (MadsSteeringModeOnBrake.REMAIN_ACTIVE, MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.DISENGAGE):
+      self.mads.steering_mode_on_brake = mode
+      for pedal_start in (3, 4):
+        with self.subTest(mode=mode, pedal_start=pedal_start):
+          for i in range(1, 11):
+            frame += 1
+            sample = self.wrx_sample(frame, main=2 <= i <= 9, cancel=i == 2, brake=pedal_start <= i <= 6, acc=i in (4, 9))
+            cs, _ = self.ci.update([sample])
+            active = self.step(cs)
+            if i == 4:
+              self.assertIn(ET.NO_ENTRY, self.sd.state_machine.current_alert_types)
+              self.assertNotIn(ET.ENABLE, self.sd.state_machine.current_alert_types)
+            self.assertEqual(self.sd.enabled, i == 9, i)
+            self.assertEqual(active, i == 9, i)
+            self.assertEqual(self.mads.enabled, i == 9, i)
+
+  def test_pause_does_not_start_from_main_during_braking(self):
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    for i in range(10):
+      cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=1 <= i <= 4)
+      cs.cruiseState.available = 2 <= i <= 6 or i >= 8
+      self.assertEqual(self.step(cs), i >= 8, i)
+      self.assertEqual(self.mads.enabled, i >= 8, i)
 
   def test_reverse_or_fault_during_pause_needs_fresh_engagement(self):
     self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
@@ -329,6 +359,25 @@ class TestWrxMads(unittest.TestCase):
           cs.cruiseState.available = i >= 2
           self.assertFalse(self.step(cs))
           self.assertFalse(self.mads.enabled)
+
+  def test_stale_gear_or_steering_input_is_not_a_shift(self):
+    # Missing direction or steering data can precede a whole-bus timeout.
+    # The stock ACC state may stay high throughout the gap and recovery.
+    self.ci.CS.update(self.ci.can_parsers)
+    frame = 0
+    for address in (0x3ac, 0x40, 0x241, 0x13a, 0x11a, 0x119):
+      with self.subTest(address=hex(address)):
+        for i in range(1, 24):
+          frame += 1
+          _, frames = self.wrx_sample(i, main=2 <= i < 23, cancel=i == 2, acc=4 <= i < 23, brake=False)
+          if 8 <= i <= 16:
+            frames = [msg for msg in frames if msg[0] != address]
+          cs, _ = self.ci.update([(frame * 20_000_000, frames)])
+          if i == 15:
+            self.assertTrue(cs.canValid)
+          self.assertEqual(cs.vehicleSensorsInvalid, 15 <= i <= 16, i)
+          self.assertEqual(self.step(cs), 4 <= i < 15, i)
+          self.assertEqual(self.sd.enabled, 4 <= i < 15, i)
 
   def test_stale_brake_and_recovery(self):
     self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.DISENGAGE

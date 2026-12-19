@@ -7,7 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
-from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.values import WRX_CARS, WRX_INPUT_TIMEOUT_NS
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -128,6 +128,7 @@ class SelfdriveD:
       self.params.remove("AlphaLongitudinalEnabled")
 
     self.CS_prev = car.CarState.new_message()
+    self.last_wrx_can_ns = 0
     self.AM = AlertManager()
     self.events = Events()
 
@@ -537,6 +538,18 @@ class SelfdriveD:
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
     CS = _car_state.carState if _car_state else self.CS_prev
+
+    # Without CAN packets, parser time cannot advance. Neither a reused
+    # carState nor a card timeout report refreshes the WRX input deadline.
+    if self.CP.carFingerprint in WRX_CARS and not REPLAY:
+      now = time.monotonic_ns()
+      if _car_state and CS.canErrorCounter == self.CS_prev.canErrorCounter:
+        self.last_wrx_can_ns = now
+      elif CS.canValid and now - self.last_wrx_can_ns > WRX_INPUT_TIMEOUT_NS:
+        stale = CS.as_builder()
+        stale.canValid = False
+        stale.canTimeout = True
+        CS = stale.as_reader()
 
     self.sm.update(0)
 

@@ -64,7 +64,7 @@ class CarEvents:
       # WRX reports ACC off when its status goes stale. Recovery with ACC
       # still on is not a new SET/RESUME. Reject it before either state
       # machine consumes pcmEnable, including the first clear after cancel.
-      if not CS_prev.canValid or CS_prev.canTimeout or CS_prev.blockPcmEnable:
+      if not CS_prev.canValid or CS_prev.canTimeout or CS_prev.vehicleSensorsInvalid or CS_prev.blockPcmEnable:
         events.remove(EventName.pcmEnable)
 
     elif self.CP.brand == 'toyota':

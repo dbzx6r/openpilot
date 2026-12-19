@@ -1,8 +1,10 @@
 """WRX alert selection with passive CAN inputs and no device or messaging sockets."""
 import unittest
 from typing import cast
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+from opendbc.car.structs import car
 from openpilot.cereal import log
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
@@ -10,6 +12,35 @@ from openpilot.sunnypilot.mads.tests import test_wrx_mads
 
 
 class TestWrxAlerts(unittest.TestCase):
+  def test_socket_silence_cannot_keep_last_sample_valid(self):
+    # card increments canErrorCounter when it publishes cached data after
+    # a CAN socket timeout. The carState socket can itself time out too.
+    for missing in ("carState", "can"):
+      with self.subTest(missing=missing):
+        policy = test_wrx_mads.TestWrxMads()
+        policy.setUp()
+        sd = policy.sd
+        sd.sm = MagicMock()
+        sd.car_state_sock = object()
+        sd.last_wrx_can_ns = 0
+        with patch("openpilot.selfdrive.selfdrived.selfdrived.messaging.recv_one", create=True) as recv, \
+             patch("openpilot.selfdrive.selfdrived.selfdrived.REPLAY", False), \
+             patch("openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns") as clock:
+          for i in range(14):
+            clock.return_value = (1_000 + 20 * i) * 1_000_000
+            silent = 3 <= i < 12
+            cs = car.CarState.new_message(canValid=True, gearShifter="drive", vEgo=12.)
+            cs.cruiseState.available = i > 0
+            cs.cruiseState.enabled = i >= 2
+            cs.canErrorCounter = max(0, min(9, i - 2)) if missing == "can" else 0
+            recv.return_value = None if silent and missing == "carState" else SimpleNamespace(carState=cs.as_reader())
+            sample = SelfdriveD.data_sample(cast(SelfdriveD, sd))
+            self.assertEqual(sample.canTimeout, 10 <= i < 12, i)
+            self.assertEqual(sample.canValid, not (10 <= i < 12), i)
+            self.assertTrue(cs.canValid)
+            self.assertEqual(policy.step(sample), 1 <= i < 10, i)
+            self.assertEqual(sd.enabled, 2 <= i < 10, i)
+
   def test_eyesight_request_supersedes_engagement(self):
     # Four observed camera requests followed ACC activation by 40 or 50 ms,
     # while the 200 ms engagement sound was still selected.

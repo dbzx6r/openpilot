@@ -126,8 +126,18 @@ class ModularAssistiveDrivingSystem:
       return True
     # Main already high at startup is not a switch edge. A new request
     # outside a forward gear must not become a deferred start on shifting.
-    if not self.enabled and (not prev.canValid or prev.canTimeout or not CS.canValid or CS.canTimeout or CS.gearShifter != GearShifter.drive):
-      return True
+    if not self.enabled:
+      if not prev.canValid or prev.canTimeout or prev.vehicleSensorsInvalid:
+        return True
+      if not CS.canValid or CS.canTimeout or CS.gearShifter != GearShifter.drive:
+        return True
+      # Unified engagement follows an accepted ACC start. Removing the
+      # pedal event below must not undo a base no-entry decision.
+      if self.events.has(EventName.pcmEnable) and not self.selfdrive.enabled:
+        return True
+      # Pause can resume a prior session, never queue one on the pedal.
+      if self.steering_mode_on_brake == MadsSteeringModeOnBrake.PAUSE and CS.brakePressed:
+        return True
     # Disengagement wins over a simultaneous gear pause or gas input.
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed:
       return True
