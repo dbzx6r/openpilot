@@ -1,0 +1,21 @@
+# Manual WRX fault investigation
+
+Three comma 4 sessions on stock-based 548445f covered 14 full log segments. Times below are relative to each ignition session. No raw drive data is included.
+
+## Shift while EyeSight cruise remained active
+
+The first session showed a clutch transition at 380.104 s near 25 mph. Lateral control dropped at 380.107 s. The manual gearbox passed through neutral. EyeSight continued to report active cruise on bus 1 (ES_Status). From 380.114 to 386.354 s the controller requested 625 ES_Distance cancels on bus 1, sharing identifier 0x221 with EyeSight. The CAN controller reported bit errors, error-passive operation and three additional core resets. CAN became invalid at 385.755 s. ACC reported a fault at 386.305 s and the steering error bit rose at 386.465 s. There was no increase in the Panda transmit rejection count during this episode.
+
+This sequence implicates competing transmissions. It cannot establish the electrical cause or rule out wiring issues. The final session included three lateral engagements with no injected cancels, no further increase in bus 1 errors after identification and no equivalent steering fault. Panda blocked two angle frames at disengagement. Keep the permission checks.
+
+## Restart
+
+The short middle session had the recorded camera and ABS responses but no engine version. The older matcher selected MOCK. Both updated matchers require matching camera and ABS versions. A missing engine response is allowed. A contradictory engine version or transmission evidence cannot authorize manual control.
+
+All three startups had a stored interruptRateCan2 fault and rising bus 1 error counts during diagnostic routing. Checksummed traffic satisfied the direct query layout in the first half second in each capture. That layout only selects the query path. It cannot select a vehicle. Verify the first minute after a cold startup on hardware, including a fresh fault history, exact firmware identification and stable bus error counters.
+
+## Control behavior under review
+
+Manual WRXs leave ES_Distance to EyeSight. Panda rejects the packet in angle mode. The driver must cancel factory cruise manually. **Cruise can remain active and resume acceleration after a shift even though steering assist has stopped.** The app warns when it is disabled while EyeSight reports active cruise. The 2024 profile preserves an existing engagement for a clutch interval shorter than three seconds with continuous ACC, positive forward evidence, valid messages and no brake or fault. The recorded shift lasted 1.65 s, including 0.15 s in neutral. Three seconds is an engineering cutoff for testing. Neutral outside the clutch interval or loss of permission requires a fresh engagement. The 2026 retains its donor gear logic.
+
+Before any driving evaluation use a bench with EyeSight, EPS and the harness. Confirm no 0x221 injection, verify the warning on denied engagement and disengagement, confirm physical brake and cancel behavior, and verify fault handling with stale or missing messages. Check the 2026 separately. These observations cover only one 2024 manual.

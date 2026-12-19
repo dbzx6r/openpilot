@@ -7,6 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import WRX_CARS
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -262,7 +263,7 @@ class SelfdriveD:
       # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
       if not self.startup_cruise_checked:
         self.startup_cruise_checked = True
-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
+        if self.CP.carFingerprint not in WRX_CARS and CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
           self.events.add(EventName.startupCruiseCanceled)
 
     # Create events for temperature, disk space, and memory
@@ -568,6 +569,10 @@ class SelfdriveD:
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
+      # Evaluate after the transition, including denied engagements and shifts.
+      # Never claim EyeSight has canceled while it still reports active.
+      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and not self.enabled:
+        self.events.add(EventName.wrxCruiseActive)
     self.update_alerts(CS)
 
     self.publish_selfdriveState(CS)

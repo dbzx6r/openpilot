@@ -115,6 +115,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     dashcamMode @76;
     selfdriveInitializing @77;
     cruiseMismatch @79;
+    wrxCruiseActive @107;
     canBusMissing @80;
     selfdrivedLagging @81;
     resumeBlocked @82;

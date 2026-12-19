@@ -3,7 +3,7 @@ from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
-from opendbc.car.subaru.values import CAR as SUBARU
+from opendbc.car.subaru.values import CAR as SUBARU, wrx_shift_in_progress
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -58,8 +58,8 @@ class CarEvents:
         events.add(EventName.manualRestart)
 
     elif self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024:
-      # EyeSight can remain engaged with the clutch down. Disengage immediately
-      # instead of waiting for the common wrongGear soft-disable timer.
+      # End immediately if the interface loses forward confirmation or the
+      # clutch interval expires, even if EyeSight still reports cruise on.
       if CS.cruiseState.enabled and CS.blockPcmEnable:
         events.add(EventName.pcmDisable)
 
@@ -114,7 +114,8 @@ class CarEvents:
       events.add(EventName.doorOpen)
     if CS.seatbeltUnlatched:
       events.add(EventName.seatbeltNotLatched)
-    if CS.gearShifter != GearShifter.drive and CS.gearShifter not in CI.DRIVABLE_GEARS:
+    shifting = self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024 and wrx_shift_in_progress(CS)
+    if not shifting and CS.gearShifter != GearShifter.drive and CS.gearShifter not in CI.DRIVABLE_GEARS:
       events.add(EventName.wrongGear)
     if CS.gearShifter == GearShifter.reverse:
       events.add(EventName.reverseGear)

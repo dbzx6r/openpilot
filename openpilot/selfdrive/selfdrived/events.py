@@ -464,6 +464,16 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.NO_ENTRY: NoEntryAlert("Invalid LKAS setting"),
   },
 
+  # The manual WRX never transmits a powertrain cancel. Keep the warning
+  # visible until EyeSight reports cruise off, with a short alert lifetime.
+  EventName.wrxCruiseActive: {
+    ET.PERMANENT: Alert(
+      "Cancel cruise manually",
+      "Steering assist off",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.warningImmediateUser, 0.2),
+  },
+
   EventName.cruiseMismatch: {
     #ET.PERMANENT: ImmediateDisableAlert("openpilot failed to cancel cruise"),
   },

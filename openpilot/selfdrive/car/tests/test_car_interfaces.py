@@ -24,6 +24,42 @@ DLC_TO_LEN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
 
 
 class TestCarInterfaces(OpenpilotTestCase):
+  def test_SUBARU_WRX_cruise_warning(self):
+    from unittest.mock import Mock
+    from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+    from openpilot.selfdrive.selfdrived.events import ET, Events, Priority
+    for platform in (SUBARU.SUBARU_WRX_2024, SUBARU.SUBARU_WRX_2026, SUBARU.SUBARU_FORESTER_2022):
+      sd = Mock()
+      sd.CP = car.CarParams.new_message(carFingerprint=platform)
+      sd.initialized = True
+      cs = car.CarState.new_message()
+      sd.data_sample.return_value = cs
+      for cruise, enabled in ((True, True), (True, False), (False, False)):
+        sd.events = Events()
+        cs.cruiseState.enabled = cruise
+        sd.state_machine.update.return_value = (enabled, enabled)
+        SelfdriveD.step(sd)
+        warning = platform != SUBARU.SUBARU_FORESTER_2022 and cruise and not enabled
+        self.assertEqual(EventName.wrxCruiseActive in sd.events.names, warning)
+        if warning:
+          alert, = sd.events.create_alerts([ET.PERMANENT])
+          self.assertEqual(alert.priority, Priority.HIGH)
+          self.assertEqual(alert.alert_text_1, "Cancel cruise manually")
+
+  def test_SUBARU_WRX_2024_shift_events(self):
+    cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)
+    events = CarEvents(cp)
+    prev = car.CarState.new_message(gearShifter="drive")
+    prev.cruiseState.enabled = True
+    for blocked in (False, True):
+      cs = car.CarState.new_message(gearShifter="neutral", carNotReady=True, blockPcmEnable=blocked)
+      cs.cruiseState.available = True
+      cs.cruiseState.enabled = True
+      names = events.update(cs, prev, car.CarControl.new_message()).names
+      self.assertEqual(EventName.pcmDisable in names, blocked)
+      self.assertEqual(EventName.wrongGear in names, blocked)
+      self.assertNotIn(EventName.pcmEnable, names)
+
   def test_SUBARU_WRX_2024_cruise_events(self):
     cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)
     events = CarEvents(cp)
