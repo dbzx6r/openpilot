@@ -3,6 +3,7 @@ from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
+from opendbc.car.subaru.values import WRX_CARS
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -58,6 +59,13 @@ class CarEvents:
 
       if CS.brakeHoldActive and CS.blockPcmEnable: # set by Nidec Hybrid which cannot resume from brakehold
         events.add(EventName.belowEngageSpeed)
+
+    elif self.CP.carFingerprint in WRX_CARS:
+      # WRX reports ACC off when its status goes stale. Recovery with ACC
+      # still on is not a new SET/RESUME. Reject it before either state
+      # machine consumes pcmEnable, including the first clear after cancel.
+      if not CS_prev.canValid or CS_prev.canTimeout or CS_prev.blockPcmEnable:
+        events.remove(EventName.pcmEnable)
 
     elif self.CP.brand == 'toyota':
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3

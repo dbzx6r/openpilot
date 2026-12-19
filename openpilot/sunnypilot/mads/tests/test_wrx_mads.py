@@ -12,15 +12,16 @@ from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR, DBC, CanBus
-from openpilot.cereal import log
+from openpilot.cereal import custom, log
 from openpilot.selfdrive.car.car_events import CarEvents
-from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
 EventName = log.OnroadEvent.EventName
+EventNameSP = custom.OnroadEventSP.EventName
 
 
 class TestWrxMads(unittest.TestCase):
@@ -35,25 +36,122 @@ class TestWrxMads(unittest.TestCase):
     self.ci = CarInterface(cp, sp)
     self.pack = CANPacker(DBC[car][Bus.pt]).make_can_msg
     self.car_events = CarEvents(cp)
-    params = SimpleNamespace(get_bool=lambda k: k in ("Mads", "MadsMainCruiseAllowed"),
+    params = SimpleNamespace(get_bool=lambda k: k in ("Mads", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode"),
                              get=lambda k, **kw: MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(),
-                              events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState())
+                              events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState(), sm={"pandaStates": []})
     with patch("openpilot.sunnypilot.mads.mads.Params", return_value=params):
       self.mads = ModularAssistiveDrivingSystem(self.sd)
 
   def step(self, cs):
+    # Model the car and pedal events in selfdrived order. No Panda or device
+    # events are simulated. CP stays passive even for positive policy tests.
     self.sd.events.clear()
     self.sd.events_sp.clear()
-    for event in self.car_events.update(cs, self.sd.CS_prev, structs.CarControl()).names:
-      self.sd.events.add(event)
-    if cs.brakePressed and (not self.sd.CS_prev.brakePressed or not cs.standstill):
-      self.sd.events.add(EventName.pedalPressed)
-    # Exercise only the event policy. The real passive update never steps this state machine.
-    self.mads.update_events(cs)
-    self.mads.enabled, self.mads.active = self.mads.state_machine.update()
+    if cs.canValid:
+      for event in self.car_events.update(cs, self.sd.CS_prev, structs.CarControl()).names:
+        self.sd.events.add(event)
+      if cs.brakePressed and (not self.sd.CS_prev.brakePressed or not cs.standstill):
+        self.sd.events.add(EventName.pedalPressed)
+    if cs.canTimeout:
+      self.sd.events.add(EventName.canBusMissing)
+    elif not cs.canValid:
+      self.sd.events.add(EventName.canError)
+
+    self.sd.enabled, self.sd.active = self.sd.state_machine.update(self.sd.events)
+    self.mads.update(cs)
+    if self.mads.enabled_toggle:
+      # Explicitly step the event policy only here. Passive update skips it.
+      self.mads.enabled, self.mads.active = self.mads.state_machine.update()
     self.sd.CS_prev = cs
     return self.mads.active
+
+  def test_unified_engagement_after_main_cancel_pulse(self):
+    # The simultaneous main/cancel is never a start. A subsequent new ACC
+    # engagement is a distinct source of engagement when Unified is enabled.
+    self.ci.CS.update(self.ci.can_parsers)
+    for unified in (True, False):
+      self.mads.unified_engagement_mode = unified
+      for i in range(1, 10):
+        frame = i if unified else i + 9
+        sample = self.wrx_sample(frame, main=2 <= i < 9, cancel=i in (2, 7), acc=4 <= i < 7, brake=False)
+        cs, _ = self.ci.update([sample])
+        self.assertEqual(self.step(cs), unified and 4 <= i < 7, i)
+        self.assertEqual(self.sd.enabled, 4 <= i < 7, i)
+
+  def test_no_engagement_on_acc_recovery(self):
+    # An invalid interval can make ACC appear to drop and rise. The base
+    # machine runs first, so checking this in MADS alone would be too late.
+    for gap in ("invalid", "timeout", "blocked"):
+      with self.subTest(gap=gap):
+        for i in range(8):
+          cs = structs.CarState(canValid=not (i == 2 and gap == "invalid"), canTimeout=i == 2 and gap == "timeout",
+                                blockPcmEnable=(i == 2 and gap == "blocked") or i == 7, gearShifter="drive")
+          cs.cruiseState.available = True
+          cs.cruiseState.enabled = i in (1, 3, 4, 6)
+          active = self.step(cs)
+          self.assertEqual(self.sd.enabled, i in (1, 6), i)
+          self.assertEqual(active, i in (1, 6), i)
+
+  def test_eyesight_request_with_acc_still_engaged(self):
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 10):
+      sample = self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=i >= 4, camera=i in (5, 6), brake=False)
+      cs, _ = self.ci.update([sample])
+      self.assertEqual(self.step(cs), i == 4, i)
+      self.assertEqual(self.sd.enabled, i >= 4, i)
+      self.assertEqual(self.sd.events_sp.has(EventNameSP.manualSteeringRequired), i == 5)
+      if i == 5:
+        alerts = self.sd.events_sp.create_alerts(self.sd.state_machine.current_alert_types)
+        self.assertTrue(any(a.alert_type == "manualSteeringRequired/userDisable" for a in alerts))
+
+  def test_unified_brake_after_acc_drops(self):
+    # Synthetic extension of the recorded ACC start. A brake press alone
+    # follows the selected policy. Cancel during the hold always wins.
+    self.ci.CS.update(self.ci.can_parsers)
+    frame = 0
+    for mode in (MadsSteeringModeOnBrake.REMAIN_ACTIVE, MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.DISENGAGE):
+      self.mads.steering_mode_on_brake = mode
+      for cancel in (False, True):
+        with self.subTest(mode=mode, cancel=cancel):
+          for i in range(1, 12):
+            frame += 1
+            braking = 6 <= i <= 8
+            sample = self.wrx_sample(frame, main=2 <= i <= 10, cancel=i == 2 or (cancel and i == 7), acc=4 <= i <= 5, brake=braking)
+            cs, _ = self.ci.update([sample])
+            active = self.step(cs)
+            self.assertEqual(self.sd.enabled, 4 <= i <= 5, i)
+            end = 6 if mode == MadsSteeringModeOnBrake.DISENGAGE else (7 if cancel else 11)
+            enabled = 4 <= i < end
+            self.assertEqual(self.mads.enabled, enabled, i)
+            self.assertEqual(active, enabled and not (mode == MadsSteeringModeOnBrake.PAUSE and braking), i)
+
+  def test_reverse_or_fault_during_pause_needs_fresh_engagement(self):
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    for reverse in (True, False):
+      for i in range(7):
+        cs = structs.CarState(canValid=True, gearShifter="reverse" if reverse and i == 3 else "drive", vEgo=1.,
+                              brakePressed=2 <= i <= 4, steerFaultPermanent=not reverse and i == 3)
+        cs.cruiseState.available = 1 <= i < 6
+        self.assertEqual(self.step(cs), i == 1, i)
+        self.assertEqual(self.mads.enabled, i in (1, 2), i)
+        if i == 3 and not reverse:
+          alerts = self.sd.events.create_alerts(self.sd.state_machine.current_alert_types)
+          self.assertTrue(any(a.alert_type == "steerUnavailable/immediateDisable" for a in alerts))
+
+  def test_lateral_mismatch_cannot_become_a_brake_pause(self):
+    # Use a simulated negative Panda report. At the mismatch threshold,
+    # a simultaneous pause must neither hide the alert nor allow a resume.
+    self.sd.sm["pandaStates"] = [SimpleNamespace(safetyModel=structs.CarParams.SafetyModel.subaru, controlsAllowedLateral=False)]
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    for i in range(204):
+      cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=i == 201)
+      cs.cruiseState.available = i >= 1
+      self.assertEqual(self.step(cs), 1 <= i < 201, i)
+      self.assertEqual(self.mads.enabled, 1 <= i < 201, i)
+      if i == 201:
+        self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
+        self.assertIn(ET.IMMEDIATE_DISABLE, self.sd.state_machine.current_alert_types)
 
   def test_passive_update_does_not_actuate(self):
     # Even an idealized main edge must leave the passive production update inactive.

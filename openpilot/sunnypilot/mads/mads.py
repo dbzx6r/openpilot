@@ -11,6 +11,7 @@ from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.subaru.values import WRX_CARS
 from openpilot.common.params import Params
+from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
 from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
 
@@ -119,9 +120,13 @@ class ModularAssistiveDrivingSystem:
 
   def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
+    # Reverse and immediate faults must end a gear or brake pause, even
+    # when both events arrive together. Clearing them is not a new request.
+    if CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
+      return True
     # Main already high at startup is not a switch edge. A new request
     # outside a forward gear must not become a deferred start on shifting.
-    if not self.enabled and (not prev.canValid or not CS.canValid or CS.gearShifter != GearShifter.drive):
+    if not self.enabled and (not prev.canValid or prev.canTimeout or not CS.canValid or CS.canTimeout or CS.gearShifter != GearShifter.drive):
       return True
     # Disengagement wins over a simultaneous gear pause or gas input.
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed:
@@ -129,11 +134,21 @@ class ModularAssistiveDrivingSystem:
     return not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)
 
   def update_events(self, CS: structs.CarState):
+    # Evaluate before any WRX pause or early return can mask the fault.
+    if self.lateral_mismatch_counter >= 200:
+      self.events_sp.add(EventNameSP.controlsMismatchLateral)
+
     if self.CP.carFingerprint in WRX_CARS and self.wrx_engagement_blocked(CS):
       self.events.remove(EventName.pcmEnable)
       self.events.remove(EventName.buttonEnable)
       if self.enabled:
-        self.events_sp.add(EventNameSP.lkasDisable)
+        # MADS processes USER_DISABLE first. Keep the fault alert visible
+        # when cruise was already off and the base machine didn't raise it.
+        if self.state_machine.check_contains(ET.IMMEDIATE_DISABLE) and ET.IMMEDIATE_DISABLE not in self.selfdrive.state_machine.current_alert_types:
+          self.state_machine.add_current_alert_types(ET.IMMEDIATE_DISABLE)
+        # Use the existing lateral-only takeover alert if speed control
+        # continues, e.g. when EyeSight starts requesting steering.
+        self.events_sp.add(EventNameSP.manualSteeringRequired if self.selfdrive.enabled else EventNameSP.lkasDisable)
       return
 
     if not self.selfdrive.enabled and self.enabled:
@@ -217,9 +232,6 @@ class ModularAssistiveDrivingSystem:
     if self.should_silent_lkas_enable(CS):
       if self.state_machine.state == State.paused:
         self.events_sp.add(EventNameSP.silentLkasEnable)
-
-    if self.lateral_mismatch_counter >= 200:
-      self.events_sp.add(EventNameSP.controlsMismatchLateral)
 
     self.events.remove(EventName.pcmDisable)
     self.events.remove(EventName.buttonCancel)
