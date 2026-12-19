@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+from unittest.mock import patch
 
 from openpilot.cereal import custom
 from openpilot.common.realtime import DT_CTRL
@@ -42,6 +43,8 @@ class MockMADS:
 
 class TestMADSStateMachine(OpenpilotTestCase):
   def setup_method(self):
+    # make_event replaces lkasEnable at index zero. Restore it for subsequent tests.
+    self.enterContext(patch.dict(EVENTS_SP))
     mocker = self._fixture("mocker")
     self.mads = MockMADS(mocker)
     self.state_machine = StateMachine(self.mads)
