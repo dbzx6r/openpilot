@@ -21,6 +21,7 @@ class TestWrxAlerts(unittest.TestCase):
         policy.setUp()
         sd = policy.sd
         sd.sm = MagicMock()
+        sd.sm.__getitem__.side_effect = lambda key, ps=policy.panda: [ps] if key == "pandaStates" else MagicMock()
         sd.car_state_sock = object()
         sd.last_wrx_can_ns = 0
         with patch("openpilot.selfdrive.selfdrived.selfdrived.messaging.recv_one", create=True) as recv, \
@@ -51,6 +52,7 @@ class TestWrxAlerts(unittest.TestCase):
     sd = cast(SelfdriveD, policy.sd)
     sd.mads = policy.mads
     sd.sm = MagicMock()
+    sd.sm.__getitem__.side_effect = lambda key: [policy.panda] if key == "pandaStates" else MagicMock()
     sd.AM = AlertManager()
     sd.personality = log.LongitudinalPersonality.standard
     sd.is_metric = True
@@ -79,6 +81,40 @@ class TestWrxAlerts(unittest.TestCase):
             self.assertTrue(sd.active, frame)
             self.assertEqual(sd.mads.active, mads and unified, frame)
             self.assertEqual(takeover, mads and not unified, frame)
+
+  def test_eyesight_takeover_during_independent_braking(self):
+    # A selection can precede the first camera angle request. Neither
+    # indicates that the rack has accepted a command from EyeSight.
+    for selection, takeover in ((True, 5), (False, 5), (True, 6), (False, 6)):
+      with self.subTest(selection=selection, takeover=takeover):
+        policy, sd = self.alert_fixture()
+        for frame in range(1, 12):
+          sd.sm.frame = frame
+          _, batch = policy.wrx_sample(frame, main=frame >= 2, cancel=frame == 2, acc=frame == 4, brake=5 <= frame <= 8,
+                                       selection=int(selection and frame == takeover), camera=not selection and frame == takeover)
+          cs, _ = policy.ci.update([(frame * 10_000_000, batch)])
+          policy.step(cs)
+          SelfdriveD.update_alerts(sd, cs)
+          self.assertEqual(sd.mads.active, 4 <= frame < takeover)
+          if frame == takeover:
+            self.assertFalse(sd.enabled)
+            self.assertEqual(sd.AM.current_alert.alert_type, "manualSteeringRequired/userDisable")
+
+  def test_eyesight_warning_outlasts_acc_drop(self):
+    for mads in (False, True):
+      for brake in (5, 6):
+        with self.subTest(mads=mads, brake=brake):
+          policy, sd = self.alert_fixture()
+          sd.mads.enabled_toggle = mads
+          for frame in range(1, 30):
+            sd.sm.frame = frame
+            _, batch = policy.wrx_sample(frame, main=frame >= 2, cancel=frame == 2, acc=4 <= frame < brake,
+                                         brake=frame >= brake, camera=frame == 5)
+            cs, _ = policy.ci.update([(frame * 10_000_000, batch)])
+            policy.step(cs)
+            SelfdriveD.update_alerts(sd, cs)
+            if frame >= 5:
+              self.assertEqual(sd.AM.current_alert.alert_type, "manualSteeringRequired/userDisable", frame)
 
   def test_eyesight_request_supersedes_engagement(self):
     # Four observed camera requests followed ACC activation by 40 or 50 ms,

@@ -5,11 +5,13 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+import time
+
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
-from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.values import WRX_CARS, WRX_INPUT_TIMEOUT_NS
 from opendbc.car.subaru.wrx_angle import WrxAngleLimits
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import ET
@@ -120,17 +122,44 @@ class ModularAssistiveDrivingSystem:
              if ps.safetyModel not in IGNORED_SAFETY_MODES):
       self.lateral_mismatch_counter += 1
 
+  def wrx_message_fresh(self, service: str) -> bool:
+    # SubMaster's alive check allows ten missed reports. Bound the age of
+    # cached permission and output by the WRX input timeout as well.
+    sm = self.selfdrive.sm
+    return sm.all_checks([service]) and 0 <= time.monotonic() - sm.recv_time[service] <= WRX_INPUT_TIMEOUT_NS * 1e-9
+
   def wrx_angle_entry_conflict(self, CS: structs.CarState) -> bool:
-    # An idle steering request follows the wheel. During active steering
-    # the previous proposal can differ, so this is an entry check only.
-    return (self.wrx_angle_limits is not None and not self.active and
-            self.wrx_angle_limits.entry_conflict(CS.vEgo, CS.steeringAngleDeg, self.selfdrive.CS_prev.steeringAngleDeg))
+    if self.wrx_angle_limits is None:
+      return False
+    # controlsd can suspend output independently of MADS, e.g. on an EPS
+    # warning. An idle request follows the wheel, so recheck on recovery.
+    prev = self.selfdrive.CS_prev
+    active = self.active if self.enabled_toggle else self.selfdrive.enabled
+    if (active and not prev.steerFaultTemporary and not prev.steerFaultPermanent and
+        self.wrx_message_fresh("carControl") and self.selfdrive.sm["carControl"].latActive):
+      return False
+    return self.wrx_angle_limits.entry_conflict(CS.vEgo, CS.steeringAngleDeg, prev.steeringAngleDeg)
+
+  def wrx_lateral_permission_lost(self, CS: structs.CarState) -> bool:
+    # A transfer from ACC to steering alone needs independent lateral
+    # permission. Check the whole session, including a manual shift pause.
+    prev = self.selfdrive.CS_prev
+    main_edge = self.main_enabled_toggle and not prev.cruiseState.available
+    if (self.selfdrive.enabled or self.steering_mode_on_brake != MadsSteeringModeOnBrake.REMAIN_ACTIVE or
+        not (self.enabled or main_edge) or not CS.cruiseState.available or
+        CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)):
+      return False
+    pandas = self.selfdrive.sm["pandaStates"]
+    return not (self.wrx_message_fresh("pandaStates") and len(pandas) > 0 and pandas[0].safetyModel == SafetyModel.subaru and
+                not pandas[0].safetyRxChecksInvalid and pandas[0].controlsAllowedLateral)
 
   def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
     # Reverse and immediate faults must end a gear or brake pause, even
     # when both events arrive together. Clearing them is not a new request.
     if CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
+      return True
+    if not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel):
       return True
     # A pause still counts as enabled. Consume a conflicting restart so
     # a subsequent change in speed or angle cannot resume it silently.
@@ -152,9 +181,7 @@ class ModularAssistiveDrivingSystem:
       if CS.brakePressed:
         return True
     # Disengagement wins over a simultaneous gear pause or gas input.
-    if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed:
-      return True
-    return not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)
+    return self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed
 
   def update_base_events(self, CS: structs.CarState):
     # The base state machine runs before MADS. Reject a conflicting
@@ -167,13 +194,16 @@ class ModularAssistiveDrivingSystem:
     # With MADS off, controlsd takes lateral activity from the base state.
     # End that session on a WRX veto even if ACC stays on. Clearing the
     # veto cannot restart it without another accepted ACC rising edge.
-    if (self.CP.carFingerprint in WRX_CARS and not self.enabled_toggle and self.selfdrive.enabled and
-        CS.cruiseState.enabled and CS.blockPcmEnable):
-      self.events.add(EventName.pcmDisable)
+    if self.CP.carFingerprint in WRX_CARS and not self.enabled_toggle and self.selfdrive.enabled:
+      if CS.cruiseState.enabled and (CS.blockPcmEnable or self.wrx_angle_entry_conflict(CS)):
+        self.events.add(EventName.pcmDisable)
+        self.events_sp.add(EventNameSP.manualSteeringRequired)
+      elif CS.stockLkas or CS.invalidLkasSetting:
+        self.events_sp.add(EventNameSP.manualSteeringRequired)
 
   def update_events(self, CS: structs.CarState):
     # Evaluate before any WRX pause or early return can mask the fault.
-    if self.lateral_mismatch_counter >= 200:
+    if self.lateral_mismatch_counter >= 200 or (self.CP.carFingerprint in WRX_CARS and self.wrx_lateral_permission_lost(CS)):
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
 
     if self.CP.carFingerprint in WRX_CARS and self.wrx_engagement_blocked(CS):
@@ -184,9 +214,10 @@ class ModularAssistiveDrivingSystem:
         # when cruise was already off and the base machine didn't raise it.
         if self.state_machine.check_contains(ET.IMMEDIATE_DISABLE) and ET.IMMEDIATE_DISABLE not in self.selfdrive.state_machine.current_alert_types:
           self.state_machine.add_current_alert_types(ET.IMMEDIATE_DISABLE)
-        # Use the existing lateral-only takeover alert if speed control
-        # continues, e.g. when EyeSight starts requesting steering.
-        self.events_sp.add(EventNameSP.manualSteeringRequired if self.selfdrive.enabled else EventNameSP.lkasDisable)
+        # A camera request or selection does not confirm EyeSight has
+        # taken over. Show the steering warning even when ACC is off.
+        takeover = self.selfdrive.enabled or CS.stockLkas or CS.invalidLkasSetting
+        self.events_sp.add(EventNameSP.manualSteeringRequired if takeover else EventNameSP.lkasDisable)
       return
 
     if not self.selfdrive.enabled and self.enabled:
@@ -284,10 +315,9 @@ class ModularAssistiveDrivingSystem:
         self.selfdrive.state_machine.current_alert_types.append(ET.USER_DISABLE)
 
     if not self.enabled_toggle:
-      # The base machine consumed our synthetic disable. Speed control is
-      # still on, so show the steering takeover alert with its own chime.
-      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and CS.blockPcmEnable and self.events.has(EventName.pcmDisable):
-        self.replace_event(EventName.pcmDisable, EventNameSP.manualSteeringRequired)
+      # Suppress only the synthetic disable after the base machine consumed it.
+      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and self.events_sp.has(EventNameSP.manualSteeringRequired):
+        self.events.remove(EventName.pcmDisable)
       return
 
     self.data_sample()

@@ -600,18 +600,6 @@ class SelfdriveD:
       clear_event_types.add(ET.WARNING)
     if self.enabled or (ET.NO_ENTRY not in (c := self.state_machine.current_alert_types) and (ET.ENABLE in c or ET.USER_DISABLE in c)):
       clear_event_types.add(ET.NO_ENTRY)
-    # EyeSight can request steering within the engagement chime's 200 ms
-    # lifetime. Do not let that higher-priority chime mask the takeover alert.
-    if self.CP.carFingerprint in WRX_CARS:
-      takeover = custom.OnroadEventSP.EventName.manualSteeringRequired
-      lateral_active = self.mads.active if self.mads.enabled_toggle else self.active
-      if self.events_sp.has(takeover):
-        clear_event_types.add(ET.ENABLE)
-      elif lateral_active:
-        # A quick re-engagement can outlast the chime but overlap the old
-        # takeover warning. Keep other disable alerts and ACC-only warnings.
-        self.AM.alerts.pop(f"{self.events_sp.get_event_name(takeover)}/{ET.USER_DISABLE}", None)
-
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
     callback_args = [self.CP, CS, self.sm, self.is_metric,
                      self.state_machine.soft_disable_timer, pers]
@@ -620,6 +608,26 @@ class SelfdriveD:
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
+    # EyeSight can request steering within the engagement chime's 200 ms
+    # lifetime. Do not let that higher-priority chime mask the takeover alert.
+    if self.CP.carFingerprint in WRX_CARS:
+      takeover = custom.OnroadEventSP.EventName.manualSteeringRequired
+      takeover_key = f"{self.events_sp.get_event_name(takeover)}/{ET.USER_DISABLE}"
+      lateral_active = self.mads.active if self.mads.enabled_toggle else self.active
+      if self.events_sp.has(takeover):
+        clear_event_types.add(ET.ENABLE)
+      elif lateral_active:
+        # A quick re-engagement can outlast the chime but overlap the old
+        # takeover warning. Keep other disable alerts and ACC-only warnings.
+        self.AM.alerts.pop(takeover_key, None)
+
+      # The warning already sounds the disengagement chime. Its text must
+      # also survive a brake or ACC drop that follows the camera transition.
+      warning = self.AM.alerts.get(takeover_key)
+      if warning is not None and warning.active(self.sm.frame):
+        for event in (EventName.pedalPressed, EventName.pcmDisable):
+          self.AM.alerts.pop(f"{self.events.get_event_name(event)}/{ET.USER_DISABLE}", None)
+
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 
   def publish_selfdriveState(self, CS):

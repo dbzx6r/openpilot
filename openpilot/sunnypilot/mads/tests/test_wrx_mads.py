@@ -3,6 +3,7 @@
 From a built sunnypilot checkout, run python3 -m unittest -v openpilot.sunnypilot.mads.tests.test_wrx_mads
 The decoder tests use packed WRX CAN inputs. All engagement is simulated.
 """
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -25,6 +26,17 @@ EventName = log.OnroadEvent.EventName
 EventNameSP = custom.OnroadEventSP.EventName
 
 
+class WrxMessages(dict):
+  panda_valid = True
+
+  def __init__(self, **messages):
+    super().__init__(messages)
+    self.recv_time = dict.fromkeys(messages, time.monotonic())
+
+  def all_checks(self, services):
+    return self.panda_valid if "pandaStates" in services else True
+
+
 class TestWrxMads(unittest.TestCase):
   def setUp(self):
     car = CAR.SUBARU_WRX_2024
@@ -39,14 +51,19 @@ class TestWrxMads(unittest.TestCase):
     self.car_events = CarEvents(cp)
     params = SimpleNamespace(get_bool=lambda k: k in ("Mads", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode"),
                              get=lambda k, **kw: MadsSteeringModeOnBrake.REMAIN_ACTIVE)
+    self.panda = log.PandaState.new_message(safetyModel="subaru", controlsAllowedLateral=True)
+    self.panda_age = self.output_age = 0.
+    sm = WrxMessages(pandaStates=[self.panda], carControl=structs.CarControl())
     self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(),
-                              events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState(), sm={"pandaStates": []})
+                              events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState(), sm=sm)
     with patch("openpilot.sunnypilot.mads.mads.Params", return_value=params):
       self.mads = ModularAssistiveDrivingSystem(self.sd)
 
   def step(self, cs):
-    # Model the car and pedal events in selfdrived order. No Panda or device
-    # events are simulated. CP stays passive even for positive policy tests.
+    # Model car and pedal events in selfdrived order. The Panda status and
+    # prior output are synthetic. CP stays passive even for positive tests.
+    now = time.monotonic()
+    self.sd.sm.recv_time = {"pandaStates": now - self.panda_age, "carControl": now - self.output_age}
     self.sd.events.clear()
     self.sd.events_sp.clear()
     if cs.canValid:
@@ -65,6 +82,9 @@ class TestWrxMads(unittest.TestCase):
     if self.mads.enabled_toggle:
       # Explicitly step the event policy only here. Passive update skips it.
       self.mads.enabled, self.mads.active = self.mads.state_machine.update()
+    if isinstance(self.sd.sm, WrxMessages):
+      active = self.mads.active if self.mads.enabled_toggle else self.sd.active
+      self.sd.sm["carControl"].latActive = active and not cs.steerFaultTemporary and not cs.steerFaultPermanent
     self.sd.CS_prev = cs
     return self.mads.active
 
@@ -293,6 +313,81 @@ class TestWrxMads(unittest.TestCase):
       cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=13. if i < 4 else 13.5, steeringAngleDeg=46.75)
       cs.cruiseState.available = 2 <= i <= 6
       self.assertEqual(self.step(cs), 2 <= i <= 6, i)
+
+  def test_angle_recheck_after_output_interruption(self):
+    # controlsd can suspend steering while the engagement state stays active.
+    # Recovery outside the entry envelope must require another engagement.
+    for mads in (True, False):
+      for cause in ("eps", "output", "stale"):
+        with self.subTest(mads=mads, cause=cause):
+          self.setUp()
+          self.mads.enabled_toggle = mads
+          for i in range(10):
+            cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=13.14 if i in (3, 4) else 13.13,
+                                  steeringAngleDeg=46.75, brakePressed=mads and 3 <= i <= 5,
+                                  steerFaultTemporary=cause == "eps" and i == 3)
+            cs.cruiseState.available = 2 <= i <= 6 or i == 8
+            cs.cruiseState.enabled = not mads and cs.cruiseState.available
+            if cause == "output" and i == 4:
+              self.sd.sm["carControl"].latActive = False
+            self.output_age = 0.16 if i == 4 and cause == "stale" else 0.
+            self.step(cs)
+            self.assertEqual(self.mads.active if mads else self.sd.active, i in (2, 3, 8), i)
+            if i == 4 and not mads:
+              self.assertTrue(self.sd.events_sp.has(EventNameSP.manualSteeringRequired))
+
+  def test_no_transfer_from_acc_without_lateral_permission(self):
+    # ACC permission alone cannot retain the steering session. A subsequent
+    # positive report or pedal release is not a new engagement request.
+    for failure in ("denied", "missing", "silent", "stale", "late", "cached", "rx"):
+      with self.subTest(failure=failure):
+        self.setUp()
+        self.ci.CS.update(self.ci.can_parsers)
+        loss = 8 if failure == "late" else 5
+        for i in range(1, 13):
+          self.panda.controlsAllowed = True
+          self.panda.safetyRxChecksInvalid = i == loss and failure == "rx"
+          self.panda_age = 0.16 if i == loss and failure == "cached" else 0.
+          self.panda.controlsAllowedLateral = i != loss or failure not in ("denied", "late")
+          self.panda.safetyModel = "silent" if i == loss and failure == "silent" else "subaru"
+          self.sd.sm["pandaStates"] = [] if i == loss and failure == "missing" else [self.panda]
+          self.sd.sm.panda_valid = i != loss or failure != "stale"
+          sample = self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=i in (4, 11), brake=5 <= i <= 7)
+          cs, _ = self.ci.update([sample])
+          self.assertEqual(self.step(cs), 4 <= i < loss or i >= 11, i)
+          if i == loss:
+            self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
+            self.assertIn(ET.IMMEDIATE_DISABLE, self.sd.state_machine.current_alert_types)
+
+  def test_no_independent_start_from_unconfirmed_main(self):
+    for failure in ("denied", "missing", "silent", "stale"):
+      with self.subTest(failure=failure):
+        self.setUp()
+        for i in range(10):
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
+          cs.cruiseState.available = 2 <= i <= 5 or i == 8
+          self.panda.controlsAllowedLateral = i != 2 or failure != "denied"
+          self.panda.safetyModel = "silent" if i == 2 and failure == "silent" else "subaru"
+          self.sd.sm["pandaStates"] = [] if i == 2 and failure == "missing" else [self.panda]
+          self.sd.sm.panda_valid = i != 2 or failure != "stale"
+          self.assertEqual(self.step(cs), i == 8, i)
+
+  def test_permission_loss_during_shift_cannot_resume(self):
+    # A gear pause keeps the same session. A negative report while paused
+    # must preempt a silent resume, even when the pedal stays down.
+    for braking in (False, True):
+      with self.subTest(braking=braking):
+        self.setUp()
+        for i in range(12):
+          cs = structs.CarState(canValid=True, gearShifter="neutral" if 5 <= i <= 7 else "drive",
+                                vEgo=2.4, brakePressed=braking and 5 <= i <= 8)
+          cs.cruiseState.available = i >= 2
+          cs.cruiseState.enabled = i in (3, 4)
+          self.panda.controlsAllowedLateral = i != 6
+          self.assertEqual(self.step(cs), 2 <= i <= 4, i)
+          self.assertEqual(self.mads.enabled, 2 <= i <= 5, i)
+          if i == 6:
+            self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
 
   def test_angle_conflict_at_pause_release(self):
     self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
