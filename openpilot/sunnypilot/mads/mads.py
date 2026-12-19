@@ -153,11 +153,21 @@ class ModularAssistiveDrivingSystem:
     return not (self.wrx_message_fresh("pandaStates") and len(pandas) > 0 and pandas[0].safetyModel == SafetyModel.subaru and
                 not pandas[0].safetyRxChecksInvalid and pandas[0].controlsAllowedLateral)
 
+  def wrx_base_permission_lost(self) -> bool:
+    # A cached negative report can predate the ACC rising edge. Evaluate
+    # the base grant on new reports, while expiring stale data every cycle.
+    sm = self.selfdrive.sm
+    pandas = sm["pandaStates"]
+    if not self.wrx_message_fresh("pandaStates") or not len(pandas):
+      return True
+    ps = pandas[0]
+    return ps.safetyModel != SafetyModel.subaru or ps.safetyRxChecksInvalid or (sm.updated["pandaStates"] and not ps.controlsAllowed)
+
   def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
     # Reverse and immediate faults must end a gear or brake pause, even
     # when both events arrive together. Clearing them is not a new request.
-    if CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
+    if CS.steeringDisengage or CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
       return True
     if not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel):
       return True
@@ -184,6 +194,18 @@ class ModularAssistiveDrivingSystem:
     return self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed
 
   def update_base_events(self, CS: structs.CarState):
+    # CarEvents reports the rising edge. Keep an explicit takeover in
+    # effect across a later ACC start while the signal is still asserted.
+    if self.CP.carFingerprint in WRX_CARS and CS.steeringDisengage and not self.events.has(EventName.steerDisengage):
+      self.events.add(EventName.steerDisengage)
+
+    # The base session can steer even with MADS switched off. A denial
+    # during continued ACC must reach the base machine before MADS runs.
+    # Normal ACC loss and braking follow their own disengagement paths.
+    if (self.CP.carFingerprint in WRX_CARS and self.selfdrive.enabled and CS.cruiseState.enabled and
+        not CS.brakePressed and not CS.blockPcmEnable and self.wrx_base_permission_lost()):
+      self.events.add(EventName.controlsMismatch)
+
     # The base state machine runs before MADS. Reject a conflicting
     # steering start here too, without requesting an EyeSight cancellation.
     if ((not self.enabled_toggle or self.unified_engagement_mode) and self.events.has(EventName.pcmEnable) and

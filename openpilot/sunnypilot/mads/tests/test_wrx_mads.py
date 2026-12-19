@@ -32,6 +32,7 @@ class WrxMessages(dict):
   def __init__(self, **messages):
     super().__init__(messages)
     self.recv_time = dict.fromkeys(messages, time.monotonic())
+    self.updated = dict.fromkeys(messages, True)
 
   def all_checks(self, services):
     return self.panda_valid if "pandaStates" in services else True
@@ -51,7 +52,7 @@ class TestWrxMads(unittest.TestCase):
     self.car_events = CarEvents(cp)
     params = SimpleNamespace(get_bool=lambda k: k in ("Mads", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode"),
                              get=lambda k, **kw: MadsSteeringModeOnBrake.REMAIN_ACTIVE)
-    self.panda = log.PandaState.new_message(safetyModel="subaru", controlsAllowedLateral=True)
+    self.panda = log.PandaState.new_message(safetyModel="subaru", controlsAllowed=True, controlsAllowedLateral=True)
     self.panda_age = self.output_age = 0.
     sm = WrxMessages(pandaStates=[self.panda], carControl=structs.CarControl())
     self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(),
@@ -145,6 +146,58 @@ class TestWrxMads(unittest.TestCase):
       if i == 5:
         alerts = self.sd.events_sp.create_alerts(self.sd.state_machine.current_alert_types)
         self.assertTrue(any(a.alert_type == "manualSteeringRequired/userDisable" for a in alerts))
+
+  def test_wrx_acc_permission_loss(self):
+    # Panda reports less often than carState. A cached denial from before
+    # ACC rose is not a new report. After the grant, consume even a brief
+    # loss, and never let the next positive report re-enable steering.
+    for mads in (False, True):
+      for loss in ("denied", "missing", "old", "rx", "silent", "invalid"):
+        with self.subTest(mads=mads, loss=loss):
+          self.setUp()
+          self.mads.enabled_toggle = mads
+          self.ci.CS.update(self.ci.can_parsers)
+          for i in range(1, 14):
+            self.sd.sm.updated["pandaStates"] = i not in (4, 5)
+            self.panda.controlsAllowed = i not in (4, 5) and not (i == 8 and loss == "denied")
+            self.panda.safetyRxChecksInvalid = i == 8 and loss == "rx"
+            self.panda.safetyModel = "silent" if i == 8 and loss == "silent" else "subaru"
+            self.sd.sm["pandaStates"] = [] if i == 8 and loss == "missing" else [self.panda]
+            self.sd.sm.panda_valid = not (i == 8 and loss == "invalid")
+            self.panda_age = 0.16 if i == 8 and loss == "old" else 0.
+            sample = self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=4 <= i <= 10 or i >= 12, brake=False)
+            cs, _ = self.ci.update([sample])
+            self.step(cs)
+            self.assertEqual(self.sd.active, 4 <= i < 8 or i >= 12, i)
+            self.assertEqual(self.mads.active, mads and self.sd.active, i)
+            if i == 8:
+              self.assertTrue(self.sd.events.has(EventName.controlsMismatch))
+              self.assertIn(ET.IMMEDIATE_DISABLE, self.sd.state_machine.current_alert_types)
+
+  def test_explicit_steering_disengage_wins_over_entry_and_shift(self):
+    # Exercise the event contract independently of vehicle decoding.
+    # Ordinary wheel torque is not an explicit disengagement request.
+    for mads in (False, True):
+      for trigger in ("held", "shift", "braking"):
+        with self.subTest(mads=mads, trigger=trigger):
+          self.setUp()
+          self.mads.enabled_toggle = mads
+          self.ci.CS.update(self.ci.can_parsers)
+          for i in range(1, 13):
+            sample = self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=4 <= i <= 8 or i >= 11,
+                                     brake=trigger == "braking" and 5 <= i <= 7)
+            cs, _ = self.ci.update([sample])
+            cs.steeringDisengage = 3 <= i <= 6 if trigger == "held" else i == 6
+            if trigger == "shift" and 5 <= i <= 7:
+              cs.gearShifter = "neutral"
+              cs.vEgo = 2.4
+            self.step(cs)
+            if trigger == "held" or i >= 6:
+              self.assertEqual(self.sd.enabled, i >= 11, i)
+              self.assertEqual(self.mads.enabled, mads and i >= 11, i)
+            elif i == 4:
+              self.assertTrue(self.sd.active)
+              self.assertEqual(self.mads.active, mads)
 
   def test_mads_off_requires_fresh_acc_after_wrx_veto(self):
     # Without MADS, controlsd uses the base active bit. A one-frame veto
