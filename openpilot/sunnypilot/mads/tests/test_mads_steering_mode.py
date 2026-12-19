@@ -9,6 +9,7 @@ from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import log, custom
 from opendbc.car import structs
+from opendbc.car.subaru.interface import CarInterface as SubaruInterface
 from opendbc.car.subaru.values import CAR as SUBARU
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
@@ -48,7 +49,7 @@ def make_params_mock(mocker, values):
 
 def make_mads(mocker, steering_mode, brand="hyundai", fingerprint=""):
   sd = mocker.MagicMock()
-  sd.CP = structs.CarParams()
+  sd.CP = SubaruInterface.get_non_essential_params(fingerprint) if fingerprint == SUBARU.SUBARU_WRX_2024 else structs.CarParams()
   sd.CP.brand = brand
   sd.CP.carFingerprint = fingerprint
   sd.CP_SP = structs.CarParamsSP()

@@ -10,6 +10,7 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.wrx_angle import WrxAngleLimits
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
@@ -30,6 +31,7 @@ class ModularAssistiveDrivingSystem:
   def __init__(self, selfdrive):
     self.CP = selfdrive.CP
     self.CP_SP = selfdrive.CP_SP
+    self.wrx_angle_limits = WrxAngleLimits(self.CP) if self.CP.carFingerprint in WRX_CARS else None
     self.params = selfdrive.params
 
     self.enabled = False
@@ -118,11 +120,21 @@ class ModularAssistiveDrivingSystem:
              if ps.safetyModel not in IGNORED_SAFETY_MODES):
       self.lateral_mismatch_counter += 1
 
+  def wrx_angle_entry_conflict(self, CS: structs.CarState) -> bool:
+    # An idle steering request follows the wheel. During active steering
+    # the previous proposal can differ, so this is an entry check only.
+    return (self.wrx_angle_limits is not None and not self.active and
+            self.wrx_angle_limits.entry_conflict(CS.vEgo, CS.steeringAngleDeg, self.selfdrive.CS_prev.steeringAngleDeg))
+
   def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
     # Reverse and immediate faults must end a gear or brake pause, even
     # when both events arrive together. Clearing them is not a new request.
     if CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
+      return True
+    # A pause still counts as enabled. Consume a conflicting restart so
+    # a subsequent change in speed or angle cannot resume it silently.
+    if self.wrx_angle_entry_conflict(CS):
       return True
     # Main already high at startup is not a switch edge. A new request
     # outside a forward gear must not become a deferred start on shifting.
@@ -145,6 +157,13 @@ class ModularAssistiveDrivingSystem:
     return not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)
 
   def update_base_events(self, CS: structs.CarState):
+    # The base state machine runs before MADS. Reject a conflicting
+    # steering start here too, without requesting an EyeSight cancellation.
+    if ((not self.enabled_toggle or self.unified_engagement_mode) and self.events.has(EventName.pcmEnable) and
+        self.wrx_angle_entry_conflict(CS)):
+      self.events.remove(EventName.pcmEnable)
+      self.events_sp.add(EventNameSP.manualSteeringRequired)
+
     # With MADS off, controlsd takes lateral activity from the base state.
     # End that session on a WRX veto even if ACC stays on. Clearing the
     # veto cannot restart it without another accepted ACC rising edge.
@@ -258,6 +277,12 @@ class ModularAssistiveDrivingSystem:
     self.events.remove(EventName.wrongCruiseMode)
 
   def update(self, CS: structs.CarState):
+    # A refused PCM start leaves the base machine disabled, so it cannot
+    # supply the alert type for the steering warning on its own.
+    if self.wrx_angle_limits is not None and self.events_sp.has(EventNameSP.manualSteeringRequired):
+      if ET.USER_DISABLE not in self.selfdrive.state_machine.current_alert_types:
+        self.selfdrive.state_machine.current_alert_types.append(ET.USER_DISABLE)
+
     if not self.enabled_toggle:
       # The base machine consumed our synthetic disable. Speed control is
       # still on, so show the steering takeover alert with its own chime.

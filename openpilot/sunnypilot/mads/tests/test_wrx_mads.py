@@ -266,6 +266,42 @@ class TestWrxMads(unittest.TestCase):
         self.assertTrue(cs.blockPcmEnable)
       self.assertEqual(self.step(cs), i == 7, i)
 
+  def test_conflicting_angle_requires_a_new_request(self):
+    # Each simulated episode starts outside the nominal angle envelope.
+    # Straightening, deceleration and pedal release must not retry a start.
+    for source in ("main", "unified", "base"):
+      for sign in (-1, 1):
+        with self.subTest(source=source, sign=sign):
+          self.setUp()
+          self.mads.enabled_toggle = source != "base"
+          for i in range(10):
+            cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=20. if i <= 4 else 12.,
+                                  steeringAngleDeg=sign * 25. if i <= 2 else 0., brakePressed=i == 4)
+            cs.cruiseState.available = 2 <= i <= 5 or 7 <= i <= 8
+            cs.cruiseState.enabled = source != "main" and cs.cruiseState.available
+            lateral = self.step(cs)
+            self.assertEqual(lateral, source != "base" and i in (7, 8), i)
+            if source == "base":
+              self.assertEqual(self.sd.active, i in (7, 8), i)
+            if i == 2 and source != "main":
+              self.assertTrue(cs.cruiseState.enabled)
+              self.assertTrue(self.sd.events_sp.has(EventNameSP.manualSteeringRequired))
+              self.assertIn(ET.USER_DISABLE, self.sd.state_machine.current_alert_types)
+
+  def test_angle_entry_check_does_not_end_active_steering(self):
+    for i in range(8):
+      cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=13. if i < 4 else 13.5, steeringAngleDeg=46.75)
+      cs.cruiseState.available = 2 <= i <= 6
+      self.assertEqual(self.step(cs), 2 <= i <= 6, i)
+
+  def test_angle_conflict_at_pause_release(self):
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    for i in range(11):
+      cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=20., brakePressed=i in (3, 4), steeringAngleDeg=25. if i == 5 else 0.)
+      cs.cruiseState.available = 2 <= i <= 7 or i == 9
+      self.assertEqual(self.step(cs), i in (2, 9), i)
+      self.assertEqual(self.mads.enabled, i in (2, 3, 4, 9), i)
+
   def test_reverse_or_fault_during_pause_needs_fresh_engagement(self):
     self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
     for reverse in (True, False):
