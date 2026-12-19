@@ -1,7 +1,7 @@
 """Offline WRX event tests. No vehicle connection, messaging sockets or persistent settings.
 
 From a built sunnypilot checkout, run python3 -m unittest -v openpilot.sunnypilot.mads.tests.test_wrx_mads
-The synthetic tests isolate brake policy. Only the decoder test uses WRX CAN inputs.
+The decoder tests use packed WRX CAN inputs. All engagement is simulated.
 """
 import unittest
 from types import SimpleNamespace
@@ -104,23 +104,45 @@ class TestWrxMads(unittest.TestCase):
           states.append(self.step(cs))
         self.assertEqual(states, expected)
 
+  def wrx_sample(self, frame, *, main, brake, cancel=False, camera=False):
+    values = {
+      (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
+      (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
+      (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": main, "Cruise_Cancel": cancel},
+      (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": cancel},
+      (CanBus.alt, "Brake_Status"): {"Brake": brake},
+      (CanBus.alt, "Wheel_Speeds"): dict.fromkeys(("FL", "FR", "RL", "RR"), 40),
+      (CanBus.camera, "ES_DashStatus"): {"Cruise_On": 1},
+      (CanBus.camera, "ES_LKAS_ANGLE"): {"LKAS_Request": camera},
+    }
+    frames = [self.pack(msg.name, parser.bus, values.get((parser.bus, msg.name), {}))
+              for parser in self.ci.can_parsers.values() for msg in parser.message_states.values()]
+    return frame * 50_000_000, frames
+
+  def test_decoded_main_off_while_braking(self):
+    # Model an unambiguous main edge for the state machine. In the actual
+    # recordings every main-on transition coincides with a cancellation.
+    self.ci.CS.update(self.ci.can_parsers)
+
+    for i in (1, 2, 3, 4, 5, 7, 8, 9, 10):
+      # In one batch main drops then returns. Neither the camera display,
+      # main recovery nor subsequent brake release should cause a restart.
+      batch = [self.wrx_sample(6, main=False, brake=True)] if i == 7 else []
+      batch.append(self.wrx_sample(i, main=i >= 3, brake=4 <= i <= 8))
+      cs, _ = self.ci.update(batch)
+      self.assertTrue(cs.canValid)
+      self.assertFalse(cs.cruiseState.enabled)
+      self.assertEqual(cs.brakePressed, 4 <= i <= 8)
+      self.assertEqual(cs.blockPcmEnable, i == 7)
+      self.assertEqual(self.step(cs), 3 <= i <= 5, i)
+      self.assertEqual(self.mads.enabled, 3 <= i <= 5, i)
+
   def test_recorded_main_cancel_pattern(self):
     # Reconstruct the paired edge and release seen on the manual. Keep the decoder's actual gear.
     # Register the messages requested by the WRX decoder before supplying the first batch.
     self.ci.CS.update(self.ci.can_parsers)
     for i in range(1, 12):
-      values = {
-        (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
-        (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
-        (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": i >= 3, "Cruise_Cancel": i == 3},
-        (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": i == 3},
-        (CanBus.alt, "Brake_Status"): {"Brake": 5 <= i <= 8},
-        (CanBus.alt, "Wheel_Speeds"): dict.fromkeys(("FL", "FR", "RL", "RR"), 40),
-        (CanBus.camera, "ES_LKAS_ANGLE"): {"LKAS_Request": i == 7},
-      }
-      frames = [self.pack(msg.name, parser.bus, values.get((parser.bus, msg.name), {}))
-                for parser in self.ci.can_parsers.values() for msg in parser.message_states.values()]
-      cs, _ = self.ci.update([(i * 50_000_000, frames)])
+      cs, _ = self.ci.update([self.wrx_sample(i, main=i >= 3, brake=5 <= i <= 8, cancel=i == 3, camera=i == 7)])
       self.assertTrue(cs.canValid)
       self.assertFalse(cs.standstill)
       self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.drive)
