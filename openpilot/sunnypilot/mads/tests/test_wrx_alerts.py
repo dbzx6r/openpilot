@@ -41,21 +41,51 @@ class TestWrxAlerts(unittest.TestCase):
             self.assertEqual(policy.step(sample), 1 <= i < 10, i)
             self.assertEqual(sd.enabled, 2 <= i < 10, i)
 
+  @staticmethod
+  def alert_fixture():
+    policy = test_wrx_mads.TestWrxMads()
+    policy.setUp()
+    policy.ci.CS.update(policy.ci.can_parsers)
+    # Supply update_alerts with the policy fixture instead of opening
+    # the real daemon's sockets in SelfdriveD.__init__.
+    sd = cast(SelfdriveD, policy.sd)
+    sd.mads = policy.mads
+    sd.sm = MagicMock()
+    sd.AM = AlertManager()
+    sd.personality = log.LongitudinalPersonality.standard
+    sd.is_metric = True
+    return policy, sd
+
+  def test_takeover_clears_only_when_steering_reengages(self):
+    # The 1 s warning can otherwise return after the 200 ms chime. A
+    # speed-only restart must keep it, even when ACC is active again.
+    for mads, unified in ((False, False), (True, True), (True, False)):
+      with self.subTest(mads=mads, unified=unified):
+        policy, sd = self.alert_fixture()
+        sd.mads.enabled_toggle = mads
+        for frame in range(1, 54):
+          sd.sm.frame = frame
+          if frame == 15:
+            sd.mads.unified_engagement_mode = unified
+          _, batch = policy.wrx_sample(frame, main=frame >= 2, cancel=frame == 2, acc=4 <= frame <= 10 or frame >= 26,
+                                       brake=False, camera=frame in (8, 52))
+          cs, _ = policy.ci.update([(frame * 10_000_000, batch)])
+          policy.step(cs)
+          SelfdriveD.update_alerts(sd, cs)
+          takeover = sd.AM.current_alert.alert_type == "manualSteeringRequired/userDisable"
+          if frame in (8, 9, 52, 53):
+            self.assertTrue(takeover, frame)
+          elif 26 <= frame < 52:
+            self.assertTrue(sd.active, frame)
+            self.assertEqual(sd.mads.active, mads and unified, frame)
+            self.assertEqual(takeover, mads and not unified, frame)
+
   def test_eyesight_request_supersedes_engagement(self):
     # Four observed camera requests followed ACC activation by 40 or 50 ms,
     # while the 200 ms engagement sound was still selected.
     for delay, selection_first in ((4, False), (5, False), (25, False), (4, True)):
       with self.subTest(delay=delay, selection_first=selection_first):
-        policy = test_wrx_mads.TestWrxMads()
-        policy.setUp()
-        policy.ci.CS.update(policy.ci.can_parsers)
-        # Supply update_alerts with the policy fixture instead of opening
-        # the real daemon's sockets in SelfdriveD.__init__.
-        sd = cast(SelfdriveD, policy.sd)
-        sd.sm = MagicMock()
-        sd.AM = AlertManager()
-        sd.personality = log.LongitudinalPersonality.standard
-        sd.is_metric = True
+        policy, sd = self.alert_fixture()
         takeover = 4 + delay
         for frame in range(1, takeover + 3):
           sd.sm.frame = frame

@@ -143,6 +143,14 @@ class ModularAssistiveDrivingSystem:
       return True
     return not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)
 
+  def update_base_events(self, CS: structs.CarState):
+    # With MADS off, controlsd takes lateral activity from the base state.
+    # End that session on a WRX veto even if ACC stays on. Clearing the
+    # veto cannot restart it without another accepted ACC rising edge.
+    if (self.CP.carFingerprint in WRX_CARS and not self.enabled_toggle and self.selfdrive.enabled and
+        CS.cruiseState.enabled and CS.blockPcmEnable):
+      self.events.add(EventName.pcmDisable)
+
   def update_events(self, CS: structs.CarState):
     # Evaluate before any WRX pause or early return can mask the fault.
     if self.lateral_mismatch_counter >= 200:
@@ -250,6 +258,10 @@ class ModularAssistiveDrivingSystem:
 
   def update(self, CS: structs.CarState):
     if not self.enabled_toggle:
+      # The base machine consumed our synthetic disable. Speed control is
+      # still on, so show the steering takeover alert with its own chime.
+      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and CS.blockPcmEnable and self.events.has(EventName.pcmDisable):
+        self.replace_event(EventName.pcmDisable, EventNameSP.manualSteeringRequired)
       return
 
     self.data_sample()

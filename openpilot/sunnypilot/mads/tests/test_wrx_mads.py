@@ -58,6 +58,7 @@ class TestWrxMads(unittest.TestCase):
     elif not cs.canValid:
       self.sd.events.add(EventName.canError)
 
+    self.mads.update_base_events(cs)
     self.sd.enabled, self.sd.active = self.sd.state_machine.update(self.sd.events)
     self.mads.update(cs)
     if self.mads.enabled_toggle:
@@ -105,6 +106,32 @@ class TestWrxMads(unittest.TestCase):
       if i == 5:
         alerts = self.sd.events_sp.create_alerts(self.sd.state_machine.current_alert_types)
         self.assertTrue(any(a.alert_type == "manualSteeringRequired/userDisable" for a in alerts))
+
+  def test_mads_off_requires_fresh_acc_after_wrx_veto(self):
+    # Without MADS, controlsd uses the base active bit. A one-frame veto
+    # must end fallback steering, even if the car retains speed control.
+    self.mads.enabled_toggle = False
+    self.ci.CS.update(self.ci.can_parsers)
+    frame = 0
+    for veto in ("camera", "selection", "cancel"):
+      with self.subTest(veto=veto):
+        for i in range(1, 12):
+          frame += 1
+          sample = self.wrx_sample(frame, main=2 <= i <= 10, acc=4 <= i <= 8 or i == 10, brake=False,
+                                   cancel=i == 2 or (i == 5 and veto == "cancel"), camera=i == 5 and veto == "camera",
+                                   selection=int(i == 5 and veto == "selection"))
+          cs, _ = self.ci.update([sample])
+          self.assertFalse(self.step(cs), i)
+          self.assertEqual(self.sd.active, i in (4, 10), i)
+          self.assertEqual(self.sd.enabled, i in (4, 10), i)
+          self.assertEqual(self.sd.events_sp.has(EventNameSP.manualSteeringRequired), i == 5, i)
+          if i == 5:
+            self.assertTrue(cs.cruiseState.enabled)
+            self.assertTrue(cs.blockPcmEnable)
+            self.assertFalse(self.sd.events.has(EventName.pcmDisable))
+            self.assertIn(ET.USER_DISABLE, self.sd.state_machine.current_alert_types)
+          if i == 11:
+            self.assertTrue(self.sd.events.has(EventName.pcmDisable))
 
   def test_eyesight_selected_before_acc(self):
     # The camera can be selected before its first request. Clearing the

@@ -602,8 +602,15 @@ class SelfdriveD:
       clear_event_types.add(ET.NO_ENTRY)
     # EyeSight can request steering within the engagement chime's 200 ms
     # lifetime. Do not let that higher-priority chime mask the takeover alert.
-    if self.CP.carFingerprint in WRX_CARS and self.events_sp.has(custom.OnroadEventSP.EventName.manualSteeringRequired):
-      clear_event_types.add(ET.ENABLE)
+    if self.CP.carFingerprint in WRX_CARS:
+      takeover = custom.OnroadEventSP.EventName.manualSteeringRequired
+      lateral_active = self.mads.active if self.mads.enabled_toggle else self.active
+      if self.events_sp.has(takeover):
+        clear_event_types.add(ET.ENABLE)
+      elif lateral_active:
+        # A quick re-engagement can outlast the chime but overlap the old
+        # takeover warning. Keep other disable alerts and ACC-only warnings.
+        self.AM.alerts.pop(f"{self.events_sp.get_event_name(takeover)}/{ET.USER_DISABLE}", None)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
     callback_args = [self.CP, CS, self.sm, self.is_metric,
@@ -675,6 +682,7 @@ class SelfdriveD:
     CS = self.data_sample()
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
+      self.mads.update_base_events(CS)
       self.enabled, self.active = self.state_machine.update(self.events)
     if not self.CP.notCar:
       self.mads.update(CS)
