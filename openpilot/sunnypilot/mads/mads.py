@@ -118,10 +118,10 @@ class ModularAssistiveDrivingSystem:
       self.lateral_mismatch_counter += 1
 
   def update_events(self, CS: structs.CarState):
-    # WRX cruise main can rise during EyeSight cancellation. Consume that edge
-    # even if the veto clears in the same update. Never defer it until release.
-    if self.CP.carFingerprint in WRX_CARS and (CS.blockPcmEnable or self.selfdrive.CS_prev.blockPcmEnable or
-                                              self.events.has(EventName.buttonCancel)):
+    # WRX main-off must win over a simultaneous gear pause, even without a
+    # cancel pulse. Consume any main-on edge coincident with a veto or its release.
+    if self.CP.carFingerprint in WRX_CARS and (not CS.cruiseState.available or CS.blockPcmEnable or
+                                              self.selfdrive.CS_prev.blockPcmEnable or self.events.has(EventName.buttonCancel)):
       self.events.remove(EventName.pcmEnable)
       self.events.remove(EventName.buttonEnable)
       if self.enabled:

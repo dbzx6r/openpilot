@@ -78,6 +78,17 @@ class TestWrxMads(unittest.TestCase):
           self.assertFalse(cs.cruiseState.enabled)
           self.assertEqual(self.step(cs), 2 <= frame < end, frame)
 
+  def test_main_off_during_braking_cannot_resume_on_gear_change(self):
+    # Main can drop without a separate cancel event. A simultaneous low-speed
+    # gear change must not convert that disengagement to a resumable pause.
+    for gear in ("neutral", "unknown", "reverse"):
+      with self.subTest(gear=gear):
+        for frame in range(7):
+          cs = structs.CarState(gearShifter=gear if frame in (2, 3) else "drive", vEgo=1., brakePressed=1 <= frame <= 4)
+          cs.cruiseState.available = frame < 2
+          self.assertEqual(self.step(cs), frame < 2, frame)
+          self.assertEqual(self.mads.enabled, frame < 2, frame)
+
   def test_brake_modes_without_acc(self):
     for mode, expected in (
       (MadsSteeringModeOnBrake.REMAIN_ACTIVE, [True, True, True, True, False]),
