@@ -1,0 +1,119 @@
+"""Offline WRX event tests. No vehicle connection, messaging sockets or persistent settings.
+
+From a built sunnypilot checkout, run python3 -m unittest -v openpilot.sunnypilot.mads.tests.test_wrx_mads
+The synthetic tests isolate brake policy. Only the decoder test uses WRX CAN inputs.
+"""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.subaru.fingerprints import FW_VERSIONS
+from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.values import CAR, DBC, CanBus
+from openpilot.cereal import log
+from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.selfdrive.selfdrived.state import StateMachine
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
+from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+
+EventName = log.OnroadEvent.EventName
+
+
+class TestWrxMads(unittest.TestCase):
+  def setUp(self):
+    car = CAR.SUBARU_WRX_2024
+    fw = [structs.CarParams.CarFw(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
+          for (ecu, addr, _), versions in FW_VERSIONS[car].items()]
+    cp = CarInterface.get_params(car, gen_empty_fingerprint(), fw, alpha_long=False, is_release=False, docs=False)
+    self.assertTrue(cp.dashcamOnly)
+    cp.passive = True
+    sp = CarInterface.get_non_essential_params_sp(cp, car)
+    self.ci = CarInterface(cp, sp)
+    self.pack = CANPacker(DBC[car][Bus.pt]).make_can_msg
+    self.car_events = CarEvents(cp)
+    params = SimpleNamespace(get_bool=lambda k: k in ("Mads", "MadsMainCruiseAllowed"),
+                             get=lambda k, **kw: MadsSteeringModeOnBrake.REMAIN_ACTIVE)
+    self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(),
+                              events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState())
+    with patch("openpilot.sunnypilot.mads.mads.Params", return_value=params):
+      self.mads = ModularAssistiveDrivingSystem(self.sd)
+
+  def step(self, cs):
+    self.sd.events.clear()
+    self.sd.events_sp.clear()
+    for event in self.car_events.update(cs, self.sd.CS_prev, structs.CarControl()).names:
+      self.sd.events.add(event)
+    if cs.brakePressed and (not self.sd.CS_prev.brakePressed or not cs.standstill):
+      self.sd.events.add(EventName.pedalPressed)
+    # Exercise only the event policy. The real passive update never steps this state machine.
+    self.mads.update_events(cs)
+    self.mads.enabled, self.mads.active = self.mads.state_machine.update()
+    self.sd.CS_prev = cs
+    return self.mads.active
+
+  def test_passive_update_does_not_actuate(self):
+    # Even an idealized main edge must leave the passive production update inactive.
+    cs = structs.CarState(gearShifter="drive", vEgo=12.)
+    cs.cruiseState.available = True
+    self.mads.update(cs)
+    self.assertFalse(self.mads.enabled)
+    self.assertFalse(self.mads.active)
+    cc = structs.CarControl(enabled=True, latActive=True)
+    _, sends = self.ci.apply(cc.as_reader(), structs.CarControlSP(), 0)
+    self.assertFalse(sends)
+
+  def test_synthetic_main_without_acc(self):
+    # Hypothetical known forward gear and an unambiguous main edge. Neither is inferred from WRX logs.
+    for stop in ("main_off", "camera_veto", "after_brake_release"):
+      with self.subTest(stop=stop):
+        end = 50 if stop == "after_brake_release" else 35
+        for frame in range(60):
+          cs = structs.CarState(gearShifter="drive", vEgo=12., brakePressed=10 <= frame < 45)
+          cs.cruiseState.available = frame >= 2 and (frame < end or stop == "camera_veto")
+          cs.blockPcmEnable = frame == end and stop == "camera_veto"
+          self.assertFalse(cs.cruiseState.enabled)
+          self.assertEqual(self.step(cs), 2 <= frame < end, frame)
+
+  def test_brake_modes_without_acc(self):
+    for mode, expected in (
+      (MadsSteeringModeOnBrake.REMAIN_ACTIVE, [True, True, True, True, False]),
+      (MadsSteeringModeOnBrake.PAUSE, [True, False, False, True, False]),
+      (MadsSteeringModeOnBrake.DISENGAGE, [True, False, False, False, False]),
+    ):
+      with self.subTest(mode=mode):
+        self.mads.steering_mode_on_brake = mode
+        states = []
+        for i in range(5):
+          cs = structs.CarState(gearShifter="drive", vEgo=12., brakePressed=i in (1, 2))
+          cs.cruiseState.available = i != 4
+          states.append(self.step(cs))
+        self.assertEqual(states, expected)
+
+  def test_recorded_main_cancel_pattern(self):
+    # Reconstruct the paired edge and release seen on the manual. Keep the decoder's actual gear.
+    # Register the messages requested by the WRX decoder before supplying the first batch.
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 12):
+      values = {
+        (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": i >= 3},
+        (CanBus.alt, "ES_Distance"): {"Cruise_Cancel": i == 3},
+        (CanBus.alt, "Brake_Status"): {"Brake": 5 <= i <= 8},
+        (CanBus.alt, "Wheel_Speeds"): dict.fromkeys(("FL", "FR", "RL", "RR"), 40),
+        (CanBus.camera, "ES_LKAS_ANGLE"): {"LKAS_Request": i == 7},
+      }
+      frames = [self.pack(msg.name, parser.bus, values.get((parser.bus, msg.name), {}))
+                for parser in self.ci.can_parsers.values() for msg in parser.message_states.values()]
+      cs, _ = self.ci.update([(i * 50_000_000, frames)])
+      self.assertTrue(cs.canValid)
+      self.assertFalse(cs.standstill)
+      self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.unknown)
+      self.assertEqual(cs.cruiseState.available, i >= 3)
+      self.assertFalse(cs.cruiseState.enabled)
+      self.assertEqual(cs.brakePressed, 5 <= i <= 8)
+      self.assertEqual(cs.blockPcmEnable, i in (3, 7))
+      self.assertFalse(self.step(cs))
+      self.assertFalse(self.mads.enabled)
