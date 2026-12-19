@@ -1,3 +1,13 @@
+## WRX development branch for comma four
+
+Based on the [openpilot v1.0 source](https://github.com/commaai/openpilot/tree/8773a6b3f7a92479638e2e97829a10d067f61e27) used by release-mici, with AGNOS 20.8. The launcher, updater, model dependencies and Panda revision come from v1.0. This fork builds from source on first boot.
+
+The Subaru changes adapt [TPNxl's manual WRX work](https://github.com/TPNxl/opendbc/commit/8177c7bd35e26954af35752d9642f1ef734124f6) to the v1.0 vehicle and safety APIs. Only the recorded 2024 6MT and donor 2026 tS 6MT firmware sets are recognized. There is no forced fingerprint. Neither profile has verified steering on this build.
+
+- Factory EyeSight controls speed. Experimental lateral control depends on engaged adaptive cruise and the development Panda angle checks. Release mode stays passive. This branch does not include MADS.
+- The 2026 profile retains the donor's assumption of a forward gear. The 2024 profile uses the same cruise signal and withdraws its forward assumption on clutch, neutral, brake, cruise fault or stale input. A new cruise engagement is required after a shift. Entry requires at least 20 mph and control drops out below 16 mph.
+- Neither profile measures direction independently. The 2024 uses the donor's vehicle geometry. Hardware verification of the CAN fault, steering, relay isolation and disengagement is still required before active testing.
+
 <div align="center" style="text-align: center;">
 
 <h1>openpilot</h1>
