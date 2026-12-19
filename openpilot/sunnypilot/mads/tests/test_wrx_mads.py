@@ -137,6 +137,34 @@ class TestWrxMads(unittest.TestCase):
       self.assertEqual(self.step(cs), 3 <= i <= 5, i)
       self.assertEqual(self.mads.enabled, 3 <= i <= 5, i)
 
+  def test_disengage_brake_wins_over_other_inputs(self):
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.DISENGAGE
+    self.mads.disengage_on_accelerator = True
+    for overlap in ("main", "held", "gas", "neutral"):
+      with self.subTest(overlap=overlap):
+        # After a simultaneous pedal or gear change, neither brake release
+        # nor returning to drive is a new request for assistance.
+        brake_frame = 2 if overlap in ("main", "held") else 3
+        for frame in range(7):
+          braking = frame == brake_frame or (overlap == "held" and frame == 1)
+          gear = "neutral" if overlap == "neutral" and braking else "drive"
+          cs = structs.CarState(gearShifter=gear, vEgo=1., brakePressed=braking, gasPressed=braking and overlap == "gas")
+          cs.cruiseState.available = frame >= 2
+          self.assertEqual(self.step(cs), 2 <= frame < brake_frame, frame)
+          self.assertEqual(self.mads.enabled, 2 <= frame < brake_frame, frame)
+
+  def test_batched_brake_disengagement(self):
+    self.mads.steering_mode_on_brake = MadsSteeringModeOnBrake.DISENGAGE
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in (1, 2, 3, 5, 6):
+      batch = [self.wrx_sample(4, main=True, brake=True)] if i == 5 else []
+      batch.append(self.wrx_sample(i, main=i >= 3, brake=False))
+      cs, _ = self.ci.update(batch)
+      self.assertTrue(cs.canValid)
+      self.assertEqual(cs.brakePressed, i == 5)
+      self.assertEqual(self.step(cs), i == 3)
+      self.assertEqual(self.mads.enabled, i == 3)
+
   def test_recorded_main_cancel_pattern(self):
     # Reconstruct the paired edge and release seen on the manual. Keep the decoder's actual gear.
     # Register the messages requested by the WRX decoder before supplying the first batch.
