@@ -33,6 +33,8 @@ public:
 
 private:
   friend class WrxCommandClient;
+  friend class Panda;
+  bool control_write_once(uint8_t request, uint16_t param1, uint16_t param2);
   bool command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns);
 
   int spi_fd = -1;
@@ -52,7 +54,7 @@ private:
     uint16_t len;
   };
 
-  int spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline);
+  int spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once=false);
   int spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, unsigned int timeout);
   int lltransfer(struct spi_ioc_transfer &t);
 

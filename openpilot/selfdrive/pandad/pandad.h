@@ -18,13 +18,17 @@ static const std::vector<cereal::PandaState::PandaType> SUPPORTED_PANDA_TYPES = 
 class PandaSafety {
 public:
   PandaSafety(Panda *panda) : panda_(panda) {}
-  void configureSafetyMode(bool is_onroad);
+  void configureSafetyMode(bool is_onroad, cereal::CarParams::Reader published = {});
+  bool wrxConfigured(cereal::CarParams::Reader cp) const;
   bool getOffroadMode();
 
 private:
   void updateMultiplexingMode();
   std::vector<std::string> fetchCarParams();
-  void setSafetyMode(const std::vector<std::string> &params_string);
+  void setSafetyMode(const std::vector<std::string> &params_string, cereal::CarParams::Reader published);
+  uint64_t wrx_flags_ = 0;
+  uint16_t wrx_param_sp_ = 0;
+  uint16_t wrx_experience_ = 0;
 
   bool initialized_ = false;
   bool log_once_ = false;

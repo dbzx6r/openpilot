@@ -10,9 +10,8 @@
 #include "common/timing.h"
 #include "selfdrive/pandad/panda.h"
 
-// Isolated SPI client. Nothing in pandad starts a session, and neither
-// sendcan nor passive observation supplies a decision. A successful stage
-// acknowledges receipt only. The next camera slot belongs to the board.
+// Private command session. A successful stage acknowledges receipt only.
+// The next camera slot belongs to the board.
 class WrxCommandClient {
 public:
   using Data = std::array<uint8_t, 8>;
@@ -44,20 +43,23 @@ public:
 
   // Bind only a single, validated bus-7 camera from Panda::unpack_can_buffer
   // to the exact CAN event publication timestamp. No read-latest API.
-  void receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
+  bool receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
     std::lock_guard lock(mutex_);
-    if (!session_) return;
+    if (!session_) return false;
     if (!valid || !stamp || stamp > clock_()) {
       close_locked();
-      return;
+      return false;
     }
-    if (!batch.cameras) return;
+    if (!batch.cameras) return true;
     const bool eligible = batch.cameras == 1 && batch.session == session_ && batch.serial > serial_ &&
                           batch.serial != UINT64_MAX && stamp > last_stamp_;
     last_stamp_ = std::max(last_stamp_, stamp);
     if (batch.session == session_) serial_ = std::max(serial_, batch.serial);
     batch_stamp_ = eligible ? stamp : 0;
     staged_ = false;
+    // A factory request is intentionally untagged and takes priority.
+    // A decorated camera from another session or replay is a fault.
+    return eligible || (!batch.session && !batch.serial);
   }
 
   bool stage(uint64_t stamp, uint64_t decision, const Data &data) {
@@ -79,6 +81,11 @@ public:
     staged_ = true;
     counter_ = data[1] & 15U;
     return true;
+  }
+
+  bool pending() {
+    std::lock_guard lock(mutex_);
+    return staged_;
   }
 
   bool withdraw(uint64_t stamp, const Data &data) {

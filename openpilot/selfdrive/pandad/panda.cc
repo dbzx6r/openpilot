@@ -28,12 +28,14 @@ std::vector<std::string> Panda::list() {
   return PandaSpiHandle::list();
 }
 
-void Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param) {
-  handle->control_write(0xdc, (uint16_t)safety_model, safety_param);
+bool Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param, bool once) {
+  if (once) return handle->control_write_once(0xdc, (uint16_t)safety_model, safety_param);
+  return handle->control_write(0xdc, (uint16_t)safety_model, safety_param) == 0;
 }
 
-void Panda::set_alternative_experience(uint16_t alternative_experience, uint16_t safety_param_sp) {
-  handle->control_write(0xdf, alternative_experience, safety_param_sp);
+bool Panda::set_alternative_experience(uint16_t alternative_experience, uint16_t safety_param_sp, bool once) {
+  if (once) return handle->control_write_once(0xdf, alternative_experience, safety_param_sp);
+  return handle->control_write(0xdf, alternative_experience, safety_param_sp) == 0;
 }
 
 std::string Panda::serial_read(int port_number) {
@@ -115,8 +117,9 @@ void Panda::set_power_saving(bool power_saving) {
 }
 
 
-void Panda::send_heartbeat(bool engaged, bool engaged_mads) {
-  handle->control_write(0xf3, engaged, engaged_mads);
+bool Panda::send_heartbeat(bool engaged, bool engaged_mads, bool once) {
+  if (once) return handle->control_write_once(0xf3, engaged, engaged_mads);
+  return handle->control_write(0xf3, engaged, engaged_mads) == 0;
 }
 
 

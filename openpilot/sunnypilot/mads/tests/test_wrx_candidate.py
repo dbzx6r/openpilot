@@ -43,6 +43,7 @@ class TestWrxCandidate(unittest.TestCase):
     self.assertTrue(sd.mads.wrx_candidate)
     self.assertEqual(sd.mads.steering_mode_on_brake, mode)
     self.panda = self.samples.panda
+    self.panda.wrxCommandState = "ready"  # Simulated pandad session in this fixture.
     self.panda.safetyParam = sd.CP.safetyConfigs[0].safetyParam
     self.panda.alternativeExperience = sd.CP.alternativeExperience
     self.ctrl = ControlsExt.__new__(ControlsExt)
@@ -178,6 +179,33 @@ class TestWrxCandidate(unittest.TestCase):
       self.assertTrue(lib.safety_wrx_stage(packet), i)
       self.staged = data
     return cc
+
+  def test_command_session_loss(self):
+    # A transport failure wins even if the most recent board report still
+    # grants lateral control. Restoring the transport cannot resume a session.
+    for mads, acc in ((True, False), (True, True), (False, True)):
+      for state in ("unavailable", "fault"):
+        with self.subTest(mads=mads, acc=acc, state=state):
+          self.start(mads=mads)
+          sd = self.sd
+          sd.AM = AlertManager()
+          sd.personality = log.LongitudinalPersonality.standard
+          sd.is_metric = True
+          for i in range(71):
+            sd.sm.frame = i
+            if i in (50, 60):
+              self.panda.wrxCommandState = state if i == 50 else "ready"
+            cc = self.integrated_step(i, main=i >= 12, acc=acc and i >= 24, cancel=i in (12, 14), brake=False)
+            SelfdriveD.update_alerts(cast(SelfdriveD, sd), sd.CS_prev)
+            if i == 49:
+              self.assertTrue(cc.latActive)
+            if i >= 50:
+              self.assertFalse(cc.latActive or sd.mads.enabled or sd.enabled, i)
+              expected = "controlsMismatch" if acc else "controlsMismatchLateral"
+              self.assertEqual(sd.AM.current_alert.alert_type, f"{expected}/immediateDisable", i)
+              self.assertIsNone(self.staged)
+              if i > 50:
+                self.assertFalse(self.replaced)
 
   def test_controller_health_handoffs(self):
     for mads in (False, True):

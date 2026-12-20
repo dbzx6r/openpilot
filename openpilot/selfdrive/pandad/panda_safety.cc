@@ -1,8 +1,14 @@
 #include "selfdrive/pandad/pandad.h"
+#include "selfdrive/pandad/wrx_command_router.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 
-void PandaSafety::configureSafetyMode(bool is_onroad) {
+bool PandaSafety::wrxConfigured(cereal::CarParams::Reader cp) const {
+  return safety_configured_ && wrx_param_sp_ && WrxCommandRouter::profile(cp) &&
+         wrx_flags_ == cp.getFlags() && wrx_experience_ == cp.getAlternativeExperience() && wrx_param_sp_ == WrxCommandRouter::safety_param_sp(cp);
+}
+
+void PandaSafety::configureSafetyMode(bool is_onroad, cereal::CarParams::Reader published) {
   if (is_onroad && !safety_configured_) {
     updateMultiplexingMode();
 
@@ -10,12 +16,13 @@ void PandaSafety::configureSafetyMode(bool is_onroad) {
     if (!car_params.empty()) {
       LOGW("got %lu bytes CarParams", car_params[0].size());
       LOGW("got %lu bytes CarParamsSP", car_params[1].size());
-      setSafetyMode(car_params);
+      setSafetyMode(car_params, published);
       safety_configured_ = true;
     }
   } else if (!is_onroad) {
     initialized_ = false;
     safety_configured_ = false;
+    wrx_param_sp_ = 0;
     log_once_ = false;
   }
 }
@@ -62,7 +69,7 @@ std::vector<std::string> PandaSafety::fetchCarParams() {
 }
 
 // TODO-SP: Use structs instead of vector
-void PandaSafety::setSafetyMode(const std::vector<std::string> &params_string) {
+void PandaSafety::setSafetyMode(const std::vector<std::string> &params_string, cereal::CarParams::Reader published) {
   AlignedBuffer aligned_buf;
   AlignedBuffer aligned_buf_sp;
 
@@ -76,12 +83,31 @@ void PandaSafety::setSafetyMode(const std::vector<std::string> &params_string) {
   uint16_t alternative_experience = car_params.getAlternativeExperience();
   uint16_t safety_param_sp = car_params_sp.getSafetyParam();
 
-  cereal::CarParams::SafetyModel safety_model = safety_configs[0].getSafetyModel();
+  using Model = cereal::CarParams::SafetyModel;
+  if (!safety_configs.size()) {
+    panda_->set_safety_model(Model::NO_OUTPUT);
+    return;
+  }
+  const auto safety_model = safety_configs[0].getSafetyModel();
   uint16_t safety_param = safety_configs[0].getSafetyParam();
 
   LOGW("setting safety model: %d, param: %d, alternative experience: %d, param_sp: %d", (int)safety_model, safety_param, alternative_experience, safety_param_sp);
-  panda_->set_alternative_experience(alternative_experience, safety_param_sp);
-  panda_->set_safety_model(safety_model, safety_param);
+  if (safety_model == Model::SUBARU && (safety_param & 16U)) {  // SubaruSafetyFlags.WRX_CANDIDATE
+    // A mismatched parameter pair, device or failed control transfer
+    // cannot leave a previously configured safety policy in service.
+    if (!WrxCommandRouter::matches(published, car_params, safety_param_sp) ||
+        !panda_->set_alternative_experience(alternative_experience, safety_param_sp, true) ||
+        !panda_->set_safety_model(safety_model, safety_param, true)) {
+      panda_->set_safety_model(Model::NO_OUTPUT, 0, true);
+      return;
+    }
+    wrx_flags_ = car_params.getFlags();
+    wrx_param_sp_ = safety_param_sp;
+    wrx_experience_ = alternative_experience;
+  } else {
+    panda_->set_alternative_experience(alternative_experience, safety_param_sp);
+    panda_->set_safety_model(safety_model, safety_param);
+  }
 }
 
 bool PandaSafety::getOffroadMode() {

@@ -5,6 +5,7 @@
 #include "openpilot/cereal/messaging/messaging.h"
 #include "selfdrive/pandad/panda.h"
 #include "selfdrive/pandad/wrx_command_client.h"
+#include "selfdrive/pandad/wrx_command_router.h"
 #include "selfdrive/pandad/wrx_probe.h"
 
 struct PandaTest : public Panda {
@@ -596,7 +597,158 @@ void test_wrx_command() {
   }
 }
 
+void test_wrx_router() {
+  using Router = WrxCommandRouter;
+  using State = Router::State;
+  using CP = Router::CP;
+  using Data = WrxCommandClient::Data;
+  const Data proposal = {0x67, 0x12, 0, 0, 0, 0, 0, 0x30};
+  const Data withdrawal = {0x27, 0x02};
+
+  MessageBuilder config;
+  auto cp = config.initEvent().initCarParams();
+  cp.setCarFingerprint("SUBARU_WRX_2024");
+  cp.setTransmissionType(CP::TransmissionType::MANUAL);
+  cp.setSteerControlType(CP::SteerControlType::ANGLE);
+  cp.setPassive(false);
+  auto safety = cp.initSafetyConfigs(1)[0];
+  safety.setSafetyModel(CP::SafetyModel::SUBARU);
+  safety.setSafetyParam(25);
+  CHECK(Router::matches(cp.asReader(), cp.asReader(), 2));
+  CHECK(!Router::matches({}, cp.asReader(), 2));
+  cp.setFlags(128);
+  CHECK(!Router::matches(cp.asReader(), cp.asReader(), 2));
+  CHECK(Router::matches(cp.asReader(), cp.asReader(), 6));
+  cp.setPassive(true);
+  CHECK(!Router::profile(cp.asReader()));
+  cp.setPassive(false);
+  cp.setAlternativeExperience(1025);
+  CHECK(!Router::profile(cp.asReader()));
+  cp.setAlternativeExperience(1024);
+  safety.setSafetyParam(9);
+  CHECK(!Router::profile(cp.asReader()));
+  safety.setSafetyParam(25);
+
+  health_t h{};
+  h.safety_mode_pkt = static_cast<uint8_t>(CP::SafetyModel::SUBARU);
+  h.safety_param_pkt = 25;
+  h.alternative_experience_pkt = 1024;
+  h.flags_pkt = HEALTH_FLAG_IGNITION_CAN;
+  h.car_harness_status_pkt = 1;
+  uint64_t now = 1000000000, session = 0, stamp = 0;
+  std::vector<uint32_t> requests;
+  uint32_t reject = UINT32_MAX;
+  Router router([&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
+    if (req.kind == WRX_CMD_OPEN) session = req.session;
+    CHECK(session && req.session == session && now < expires);
+    requests.push_back(req.kind);
+    reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
+                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+    return req.kind != reject;
+  }, [&]() { return now; });
+  auto send = [&](const Data *payload, bool valid, int count = 0, int offset = 0) {
+    MessageBuilder msg;
+    auto evt = msg.initEvent();
+    evt.setLogMonoTime(now + offset);
+    evt.setValid(valid);
+    evt.initSendcan(count);
+    if (payload) {
+      auto command = evt.initWrxCommand();
+      command.setCameraMonoTime(stamp);
+      command.setDecisionMonoTime(stamp + 11000000);
+      command.setData(kj::arrayPtr(payload->data(), payload->size()));
+    }
+    return router.consume(evt.asReader());
+  };
+  auto start = [&](bool grant = true) {
+    CHECK(router.configure(false, false, {}, h) == State::UNAVAILABLE);
+    requests.clear();
+    reject = UINT32_MAX;
+    h.controls_allowed_sp_pkt = 0;
+    CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+    CHECK(requests.size() == 1 && requests[0] == WRX_CMD_OPEN);
+    now += 100000000;
+    h.controls_allowed_sp_pkt = grant;
+    CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+    stamp = now;
+    router.receive({1, session, 5}, stamp, true);
+    now += 12000000;
+  };
+  auto fault = [&]() {
+    CHECK(router.state() == State::FAULT && requests.back() == WRX_CMD_CLOSE);
+    const auto count = requests.size();
+    CHECK(router.configure(true, true, cp.asReader(), h) == State::FAULT);
+    CHECK(send(&proposal, true) && send(nullptr, true, 1) && count == requests.size());
+  };
+
+  CHECK(!send(nullptr, true, 1) && send(&proposal, true, 1));
+  CHECK(router.configure(true, false, cp.asReader(), h) == State::UNAVAILABLE);
+  CHECK(router.configure(true, true, cp.asReader(), h, now - 150000001) == State::UNAVAILABLE);
+  CHECK(router.configure(true, true, cp.asReader(), h, now + 1) == State::UNAVAILABLE);
+  h.controls_allowed_sp_pkt = 1;
+  CHECK(router.configure(true, true, cp.asReader(), h) == State::UNAVAILABLE && requests.empty());
+  start();
+  CHECK(send(nullptr, true) && requests.size() == 1);
+  CHECK(send(&proposal, true) && requests.back() == 11000);
+  CHECK(send(&withdrawal, false) && requests.back() == WRX_CMD_WITHDRAW);
+  CHECK(router.state() == State::READY);
+  router.stop();
+  fault();
+
+  // Each error retires the session. Only an offroad reset permits a new OPEN.
+  start(false);
+  CHECK(send(&proposal, true) && requests.size() == 2);
+  fault();
+  start();
+  CHECK(send(&proposal, false));
+  fault();
+  start();
+  CHECK(send(&proposal, true, 0, 1));  // future publication
+  fault();
+  start();
+  now = stamp + 20000000;
+  CHECK(send(&proposal, true));  // timely decision, expired in transit
+  fault();
+  start();
+  CHECK(send(&proposal, true, 1));  // private plus raw
+  fault();
+  start();
+  CHECK(send(nullptr, true, 1));  // raw during a session
+  fault();
+  start();
+  CHECK(send(&proposal, true) && send(nullptr, false));  // invalid without withdrawal
+  fault();
+  start();
+  reject = 11000;
+  CHECK(send(&proposal, true) && requests.size() == 3);
+  fault();
+  start();
+  router.receive({1, session, 5}, now, true);  // stale serial
+  fault();
+  start();
+  router.receive({}, now, false);
+  fault();
+  start();
+  CHECK(router.configure(true, true, cp.asReader(), h, stamp) == State::FAULT);
+  fault();
+  start();
+  // The earlier sample, not completion of a slow health read, starts the timeout.
+  CHECK(router.configure(true, true, cp.asReader(), h, stamp + 1) == State::READY);
+  now = stamp + 150000002;
+  router.receive({}, now, true);
+  fault();
+  start();
+  ++h.tx_buffer_overflow_pkt;
+  CHECK(router.configure(true, true, cp.asReader(), h) == State::FAULT);
+  fault();
+  start();
+  h.flags_pkt |= HEALTH_FLAG_HEARTBEAT_LOST;
+  CHECK(router.configure(true, true, cp.asReader(), h) == State::FAULT);
+  fault();
+}
+
 void test_can_protocol() {
+  test_wrx_router();
   test_wrx_command();
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
   test_wrx_probe();

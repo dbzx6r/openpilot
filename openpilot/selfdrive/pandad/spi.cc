@@ -216,6 +216,14 @@ std::optional<bool> PandaSpiHandle::observe(wrx_obs_wire_t request, wrx_obs_wire
   return ret == static_cast<int>(sizeof(reply));
 }
 
+bool PandaSpiHandle::control_write_once(uint8_t request, uint16_t param1, uint16_t param2) {
+  // The checked WRX session must see a failed configuration or heartbeat
+  // immediately. Reuse the command path's poll budget and no-resubmit rule.
+  ControlPacket_t packet = {.request = request, .param1 = param1, .param2 = param2, .length = 0};
+  return spi_transfer(0, random_id(), reinterpret_cast<uint8_t *>(&packet), sizeof(packet), nullptr, 0,
+                      millis_since_boot() + 1.0, true) == 0;
+}
+
 bool PandaSpiHandle::command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns) {
   // No bulk-write retries. A delayed request must not get a new ID or
   // a longer deadline, even if the SPI lock or the peer is unavailable.
@@ -335,14 +343,14 @@ int PandaSpiHandle::lltransfer(spi_ioc_transfer &t) {
 // One request and its response. Resends until the panda got the request and we got its response,
 // or the deadline. Every transfer either sees all of what the panda queued from its first byte, or
 // nothing it can mistake for a response. Returns the response length, or a negative SpiError
-int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline) {
+int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once) {
   static const auto poll = [] {
     std::array<uint8_t, SPI_BUF_SIZE> p;
     p.fill(SPI_POLL);
     return p;
   }();
 
-  const bool command = endpoint == WRX_CMD_ENDPOINT;
+  const bool command = once || endpoint == WRX_CMD_ENDPOINT;
   const bool exact = command || endpoint == WRX_OBS_ENDPOINT;
   LockEx lock(spi_fd, hw_lock, exact);
   if (!lock.locked) return SpiError::BUSY;

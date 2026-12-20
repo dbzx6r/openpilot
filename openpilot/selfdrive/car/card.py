@@ -18,7 +18,9 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
+from opendbc.car.subaru.subarucan import subaru_checksum
 from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS, WRX_INPUT_TIMEOUT_NS, is_wrx_angle_candidate
+from opendbc.car.subaru.wrx_controller import CAMERA_NS, CONTROL_NS, WrxController
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
@@ -64,6 +66,45 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
   return can_recv, can_send
 
 
+def _wrx_controller(ci: CarInterfaceBase) -> WrxController | None:
+  # Both objects select their WRX paths when the interface is built. A
+  # subsequent change to CarParams alone cannot enable the transport.
+  controller = getattr(ci.CC, "wrx", None)
+  if isinstance(controller, WrxController) and getattr(ci.CS, "wrx_candidate", False) is True:
+    return controller
+  return None
+
+
+def _wrx_sendcan(sends: list[CanData], valid: bool, camera_ns: int, decision_ns: int, published_ns: int,
+                 previous_counter: int | None, expected_counter: int | None) -> bytes:
+  # The WRX controller has no ordinary CAN output. Idle events omit the
+  # sidecar. An invalid, present but empty sidecar retires an ambiguous request.
+  event = log.Event.new_message(valid=valid, logMonoTime=published_ns)
+  event.init('sendcan', 0)
+  if isinstance(sends, list) and not sends:
+    return event.to_bytes()
+  command = event.init('wrxCommand')
+  event.valid = False
+  if (isinstance(sends, list) and len(sends) == 1 and isinstance(sends[0], tuple) and len(sends[0]) == 3 and
+      isinstance(camera_ns, int) and 0 < camera_ns <= decision_ns <= published_ns):
+    addr, data, bus = sends[0]
+    if (addr == 0x124 and bus == 0 and isinstance(data, bytes) and len(data) == 8 and
+        data[0] == subaru_checksum(addr, None, bytearray(data))):
+      counter = data[1] & 15
+      proposal = (valid and previous_counter is None and expected_counter == counter and
+                  CONTROL_NS <= decision_ns - camera_ns and published_ns - camera_ns < CAMERA_NS and
+                  data[1] >> 4 == 1 and data[2:5] == bytes(3) and data[7] & 0xfe == 0x30)
+      # A withdrawal can be caused by a failed sensor, control or DM check.
+      # Preserve its original camera and counter even on an invalid event.
+      withdrawal = previous_counter == counter and expected_counter is None and data[1] < 16 and data[2:] == bytes(6)
+      if proposal or withdrawal:
+        command.cameraMonoTime = camera_ns
+        command.decisionMonoTime = decision_ns
+        command.data = data
+        event.valid = valid
+  return event.to_bytes()
+
+
 class Car:
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
@@ -77,6 +118,7 @@ class Car:
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
+    self.can_log_mono_time = 0
 
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
@@ -133,6 +175,8 @@ class Car:
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
     controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
     self.CP.passive = not controller_available or self.CP.dashcamOnly
+    if is_wrx_angle_candidate(self.CP) and _wrx_controller(self.CI) is None:
+      self.CP.passive = True
     if self.CP.passive:
       safety_config = structs.CarParams.SafetyConfig()
       safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
@@ -183,7 +227,7 @@ class Car:
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
 
-    # Only the isolated 2024 test profile checks DM again at application.
+    # Only the exact 2024 angle profile checks DM again at application.
     # The passive observer has its own subscriptions and cannot actuate.
     self.wrx_monitor = messaging.SubMaster(['driverMonitoringState']) if is_wrx_angle_candidate(self.CP) else None
     self.wrx_control_after_ns = 0
@@ -297,8 +341,28 @@ class Car:
     cs_sp_send.carStateSP = CS_SP
     self.pm.send('carStateSP', cs_sp_send)
 
+  def _retire_wrx(self):
+    # If the initialized controller disappears we cannot reconstruct the
+    # pending counter. Retire the session instead of silently skipping apply.
+    stamp = self.can_log_mono_time
+    if not REPLAY:
+      stamp = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else 0
+    event = log.Event.new_message(valid=False, logMonoTime=stamp)
+    event.init('sendcan', 0)
+    event.init('wrxCommand')
+    self.pm.send('sendcan', event.to_bytes())
+
   def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP):
     """control update loop, driven by carControl"""
+
+    wrx = is_wrx_angle_candidate(self.CP)
+    controller = _wrx_controller(self.CI) if wrx else None
+    if self.CP.passive or wrx != (self.wrx_monitor is not None) or (wrx and controller is None):
+      # The application profile cannot change after subscriptions are set.
+      # Never fall back to the ordinary transmitter on a mismatched setup.
+      if self.initialized_prev and (wrx or self.wrx_monitor is not None):
+        self._retire_wrx()
+      return
 
     if not self.initialized_prev:
       # Initialize CarInterface, once controls are ready
@@ -312,7 +376,7 @@ class Car:
       if self.wrx_monitor is not None:
         self.wrx_monitor.update(0)
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
-      if self.wrx_monitor is not None:
+      if self.wrx_monitor is not None and controller is not None:
         # dmonitoringd and controlsd both publish on CLOCK_MONOTONIC.
         # DM is slower than card. Its latest fresh sample can span several
         # decisions, but each control decision needs a new publication.
@@ -342,13 +406,24 @@ class Car:
           valid = False
         # The camera is timestamped by pandad on CLOCK_BOOTTIME, which
         # includes suspend. Replay uses the recorded common time.
-        if not REPLAY and hasattr(time, 'CLOCK_BOOTTIME'):
-          now_nanos = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if not REPLAY:
+          now_nanos = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else 0
+        valid = valid and now_nanos > 0
         if not valid:
           # Drive the existing withdrawal path even on control socket loss.
           CC = car.CarControl.new_message()
-      self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
-      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
+        # apply consumes a pending confirmation or withdrawal. Capture its
+        # originating batch before the controller can advance to another one.
+        camera_ns = controller.last_camera
+        previous_counter = controller.expected_camera
+        self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
+        published_ns = now_nanos if REPLAY or not now_nanos else time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        origin = camera_ns if camera_ns == controller.last_camera else 0
+        payload = _wrx_sendcan(can_sends, valid, origin, now_nanos, published_ns, previous_counter, controller.expected_camera)
+      else:
+        self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
+        payload = can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid)
+      self.pm.send('sendcan', payload)
 
       self.CC_prev = CC
 
@@ -361,6 +436,8 @@ class Car:
                    self.sm.seen['onroadEvents'])
     if not self.CP.passive and initialized:
       self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
+    elif self.wrx_monitor is not None and self.initialized_prev:
+      self._retire_wrx()
 
     self.initialized_prev = initialized
     self.CS_prev = CS

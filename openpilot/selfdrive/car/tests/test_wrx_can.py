@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from opendbc.car import structs
+from opendbc.car.subaru.subarucan import subaru_checksum
 from opendbc.car.subaru.values import CAR
 from opendbc.car.subaru.wrx_cruise import CruiseOutcome
 from opendbc.safety.tests.test_wrx_candidate import candidate_interface
@@ -11,15 +12,18 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 
 
 class TestWrxCan(unittest.TestCase):
+  @staticmethod
+  def construct_daemon(ci, enabled=True):
+    params = MagicMock()
+    params.get_bool.side_effect = lambda k: k == "Mads" or (enabled and k == "OpenpilotEnabledToggle")
+    params.get.side_effect = lambda k, **kw: 0 if k == "MadsSteeringMode" else None
+    with patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "PubMaster"), patch.object(card.messaging, "SubMaster"), \
+         patch.object(card, "Params", return_value=params), patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper"):
+      return card.Car(ci, MagicMock())
+
   def test_candidate_startup_respects_system_toggle(self):
     for enabled in (True, False):
-      ci = candidate_interface()
-      params = MagicMock()
-      params.get_bool.side_effect = lambda k, on=enabled: k == "Mads" or (on and k == "OpenpilotEnabledToggle")
-      params.get.side_effect = lambda k, **kw: 0 if k == "MadsSteeringMode" else None
-      with patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "PubMaster"), patch.object(card.messaging, "SubMaster"), \
-           patch.object(card, "Params", return_value=params), patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper"):
-        daemon = card.Car(ci, MagicMock())
+      daemon = self.construct_daemon(candidate_interface(), enabled)
       self.assertEqual(daemon.CP.passive, not enabled)
       self.assertFalse(daemon.CP.openpilotLongitudinalControl)
       self.assertEqual(str(daemon.CP.safetyConfigs[0].safetyModel), "subaru" if enabled else "noOutput")
@@ -27,6 +31,31 @@ class TestWrxCan(unittest.TestCase):
       self.assertEqual(daemon.wrx_monitor is not None, enabled)
       self.assertFalse(daemon.wrx_monitor_blocked)
       self.assertEqual(daemon.wrx_control_after_ns, 0)
+
+  def test_candidate_requires_matching_decoder_and_controller(self):
+    for fault in ("missing", "controller", "decoder"):
+      for before_startup in (True, False):
+        with self.subTest(fault=fault, before_startup=before_startup):
+          ci = candidate_interface()
+          if not before_startup:
+            daemon = self.construct_daemon(ci)
+          if fault == "missing":
+            del ci.CC.wrx
+          elif fault == "controller":
+            ci.CC.wrx = None
+          else:
+            ci.CS.wrx_candidate = False
+          if before_startup:
+            daemon = self.construct_daemon(ci)
+            self.assertTrue(daemon.CP.passive)
+            self.assertEqual(str(daemon.CP.safetyConfigs[0].safetyModel), "noOutput")
+            self.assertIsNone(daemon.wrx_monitor)
+          with patch.object(ci, "init") as init, patch.object(ci, "apply") as apply:
+            daemon.controls_update(structs.CarState(canValid=True), structs.CarControl(latActive=True), structs.CarControlSP())
+            init.assert_not_called()
+            apply.assert_not_called()
+          daemon.params.put_bool.assert_not_called()
+          daemon.pm.send.assert_not_called()
 
   @staticmethod
   def candidate_daemon():
@@ -45,11 +74,11 @@ class TestWrxCan(unittest.TestCase):
 
   def test_candidate_command_clock_and_expiry(self):
     daemon = self.candidate_daemon()
-    daemon.CI = MagicMock()
-    daemon.CI.apply.return_value = structs.CarControl.Actuators(), []
+    apply = MagicMock(return_value=(structs.CarControl.Actuators(), []))
     daemon.can_log_mono_time = 42_000_000_000
     cc = structs.CarControl(latActive=True)
-    with patch.object(card.time, "monotonic", return_value=1.), patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True), \
+    with patch.object(daemon.CI, "apply", apply), patch.object(card.time, "monotonic", return_value=1.), \
+         patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True), \
          patch.object(card.time, "clock_gettime_ns", return_value=3_000_000_000, create=True):
       for replay, valid, stamp, expected in ((False, True, 990_000_000, True), (False, False, 990_000_000, False),
                                              (False, True, 800_000_000, False), (False, True, 1_000_000_001, False),
@@ -59,7 +88,7 @@ class TestWrxCan(unittest.TestCase):
           daemon.wrx_monitor.logMonoTime = {"driverMonitoringState": daemon.can_log_mono_time if replay else 990_000_000}
           daemon.sm.logMonoTime = {"carControl": stamp}
           daemon.controls_update(structs.CarState(canValid=valid), cc, structs.CarControlSP())
-          request, _, now = daemon.CI.apply.call_args.args
+          request, _, now = apply.call_args.args
           self.assertEqual(now, daemon.can_log_mono_time if replay else 3_000_000_000)
           self.assertEqual(request.latActive, expected)
           self.assertTrue(cc.latActive)
@@ -96,7 +125,15 @@ class TestWrxCan(unittest.TestCase):
         daemon.controls_update(cs, cc, cc_sp)
       monitor.update.assert_called_with(0)
       with log.Event.from_bytes(daemon.pm.send.call_args.args[1]) as e:
-        return [bytes(m.dat) for m in e.sendcan]
+        self.assertEqual(e.which(), "sendcan")
+        self.assertEqual(len(e.sendcan), 0)
+        self.assertEqual(e.logMonoTime, now + offset)
+        if not e._has("wrxCommand"):
+          return []
+        self.assertTrue(e.valid)
+        self.assertEqual(e.wrxCommand.cameraMonoTime, daemon.CI.CC.wrx.last_camera)
+        self.assertEqual(e.wrxCommand.decisionMonoTime, now + offset)
+        return [bytes(e.wrxCommand.data)]
 
     daemon.CI.CS.wrx_camera = (304_718_829_317 + offset, 10)
     self.assertFalse(decide(304_720_292_498, 304_714_432_846))
@@ -167,6 +204,144 @@ class TestWrxCan(unittest.TestCase):
       self.assertTrue(daemon.CC_prev.latActive)
       daemon.CI.CS.wrx_camera = None
       self.assertEqual(len(decide(304_840_000_000, 304_836_000_000)), 1)
+
+  def camera_session(self, origin):
+    daemon = self.candidate_daemon()
+    cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., vEgoRaw=12.)
+    cs.cruiseState.available = True
+    daemon.CI.CS.out = cs
+    daemon.CI.CS.wrx_camera = (origin, 15)
+    cc = structs.CarControl(latActive=True)
+    cc.actuators.steeringAngleDeg = 1.
+    return daemon, cs, cc
+
+  def decision(self, daemon, cs, cc, stamp, *, dm=None, clocks=None):
+    # Replay uses the last CAN time. Live control and DM publication use
+    # MONOTONIC, independent of the two BOOTTIME readings around apply.
+    daemon.can_log_mono_time = stamp
+    daemon.sm.logMonoTime = {"carControl": stamp - 100_000, "carControlSP": stamp - 50_000}
+    daemon.wrx_monitor.logMonoTime = {"driverMonitoringState": stamp - 500_000 if dm is None else dm}
+    with patch.object(card, "REPLAY", clocks is None), patch.object(card.time, "monotonic", return_value=stamp / 1e9), \
+         patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True), patch.object(card.time, "clock_gettime_ns", side_effect=clocks, create=True) as clock:
+      daemon.controls_update(cs, cc, custom.CarControlSP.new_message())
+      if clocks is None:
+        clock.assert_not_called()
+    daemon.CI.CS.wrx_camera = None
+    service, data = daemon.pm.send.call_args.args
+    self.assertEqual(service, "sendcan")
+    with log.Event.from_bytes(data) as event:
+      self.assertEqual(event.which(), "sendcan")
+      self.assertEqual(len(event.sendcan), 0)
+      self.assertEqual(event.logMonoTime, stamp if clocks is None else clocks[1])
+      if not event._has("wrxCommand"):
+        return event.valid, None
+      cmd = event.wrxCommand
+      return event.valid, (cmd.cameraMonoTime, cmd.decisionMonoTime, bytes(cmd.data))
+
+  def test_candidate_withdrawal_preserves_origin_even_on_invalid_input(self):
+    origin = 42_000_000_000
+    for veto in ("disabled", "bad_can", "can_timeout", "no_control", "stale_dm", "lockout"):
+      with self.subTest(veto=veto):
+        daemon, cs, cc = self.camera_session(origin)
+        self.assertEqual(self.decision(daemon, cs, cc, origin + 1_000_000), (True, None))
+        valid, cmd = self.decision(daemon, cs, cc, origin + 11_000_000)
+        self.assertTrue(valid)
+        self.assertEqual(cmd[:2], (origin, origin + 11_000_000))
+        self.assertEqual(cmd[2][1], 0x10)  # counter 15 wraps to 0
+        self.assertEqual(cmd[2][0], subaru_checksum(0x124, None, bytearray(cmd[2])))
+
+        cc.latActive = veto != "disabled"
+        cs.canValid = veto != "bad_can"
+        cs.canTimeout = veto == "can_timeout"
+        daemon.sm.updated["carControl"] = veto != "no_control"
+        daemon.wrx_monitor["driverMonitoringState"].lockout = veto == "lockout"
+        dm = origin - 150_000_000 if veto == "stale_dm" else None
+        valid, cmd = self.decision(daemon, cs, cc, origin + 13_000_000, dm=dm)
+        self.assertEqual(valid, veto == "disabled")
+        self.assertEqual(cmd, (origin, origin + 13_000_000, b"\x25" + bytes(7)))
+        self.assertIsNone(self.decision(daemon, cs, cc, origin + 14_000_000)[1])
+
+  def test_candidate_frozen_decision_and_expiry(self):
+    origin = 42_000_000_000
+    for decision, publication, result in ((9_999_999, 10_000_000, "idle"), (10_000_000, 11_000_000, "proposal"),
+                                           (19_999_999, 19_999_999, "proposal"), (20_000_000, 20_000_000, "idle"),
+                                           (11_000_000, 20_000_000, "retire"), (11_000_000, 10_999_999, "retire")):
+      with self.subTest(decision=decision, publication=publication):
+        daemon, cs, cc = self.camera_session(origin)
+        first = (origin + 1_000_000, origin + 1_200_000)
+        self.assertEqual(self.decision(daemon, cs, cc, 1_000_000_000, clocks=first), (True, None))
+        valid, cmd = self.decision(daemon, cs, cc, 1_010_000_000, clocks=(origin + decision, origin + publication))
+        self.assertEqual(valid, result != "retire")
+        if result == "proposal":
+          self.assertEqual(cmd[:2], (origin, origin + decision))
+          self.assertEqual(len(cmd[2]), 8)
+        elif result == "idle":
+          self.assertIsNone(cmd)
+        else:
+          self.assertEqual(cmd, (0, 0, b""))
+
+  def test_candidate_lost_controller_retires_pending_session(self):
+    origin = 42_000_000_000
+    for fault in ("decoder", "controller", "initialization"):
+      with self.subTest(fault=fault):
+        daemon, cs, cc = self.camera_session(origin)
+        self.assertEqual(self.decision(daemon, cs, cc, origin + 1_000_000), (True, None))
+        valid, cmd = self.decision(daemon, cs, cc, origin + 11_000_000)
+        self.assertTrue(valid and cmd[2][1] & 0x10)
+        daemon.pm.send.reset_mock()
+        if fault == "initialization":
+          daemon.sm.seen = {"onroadEvents": False}
+          with (patch.object(daemon, "state_update", return_value=(cs, None, None)), patch.object(daemon, "state_publish"),
+                patch.object(card, "REPLAY", True)):
+            daemon.step()
+          with log.Event.from_bytes(daemon.pm.send.call_args.args[1]) as event:
+            self.assertFalse(event.valid)
+            self.assertTrue(event._has("wrxCommand"))
+            self.assertEqual((len(event.sendcan), len(event.wrxCommand.data)), (0, 0))
+        else:
+          if fault == "controller":
+            daemon.CI.CC.wrx = None
+          else:
+            daemon.CI.CS.wrx_candidate = False
+          self.assertEqual(self.decision(daemon, cs, cc, origin + 12_000_000), (False, (0, 0, b"")))
+        daemon.pm.send.assert_called_once()
+
+  def test_candidate_malformed_sends_retire_without_raw_output(self):
+    origin = 42_000_000_000
+    for fault in ("batch", "address", "bus", "length", "checksum", "layout", "counter", "origin", "tuple"):
+      with self.subTest(fault=fault):
+        daemon, cs, cc = self.camera_session(origin)
+        self.assertEqual(self.decision(daemon, cs, cc, origin + 1_000_000), (True, None))
+
+        def corrupt(*args, reason=fault, original=daemon.CI.apply, controller=daemon.CI.CC.wrx):
+          actuators, sends = original(*args)
+          (addr, payload, bus), = sends
+          data = bytearray(payload)
+          if reason == "layout":
+            data[3] = 1
+          elif reason == "counter":
+            data[1] ^= 1
+          elif reason == "origin":
+            controller.last_camera += 1
+          data[0] = subaru_checksum(addr, None, data) ^ int(reason == "checksum")
+          bad = (0x122 if reason == "address" else addr, bytes(data[:7] if reason == "length" else data), 2 if reason == "bus" else bus)
+          return actuators, [bad[:2] if reason == "tuple" else bad] * (2 if reason == "batch" else 1)
+
+        with patch.object(daemon.CI, "apply", side_effect=corrupt):
+          self.assertEqual(self.decision(daemon, cs, cc, origin + 11_000_000), (False, (0, 0, b"")))
+
+  def test_normal_car_keeps_ordinary_sendcan(self):
+    daemon = self.candidate_daemon()
+    daemon.CP = structs.CarParams(carFingerprint=CAR.SUBARU_FORESTER)
+    daemon.wrx_monitor = None
+    daemon.CI = MagicMock()
+    daemon.CI.apply.return_value = structs.CarControl.Actuators(), [(0x122, b"ordinary", 0)]
+    with patch.object(card, "REPLAY", False):
+      daemon.controls_update(structs.CarState(canValid=True), structs.CarControl(), structs.CarControlSP())
+    with log.Event.from_bytes(daemon.pm.send.call_args.args[1]) as event:
+      self.assertTrue(event.valid)
+      self.assertFalse(event._has("wrxCommand"))
+      self.assertEqual([(m.address, bytes(m.dat), m.src) for m in event.sendcan], [(0x122, b"ordinary", 0)])
 
   def test_candidate_monitoring_block_is_published(self):
     daemon = self.candidate_daemon()

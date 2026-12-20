@@ -578,6 +578,15 @@ struct PandaState @0xa7649e2575e4591e {
 
   # Passive WRX timing only. These counters never grant control.
   wrxObservation @42 :WrxObservation;
+
+  # SPI transport availability only. Never grants lateral permission.
+  wrxCommandState @43 :WrxCommandState;
+  enum WrxCommandState {
+    unavailable @0;
+    ready @1;
+    fault @2;
+  }
+
   struct WrxObservation {
     active @0 :Bool;
     cameras @1 :UInt32;
@@ -2571,9 +2580,18 @@ struct Touch {
   value @4 :Int32;
 }
 
+# A WRX proposal or withdrawal is carried only on an empty sendcan event.
+# Both times use CLOCK_BOOTTIME. Only pandad holds the board session and serial.
+struct WrxCommand {
+  cameraMonoTime @0 :UInt64;
+  decisionMonoTime @1 :UInt64;
+  data @2 :Data;
+}
+
 struct Event {
   logMonoTime @0 :UInt64;  # nanoseconds
   valid @67 :Bool = true;
+  wrxCommand @154 :WrxCommand;
 
   union {
     # *********** log metadata ***********

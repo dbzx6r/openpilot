@@ -171,7 +171,10 @@ class ModularAssistiveDrivingSystem:
       return False
     ps = pandas[0]
     config = self.CP.safetyConfigs[0]
-    if self.wrx_candidate and (ps.heartbeatLost or len(ps.faults) or ps.controlsAllowed != ps.controlsAllowedLongitudinal or
+    # An older daemon can report a valid board grant without having a
+    # matching command session. Transport readiness alone is never a grant.
+    if self.wrx_candidate and (ps.wrxCommandState != log.PandaState.WrxCommandState.ready or ps.heartbeatLost or
+                               len(ps.faults) or ps.controlsAllowed != ps.controlsAllowedLongitudinal or
                                (ps.controlsAllowed and not ps.controlsAllowedLateral)):
       return False
     return (ps.safetyModel == config.safetyModel == SafetyModel.subaru and ps.safetyParam == config.safetyParam and
