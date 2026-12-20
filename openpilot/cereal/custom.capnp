@@ -489,6 +489,15 @@ struct CarStateSP @0xb86e6369214c01c8 {
     pandaMode @29 :Text;
     pandaMonoTime @30 :UInt64;
     pairedRelease @31 :Bool;
+    requestedMode @32 :RequestedMode;  # decoded cruise selection, independent of steering permission
+    projecting @33 :Bool;  # model trajectory sampled at 50 Hz while inputs permit
+    projectionVeto @34 :Text;
+
+    enum RequestedMode {
+      off @0;
+      standby @1;
+      combined @2;
+    }
   }
 }
 

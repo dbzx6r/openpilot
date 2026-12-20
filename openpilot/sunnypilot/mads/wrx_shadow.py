@@ -38,6 +38,7 @@ class WrxShadow:
     self.curvature = 0.
     self.pending_ns = 0
     self.candidate = False
+    self.projecting = False
 
   def _veto(self, cs, row, continuous: bool) -> str:
     if not self.manual:
@@ -52,8 +53,6 @@ class WrxShadow:
       return "brake"
     if not cs.cruiseState.available:
       return "mainOff"
-    if cs.cruiseState.enabled:
-      return "accActive"
     if cs.invalidLkasSetting or cs.stockLkas:
       return "eyeSight"
     if cs.seatbeltUnlatched or cs.doorOpen or cs.parkingBrake or cs.espDisabled or cs.espActive or cs.stockAeb:
@@ -68,18 +67,23 @@ class WrxShadow:
       return "monitoringLockout"
     if not row.modelValid:
       return "missingModel"
-    if not self.candidate:
-      if cs.steeringPressed:
-        return "driverInputAtEntry"
-      if self.replay.entry_conflict(cs.vEgo, cs.steeringAngleDeg, self.last_angle):
-        return "angleAtEntry"
     return ""
 
-  def _transition(self, cs, switch: CruiseOutcome, row, continuous: bool) -> str:
+  def _entry_veto(self, cs) -> str:
+    if cs.steeringPressed:
+      return "driverInputAtEntry"
+    if self.replay.entry_conflict(cs.vEgo, cs.steeringAngleDeg, self.last_angle):
+      return "angleAtEntry"
+    return ""
+
+  def _transition(self, cs, switch: CruiseOutcome, row, veto: str) -> str:
     # Main-on shares the two cancel bits. The counter-matched decoder must
     # see the whole pulse end in standby. Never start on cached main-high,
     # a brake release, an ACC drop or the end of a camera request.
-    veto = self._veto(cs, row, continuous)
+    if not veto and row.acc:
+      veto = "accActive"
+    if not veto and not self.candidate:
+      veto = self._entry_veto(cs)
     if veto:
       self.pending_ns = 0
       self.candidate = False
@@ -118,14 +122,15 @@ class WrxShadow:
     lp = sm['vehicleParameters']
     model = sm['modelV2'].action.desiredCurvature
     angle = cs.steeringAngleDeg
-    finite = all(math.isfinite(v) for v in (cs.vEgo, angle)) and cs.vEgo >= 0
-    continuous = (finite and 0 < self.last_stamp < stamp and stamp - self.last_stamp <= WRX_INPUT_TIMEOUT_NS and
+    finite = all(math.isfinite(v) for v in (cs.vEgo, angle))
+    valid_motion = finite and cs.vEgo >= 0
+    continuous = (valid_motion and 0 < self.last_stamp < stamp and stamp - self.last_stamp <= WRX_INPUT_TIMEOUT_NS and
                   0 <= bus_now - stamp <= WRX_INPUT_TIMEOUT_NS)
     row = custom.CarStateSP.WrxShadow.new_message(
-      version=1, canMonoTime=stamp, switchEvent=switch.name, pairedRelease=switch == CruiseOutcome.MAIN_ON_RELEASE,
+      version=2, canMonoTime=stamp, switchEvent=switch.name, pairedRelease=switch == CruiseOutcome.MAIN_ON_RELEASE,
       main=cs.cruiseState.available, acc=cs.cruiseState.enabled, brake=cs.brakePressed,
       driverInput=cs.steeringPressed, cameraSelected=cs.invalidLkasSetting, cameraRequest=cs.stockLkas,
-      measuredDeg=angle if finite else 0., modelMonoTime=sm.logMonoTime['modelV2'], paramsMonoTime=sm.logMonoTime['vehicleParameters'],
+      measuredDeg=angle if math.isfinite(angle) else 0., modelMonoTime=sm.logMonoTime['modelV2'], paramsMonoTime=sm.logMonoTime['vehicleParameters'],
       pandaMonoTime=panda_sm.logMonoTime['pandaStates'])
     row.modelValid = (fresh(sm, 'modelV2', now) and fresh(sm, 'vehicleParameters', now) and lp.valid and lp.sensorValid and
                       all(math.isfinite(v) for v in (model, lp.roll, lp.angleOffsetDeg, lp.stiffnessFactor, lp.steerRatio)) and
@@ -142,10 +147,31 @@ class WrxShadow:
       row.pandaNoOutput = ps.safetyModel == structs.CarParams.SafetyModel.noOutput
       row.pandaLateralAllowed = ps.controlsAllowedLateral
 
-    row.reason = self._transition(cs, switch, row, continuous)
+    # Main selects steering. SET adds factory ACC, and canceling just ACC
+    # returns to standby without a second main edge. A requested mode can
+    # persist through a brake press or a shift even while projection stops.
+    row.requestedMode = "off" if not row.main else "combined" if row.acc else "standby"
+    veto = self._veto(cs, row, continuous)
+    row.reason = self._transition(cs, switch, row, veto)
     row.pending, row.candidate = bool(self.pending_ns), self.candidate
-    self.last_stamp, self.last_angle = (stamp, angle) if finite and cs.canValid and not cs.canTimeout else (0, 0.)
+    # Keep the strict paired-edge candidate as a separate comparison.
+    # Resuming a numerical projection never synthesizes a driver request.
+    if not veto and cs.blockPcmEnable:
+      veto = "cancelOrInvalid"
+    if not veto and not self.projecting:
+      veto = self._entry_veto(cs)
+    row.projectionVeto = veto
+    self.projecting = not veto
+    row.projecting = self.projecting
+    self.last_stamp, self.last_angle = (stamp, angle) if valid_motion and cs.canValid and not cs.canTimeout else (0, 0.)
     if not finite:
+      return row
+    if not valid_motion:
+      # A slightly negative filtered speed at rest invalidates projection.
+      # Still advance the idle 50 Hz clock so later samples stay in phase.
+      self.replay.observe(0., angle, angle, False)
+      self.curvature = 0.
+      row.targetDeg = angle
       return row
 
     # Match controlsd and LatControlAngle on the standard model path.
@@ -155,15 +181,15 @@ class WrxShadow:
     if row.modelValid:
       self.vm.update_params(max(lp.stiffnessFactor, 0.1), max(lp.steerRatio, 0.1))
       measured = -self.vm.calc_curvature(math.radians(angle - lp.angleOffsetDeg), cs.vEgo, lp.roll)
-      self.curvature, _ = clip_curvature(cs.vEgo, self.curvature, model if self.candidate else measured, lp.roll)
-      if self.candidate:
+      self.curvature, _ = clip_curvature(cs.vEgo, self.curvature, model if self.projecting else measured, lp.roll)
+      if self.projecting:
         target = math.degrees(self.vm.get_steer_from_curvature(-self.curvature, cs.vEgo, lp.roll)) + lp.angleOffsetDeg
     else:
       self.curvature = 0.
     row.targetDeg = float(target)
     previous = self.replay.last_angle
-    sample = self.replay.observe(cs.vEgo, angle, target, self.candidate)
-    if sample is not None and self.candidate:
+    sample = self.replay.observe(cs.vEgo, angle, target, self.projecting)
+    if sample is not None and self.projecting:
       row.angleSample = True
       row.projectedDeg = sample.angle_deg
       row.maxAngleDeg, row.maxDeltaDeg = float(sample.max_angle_deg), float(sample.max_delta_deg)

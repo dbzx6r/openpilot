@@ -85,6 +85,75 @@ class TestWrxShadow(unittest.TestCase):
     self.assertFalse(self.tick(Switch.ACC_TO_STANDBY).candidate)
     self.assertFalse(self.tick().candidate)
 
+  def test_cruise_main_selection(self):
+    self.assertEqual(self.tick().requestedMode, "off")
+    self.pulse()
+    row = self.tick(Switch.MAIN_ON_RELEASE)
+    self.assertEqual(row.version, 2)
+    self.assertTrue(row.requestedMode == "standby" and row.candidate and row.projecting)
+    for _ in range(9):
+      self.cs.cruiseState.enabled = True
+      row = self.tick()
+      self.assertTrue(row.requestedMode == "combined" and row.projecting and not row.candidate)
+      self.cs.cruiseState.enabled = False
+      self.cs.blockPcmEnable = True
+      row = self.tick(Switch.ACC_TO_STANDBY)
+      self.assertEqual(row.requestedMode, "standby")
+      self.assertFalse(row.projecting or row.candidate or row.pairedRelease)
+      self.cs.blockPcmEnable = False
+      row = self.tick()
+      self.assertTrue(row.requestedMode == "standby" and row.projecting)
+      self.assertFalse(row.candidate or row.pandaLateralAllowed)
+    self.cs.cruiseState.available = False
+    row = self.tick(Switch.MAIN_OFF)
+    self.assertEqual(row.requestedMode, "off")
+    self.assertFalse(row.projecting or row.angleSample or row.candidate)
+
+  def test_braking_preserves_selection_and_references_measurement(self):
+    self.pulse()
+    self.tick(Switch.MAIN_ON_RELEASE)
+    for _ in range(40):
+      self.tick()
+    self.cs.brakePressed = True
+    self.cs.steeringAngleDeg = 0.18
+    for _ in range(4):
+      row = self.tick()
+      self.assertEqual(row.requestedMode, "standby")
+      self.assertEqual(row.projectionVeto, "brake")
+      self.assertFalse(row.projecting or row.angleSample or row.candidate)
+    self.assertAlmostEqual(self.shadow.replay.last_angle, self.cs.steeringAngleDeg)
+    self.cs.brakePressed = False
+    self.cs.steeringPressed = True
+    self.assertEqual(self.tick().projectionVeto, "driverInputAtEntry")
+    self.cs.steeringPressed = False
+    rows = [self.tick() for _ in range(4)]
+    self.assertTrue(all(r.projecting and not r.candidate for r in rows))
+    self.assertEqual(sum(r.angleSample and r.limitsOk and not r.conflictSinceStart for r in rows), 2)
+
+  def test_selected_without_usable_inputs(self):
+    self.pulse()
+    self.tick(Switch.MAIN_ON_RELEASE)
+    for field, value in (("stockLkas", True), ("invalidLkasSetting", True), ("gearShifter", "reverse"),
+                         ("carNotReady", True), ("canValid", False), ("steerFaultPermanent", True)):
+      original = getattr(self.cs, field)
+      setattr(self.cs, field, value)
+      row = self.tick()
+      self.assertEqual(row.requestedMode, "standby")
+      self.assertTrue(row.projectionVeto)
+      self.assertFalse(row.projecting or row.angleSample)
+      setattr(self.cs, field, original)
+    # Filtered speed occasionally crosses zero near rest. Preserve a real
+    # measurement even when the projection has to reject the speed.
+    self.cs.vEgo = -0.002
+    self.cs.steeringAngleDeg = 14.5
+    frame = self.shadow.replay.frame
+    row = self.tick()
+    self.assertEqual(row.projectionVeto, "invalidInput")
+    self.assertEqual(row.measuredDeg, 14.5)
+    self.assertEqual(row.targetDeg, 14.5)
+    self.assertEqual(self.shadow.replay.frame, frame + 1)
+    self.assertFalse(row.projecting or row.angleSample)
+
   def test_no_deferred_start(self):
     self.cs.cruiseState.available = True
     self.assertFalse(self.tick().candidate)

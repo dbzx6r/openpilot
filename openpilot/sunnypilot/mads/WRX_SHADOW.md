@@ -1,6 +1,17 @@
 # 2024 WRX 6MT shadow logging
 
-This experiment observes cruise-main standby in dashcam mode. The driver remains responsible for steering, acceleration and braking. It does not enable driving assistance. The shadow runs automatically on the passive 2024 profile with configured Panda safety mode `noOutput`. No MADS setting, SSH connection or OBD adapter is needed.
+This observer compares cruise selection, the paired main switch pulse and a numerical steering projection in dashcam mode. The driver remains responsible for steering, acceleration and braking. The observer runs automatically on the passive 2024 profile with configured Panda safety mode `noOutput`. It cannot engage driving assistance.
+
+## Cruise selection in version 2
+
+| Vehicle state | `requestedMode` | Assistance being modeled |
+|---|---|---|
+| Main unavailable or off | `off` | None |
+| Main ready, ACC off | `standby` | Steering only |
+| ACC set | `combined` | Steering plus factory EyeSight speed control |
+| Set speed canceled, main still on | `standby` | Return to steering only |
+
+Read `requestedMode` as the decoded selection, independent of any grant. The ACC flag describes factory speed control. The observer never commands throttle or braking. A brake press, clutch operation or camera request can interrupt the angle calculation while main stays selected. Always check input validity and the projection veto before interpreting a transition.
 
 ## Capture one route
 
@@ -10,7 +21,7 @@ This experiment observes cruise-main standby in dashcam mode. The driver remains
 4. For a brake sample, start another main-only interval when ready. Brake normally as needed and leave main unchanged for several seconds after release. For a gear sample, use another fresh main-on interval before a normal shift. Do not delay a necessary steering, brake or shift input to complete a sample.
 5. Stop safely before reviewing anything. Save the entire route as full `rlog.zst` segments, including segment zero. Quick logs omit many short transitions. No camera uploads are needed.
 
-A parked switch press is still logged. It cannot initiate a moving session later. No deliberate hands-off test, steering challenge or factory LKAS engagement is needed.
+A parked switch press is still logged. It cannot initiate a moving paired-edge candidate later. No deliberate hands-off test, steering challenge or factory LKAS engagement is needed.
 
 ## Interpretation
 
@@ -21,12 +32,15 @@ A parked switch press is still logged. It cannot initiate a moving session later
 | `version`, `canMonoTime`, `modelMonoTime`, `paramsMonoTime` | Schema version and input timestamps in nanoseconds |
 | `switchEvent`, `pending`, `pairedRelease` | Counter-matched switch outcome, including the paired cancel pulse that accompanies main-on |
 | `main`, `acc`, `brake`, `cameraSelected`, `cameraRequest`, `driverInput` | Decoded observations. Read the adjacent `carState` and raw CAN for clutch, gear, driver torque and fault details |
-| `candidate`, `reason` | Hypothetical standby session before Panda authorization, or the current reason for waiting or stopping |
+| `candidate`, `reason` | Strict paired-edge comparison retained from version 1 |
+| `requestedMode`, `projecting`, `projectionVeto` | Version 2 selection, whether the numerical model is tracking, and why it paused |
 | `modelValid`, `calibrated`, `monitoringValid`, `monitoringLockout` | Freshness and readiness checks for the projected trajectory |
 | `measuredDeg`, `targetDeg` | Measured wheel angle and projected standard-model target. Idle targets track the measured wheel |
 | `angleSample`, `projectedDeg`, `maxAngleDeg`, `maxDeltaDeg`, `limitsOk`, `conflictSinceStart` | Read the projected angle and numerical limits only when `angleSample` is true, nominally at 50 Hz |
 | `pandaFresh`, `pandaMonoTime`, `pandaMode`, `pandaNoOutput`, `pandaLateralAllowed` | Actual first Panda report, independent of the candidate. A passive device can report diagnostic mode |
 
-The observer waits for an off-to-on transition and the matching release while ACC remains off. Main already on at boot, cancel, ACC-to-standby, brake release, clearing a fault or finishing a shift cannot initiate a session. Either EyeSight selection or a continuing camera angle request vetoes the session. Brake and loss of forward gear end this experiment. Driver torque can veto entry. During a session it is logged separately from explicit disengagement.
+The strict comparison requires a confirmed off-to-on transition and its matching release while ACC remains off. A late dashboard confirmation, main already on at boot, an ACC cancellation or a brake release cannot create a fresh switch press. This explains why a log can show `standby` with `candidate` false.
+
+Version 1 computed angles only for the strict candidate. Version 2 also computes angles in combined mode and subsequent standby intervals. The model pauses for braking, missing forward gear, factory LKAS selection or camera requests, invalid inputs and other vetoes. Driver input can veto entry. During projection, driver input is recorded separately from explicit disengagement. The inactive model follows measured wheel angle so it does not keep advancing an old target across a brake press. Returning to projection issues no enable event.
 
 The projection uses `modelV2.action.desiredCurvature`, vehicle parameters, the standard curvature limiter and the WRX angle replay. Each tick follows the recorded driver's trajectory. It cannot predict the closed-loop trajectory of an assisted vehicle. It does not run the live MADS state machine, synthesize a lateral heartbeat, transmit a steering request or establish EPS acceptance. `limitsOk` compares numerical bounds only. Real Panda authorization, packet timing, command forwarding and physical handoff require separate verification.
