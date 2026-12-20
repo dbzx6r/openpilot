@@ -10,6 +10,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
+from opendbc.car.subaru.values import CAR as SUBARU
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
@@ -56,8 +57,16 @@ class ControlsExt(ModelStateBase):
     return self.lat_active
 
   def _get_lat_active(self, sm: messaging.SubMaster) -> bool:
-    if self.blinker_pause_lateral.update(sm['carState']):
+    CS = sm['carState']
+    if self.blinker_pause_lateral.update(CS):
       return False
+
+    # A WRX cancel can precede the ACC drop by 50 ms. EyeSight may still
+    # request steering after its display turns off. Respect the latest
+    # carState veto while both engagement messages can still say active.
+    if self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024:
+      if CS.blockPcmEnable or CS.invalidLkasSetting or CS.stockLkas or CS.brakePressed or not CS.cruiseState.available:
+        return False
 
     ss_sp = sm['selfdriveStateSP']
     if ss_sp.mads.available:
