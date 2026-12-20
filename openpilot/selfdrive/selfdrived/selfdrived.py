@@ -130,6 +130,7 @@ class SelfdriveD:
 
     self.CS_prev = car.CarState.new_message()
     self.last_wrx_can_ns = 0
+    self.wrx_car_state_ns = 0
     self.AM = AlertManager()
     self.events = Events()
 
@@ -539,6 +540,10 @@ class SelfdriveD:
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
     CS = _car_state.carState if _car_state else self.CS_prev
+    # Compare the originating events, not the order we drain two sockets.
+    # Reusing carState after a timeout cannot complete a standby request.
+    if self.CP.carFingerprint in WRX_CARS:
+      self.wrx_car_state_ns = _car_state.logMonoTime if _car_state and CS.canErrorCounter == self.CS_prev.canErrorCounter else 0
 
     # Without CAN packets, parser time cannot advance. Neither a reused
     # carState nor a card timeout report refreshes the WRX input deadline.

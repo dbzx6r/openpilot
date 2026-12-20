@@ -34,8 +34,9 @@ class TestWrxAlerts(unittest.TestCase):
             cs.cruiseState.available = i > 0
             cs.cruiseState.enabled = i >= 2
             cs.canErrorCounter = max(0, min(9, i - 2)) if missing == "can" else 0
-            recv.return_value = None if silent and missing == "carState" else SimpleNamespace(carState=cs.as_reader())
+            recv.return_value = None if silent and missing == "carState" else SimpleNamespace(carState=cs.as_reader(), logMonoTime=clock.return_value)
             sample = SelfdriveD.data_sample(cast(SelfdriveD, sd))
+            self.assertEqual(sd.wrx_car_state_ns, 0 if silent else clock.return_value)
             self.assertEqual(sample.canTimeout, 10 <= i < 12, i)
             self.assertEqual(sample.canValid, not (10 <= i < 12), i)
             self.assertTrue(cs.canValid)

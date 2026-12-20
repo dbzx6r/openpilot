@@ -72,12 +72,14 @@ class TestWrxMads(unittest.TestCase):
     set_alternative_experience(self.sd.CP, self.sd.CP_SP, self.sd.params)
     self.panda.alternativeExperience = self.sd.CP.alternativeExperience
 
-  def step(self, cs):
+  def step(self, cs, *, car_ns=None, panda_ns=None):
     # Model car and pedal events in selfdrived order. The Panda status and
     # prior output are synthetic. CP stays passive even for positive tests.
     base = cs.cruiseState.enabled if self.base_grant is None else self.base_grant
     self.panda.controlsAllowed = self.panda.controlsAllowedLongitudinal = base
     now = time.monotonic()
+    self.sd.wrx_car_state_ns = time.monotonic_ns() if car_ns is None else car_ns
+    self.sd.sm.logMonoTime = {"pandaStates": self.sd.wrx_car_state_ns if panda_ns is None else panda_ns}
     self.sd.sm.recv_time = {"pandaStates": now - self.panda_age, "carControl": now - self.output_age}
     self.sd.events.clear()
     self.sd.events_sp.clear()
@@ -467,7 +469,7 @@ class TestWrxMads(unittest.TestCase):
   def test_base_grant_cannot_authorize_standby(self):
     # The C4 health packet reports lateral as the union of base and
     # independent permissions. A base-only grant sets all three fields.
-    for transition, report in product(("main", "transfer", "resume"), ("base", "cached_base", "cached_lateral")):
+    for transition, report in product(("main", "transfer", "resume"), ("base", "cached_base", "cached_lateral", "queued_lateral")):
       with self.subTest(transition=transition, report=report):
         self.setUp()
         self.set_brake_mode(MadsSteeringModeOnBrake.PAUSE if transition == "resume" else MadsSteeringModeOnBrake.REMAIN_ACTIVE)
@@ -476,14 +478,62 @@ class TestWrxMads(unittest.TestCase):
           cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=transition == "resume" and i in (3, 4))
           cs.cruiseState.available = i >= (5 if transition == "main" else 2)
           cs.cruiseState.enabled = transition == "transfer" and 2 <= i < 5
-          self.base_grant = cs.cruiseState.enabled or (i == 5 and report != "cached_lateral")
-          self.sd.sm.updated["pandaStates"] = i != 5 or report == "base"
+          self.base_grant = cs.cruiseState.enabled or (i == 5 and report in ("base", "cached_base"))
+          self.sd.sm.updated["pandaStates"] = i != 5 or report in ("base", "queued_lateral")
           self.panda_age = 0.08 if not self.sd.sm.updated["pandaStates"] else 0.
-          active = self.step(cs)
+          stamp = 1_000_000_000 + i * 10_000_000
+          active = self.step(cs, car_ns=stamp, panda_ns=stamp - int(i == 5 and report == "queued_lateral"))
           self.assertEqual(active, cs.cruiseState.enabled or (transition == "resume" and i == 2), i)
           self.assertEqual(self.sd.enabled, cs.cruiseState.enabled, i)
           if i == 5:
             self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
+
+  def test_standby_first_report(self):
+    # A synthetic, unambiguous edge with the 20-51 ms health delays seen
+    # in the logs. The shared cancel pulse is tested separately below.
+    for delay, interruption in product((20_300, 29_800, 50_500), (
+      None, "deny", "old_positive", "unavailable", "base", "steering", "cancel", "camera", "brake", "gear", "can", "timeout", "toggle",
+      "silent", "angle", "main_off", "acc", "fault",
+    )):
+      with self.subTest(delay=delay, interruption=interruption):
+        self.setUp()
+        self.mads.unified_engagement_mode = False
+        edge = 1_000_000_000
+        report = edge + delay * 1000
+        for i in range(13):
+          t = edge + (i - 2) * 10_000_000
+          grant = t >= report
+          new = report <= t < report + 10_000_000
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
+          cs.cruiseState.available = i >= 2
+          if i == 3:
+            cs.steeringPressed = interruption == "steering"
+            cs.blockPcmEnable = interruption == "cancel"
+            cs.stockLkas = interruption == "camera"
+            cs.brakePressed = interruption == "brake"
+            cs.gearShifter = "neutral" if interruption == "gear" else "drive"
+            cs.canValid = interruption != "can"
+            cs.steeringAngleDeg = 170. if interruption == "angle" else 0.
+            cs.steerFaultTemporary = interruption == "fault"
+            if interruption == "silent":
+              t = 0
+          if interruption == "main_off" and i >= 3:
+            cs.cruiseState.available = False
+          cs.cruiseState.enabled = interruption == "acc" and 3 <= i < 9
+          self.mads.main_enabled_toggle = not (i == 3 and interruption == "toggle")
+          self.sd.sm.updated["pandaStates"] = i < 2 or new or (i == 2 and interruption == "old_positive") or i == 11
+          self.panda.controlsAllowedLateral = (grant and not (new and interruption == "deny")) or (i == 2 and interruption == "old_positive")
+          self.base_grant = (new and interruption == "base") or cs.cruiseState.enabled
+          self.sd.sm.panda_valid = not (i == 3 and interruption == "unavailable")
+          stamp = report if grant else edge - 5_000_000
+          if interruption == "timeout" and i >= 3:
+            t += 160_000_000
+            stamp += 160_000_000
+          self.assertEqual(self.step(cs, car_ns=t, panda_ns=stamp), grant and interruption is None, i)
+          self.assertEqual(self.sd.enabled, cs.cruiseState.enabled)
+          if not grant and interruption is None:
+            self.assertFalse(self.mads.enabled)
+            self.assertFalse(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
 
   def test_standby_to_acc_and_back(self):
     # A healthy report can span multiple car updates while in standby.
