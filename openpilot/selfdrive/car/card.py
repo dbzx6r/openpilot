@@ -182,6 +182,12 @@ class Car:
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
 
+    # Only the isolated 2024 test profile checks DM again at application.
+    # The passive observer has its own subscriptions and cannot actuate.
+    self.wrx_monitor = messaging.SubMaster(['driverMonitoringState']) if is_wrx_angle_candidate(self.CP) else None
+    self.wrx_control_after_ns = 0
+    self.wrx_monitor_blocked = False
+
     # A private, read-only observer. No subscriptions or imports on other cars.
     self.wrx_shadow = None
     if self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024 and self.CP.passive and self.CP.dashcamOnly:
@@ -296,20 +302,41 @@ class Car:
       # signal pandad to switch to car safety mode
       self.params.put_bool("ControlsReady", True)
 
-    if self.sm.all_alive(['carControl']):
+    if self.wrx_monitor is not None or self.sm.all_alive(['carControl']):
       # send car controls over can
+      if self.wrx_monitor is not None:
+        self.wrx_monitor.update(0)
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
-      if is_wrx_angle_candidate(self.CP):
-        # Python publishes carControl on the monotonic clock. The WRX
-        # controller instead measures camera age against pandad's boot
-        # clock, which includes suspend. Keep replay in recorded time.
-        valid = CS.canValid and not CS.canTimeout and self.sm.all_checks(['carControl'])
-        if not REPLAY:
-          valid &= 0 <= now_nanos - self.sm.logMonoTime['carControl'] <= WRX_INPUT_TIMEOUT_NS
-          if hasattr(time, 'CLOCK_BOOTTIME'):
-            now_nanos = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+      if self.wrx_monitor is not None:
+        # dmonitoringd and controlsd both publish on CLOCK_MONOTONIC.
+        # DM is slower than card. Its latest fresh sample can span several
+        # decisions, but each control decision needs a new publication.
+        dm = self.wrx_monitor['driverMonitoringState']
+        dm_ns = self.wrx_monitor.logMonoTime['driverMonitoringState']
+        control_ns = self.sm.logMonoTime['carControl']
+        monitoring_ok = (self.wrx_monitor.all_checks() and dm_ns > 0 and 0 <= now_nanos - dm_ns <= WRX_INPUT_TIMEOUT_NS and
+                         not (dm.lockout or dm.alwaysOnLockout or dm.noResponseForceDecel))
+        valid = (monitoring_ok and CS.canValid and not CS.canTimeout and self.sm.updated['carControl'] and
+                 self.sm.all_checks(['carControl']) and control_ns > self.wrx_control_after_ns and
+                 0 <= now_nanos - control_ns <= WRX_INPUT_TIMEOUT_NS)
+        # Consume rejected commands too. A queued control published before
+        # this decision cannot affirm a staged angle on the next tick.
+        self.wrx_control_after_ns = max(self.wrx_control_after_ns, control_ns, now_nanos)
+        if not monitoring_ok:
+          self.wrx_monitor_blocked = True
+        if self.wrx_monitor_blocked:
+          # Lockout clearance is not lateral re-engagement. Wait for a
+          # real inactive publication after the clear, never the empty
+          # request substituted by this guard or a continuing active bit.
+          if valid and control_ns > dm_ns and not CC.latActive:
+            self.wrx_monitor_blocked = False
+          valid = False
+        # The camera is timestamped by pandad on CLOCK_BOOTTIME, which
+        # includes suspend. Replay uses the recorded common time.
+        if not REPLAY and hasattr(time, 'CLOCK_BOOTTIME'):
+          now_nanos = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
         if not valid:
-          # Clear controller history too, so the next frame is an entry.
+          # Drive the existing withdrawal path even on control socket loss.
           CC = car.CarControl.new_message()
       self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))

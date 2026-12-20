@@ -50,6 +50,7 @@ class TestWrxCandidate(unittest.TestCase):
     self.ctrl.blinker_pause_lateral = MagicMock()
     self.ctrl.blinker_pause_lateral.update.return_value = False
     sd.sm.logMonoTime = {"pandaStates": 0}
+    self.awaiting = False
     self.lib = None
     self.staged: bytes | None = None
     self.camera: bytes | None = None
@@ -164,7 +165,8 @@ class TestWrxCandidate(unittest.TestCase):
     cc = self.application(cs, stamp, report)
     self.assertFalse(cc.longActive)
     _, sends = self.ci.apply(cc, structs.CarControlSP(), stamp)
-    self.assertEqual(len(sends), int(cc.latActive and i % 2 == 0), (i, cc.latActive))
+    self.assertEqual(len(sends), int(cc.latActive and self.awaiting), (i, cc.latActive))
+    self.awaiting = cc.latActive and i % 2 == 0
     for addr, data, bus in sends:
       self.assertEqual((addr, bus), (0x124, 0))
       packet = ls.make_CANPacket(addr, bus, data)

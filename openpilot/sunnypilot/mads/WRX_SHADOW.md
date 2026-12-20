@@ -2,7 +2,7 @@
 
 This observer compares cruise selection, the paired main switch pulse and a numerical steering projection in dashcam mode. The driver remains responsible for steering, acceleration and braking. The observer runs automatically on the passive 2024 profile with configured Panda safety mode `noOutput`. It cannot engage driving assistance.
 
-## Cruise selection in version 2
+## Cruise selection in versions 2 and 3
 
 | Vehicle state | `requestedMode` | Assistance being modeled |
 |---|---|---|
@@ -40,10 +40,12 @@ The candidate honors the native Disengage, Pause and Remain Active settings. Rem
 
 The paired branches include PC-only Panda transport tests. The main firmware excludes the replacement path. The controller still emits no WRX packets in the normal vehicle profile. The application active flag describes steering intent. The health report describes permission. Neither reports an EPS acknowledgment.
 
-1. A host proposal names the next 0x124 counter and can be staged once while the current camera sample is under one 50 Hz period old. Staging leaves the previous angle and rate window unchanged. No frame enters a TX queue.
+1. During the first 10 ms of the 50 Hz camera cycle the controller records local intent only. A second eligible update in the same cycle at age 10 to under 20 ms needs a new control publication, unchanged ACC state and fresh monitoring without lockout. A missing confirmation leaves the factory slot alone. The C checks enforce the staging window on their own clock and expire a proposal older than one 10 ms control period. Staging leaves the last selected angle and rate window unchanged.
 2. The normal forwarding hook retains the factory route. At the actual camera arrival, checked RX runs on the original payload. An unexpected factory request revokes host steering before packet selection. Without an eligible replacement the original frame follows the normal path. A gap of two camera periods expires the pending proposal.
 3. Only a valid idle slot with a matching counter, current permission and available transport capacity can select the host packet. The two safety copies recheck the angle and rate limits and must agree on all eight payload bytes. The transport chooses one packet for the destination ring. No message is replayed to catch up.
-4. An ACC transition invalidates the staged command even when MADS retains its session. If application intent disappears between camera samples, the controller sends a matching zero-body withdrawal to the host transport. The transport consumes it locally. A late notice cannot recall an earlier selection.
+4. An ACC transition invalidates the staged command even when MADS retains its session. If application intent disappears after confirmation and before the next camera sample, the controller sends a matching zero-body withdrawal to the host transport. The transport consumes it locally. A late notice cannot recall an earlier selection. The periods come from nominal update rates. They give no guarantee of SPI delivery or bounded response.
+
+In the candidate only, card checks the latest driver monitoring sample immediately before applying controls. Missing, stale or invalid monitoring and any of lockout, alwaysOnLockout or noResponseForceDecel latch a veto. A fresh inactive control publication after monitoring clears is required before a subsequent activation. A veto at the second decision discards the local intent with no transport transaction.
 
 Run the paired Panda PC test library and the USB protocol tests in a Linux checkout with the matching opendbc. Tests exercise split transfers, unsolicited requests, idle substitution, withdrawals, busy hardware, queue overflow and mode changes. They stop at the software ring. No hardware timing or rack acceptance is inferred. A full ring can lose factory traffic even when host substitution has been aborted.
 
@@ -62,15 +64,13 @@ The application test needs a host C compiler and the matching opendbc checkout. 
 
 The C test evaluates all three brake settings on isolated copies. Remain Active can retain an existing generic MADS session. Both the WRX intent selector and the angle check veto steering during the brake hold. A first request while braking must stay disabled after release. These tests deliberately verify that the passive profile emits no commands.
 
-## Capture one route
+## Passive checks on a comma four
 
-1. Verify the installed branch is `sunnypilot-wrx-clean`. Expect the dashcam indication. Let the camera calibrate. Leave factory LKAS off and start with cruise main off.
-2. When safe on a controlled course, drive normally in a forward gear with the clutch fully released. While traveling steadily on a straight section, turn cruise main on once. Leave ACC in standby without SET or RES. Keep both hands on the wheel and continue steering normally.
-3. Allow 10–15 seconds in standby if conditions permit. Turn main off. This is the most useful portion of the capture.
-4. For a brake sample, start another main-only interval when ready. Brake normally as needed and leave main unchanged for several seconds after release. For a gear sample, use another fresh main-on interval before a normal shift. Do not delay a necessary steering, brake or shift input to complete a sample.
-5. Stop safely before reviewing anything. Save the entire route as full `rlog.zst` segments, including segment zero. Quick logs omit many short transitions. No camera uploads are needed.
+Start with a parked recording only if the installed software and WRX profile are verified passive. The stock control fork and the host candidate are outside this procedure. Secure the vehicle in neutral with the parking brake set. Leave factory lane steering off. Check for the dashcam indication, normal factory displays and no faults. With the car stationary, an ordinary cruise-main on/off cycle, brake press and clutch press can give useful input samples. Skip any unavailable switch action. Do not set or resume ACC. A parked switch press cannot establish moving eligibility.
 
-A parked switch press is still logged. It cannot initiate a moving paired-edge candidate later. No deliberate hands-off test, steering challenge or factory LKAS engagement is needed.
+Review the full log while parked. Keep every rlog segment starting at zero. Verify the manual WRX fingerprint, passive and dashcam-only flags, configured noOutput, actual Panda mode, permissions, fault counters, outgoing traffic and observer samples. Diagnostic mode can send discovery queries. Investigate unexplained traffic, health errors, missing evidence or unexpected control indications before continuing. Dashcam mode does not turn off factory systems.
+
+Only after a clean review, ordinary manual journeys can add moving input and observer timing evidence. No dedicated drive, induced lockout, hands-off test or takeover challenge is needed. Keep attention on the road and leave the device alone until parked. These observations cannot establish active command delivery or cancellation, relay behavior, rack response or safe driver takeover.
 
 ## Interpretation
 
@@ -79,6 +79,7 @@ A parked switch press is still logged. It cannot initiate a moving paired-edge c
 | Fields | Meaning |
 |---|---|
 | `version`, `canMonoTime`, `modelMonoTime`, `paramsMonoTime` | Schema version and input timestamps in nanoseconds |
+| `monitoringMonoTime`, `observedMonoTime`, `observedBootTime` | Version 3 records the monitoring publication consumed and two sequential observer clock readings. Compare monitoring with MONOTONIC and CAN with BOOTTIME. These are observer samples, with no bus deadline implied |
 | `switchEvent`, `pending`, `pairedRelease` | Counter-matched switch outcome, including the paired cancel pulse that accompanies main-on |
 | `main`, `acc`, `brake`, `cameraSelected`, `cameraRequest`, `driverInput` | Decoded observations. Read the adjacent `carState` and raw CAN for clutch, gear, driver torque and fault details |
 | `candidate`, `reason` | Strict paired-edge comparison retained from version 1 |

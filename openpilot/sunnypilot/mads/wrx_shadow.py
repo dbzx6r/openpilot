@@ -127,11 +127,12 @@ class WrxShadow:
     continuous = (valid_motion and 0 < self.last_stamp < stamp and stamp - self.last_stamp <= WRX_INPUT_TIMEOUT_NS and
                   0 <= bus_now - stamp <= WRX_INPUT_TIMEOUT_NS)
     row = custom.CarStateSP.WrxShadow.new_message(
-      version=2, canMonoTime=stamp, switchEvent=switch.name, pairedRelease=switch == CruiseOutcome.MAIN_ON_RELEASE,
+      version=3, canMonoTime=stamp, switchEvent=switch.name, pairedRelease=switch == CruiseOutcome.MAIN_ON_RELEASE,
       main=cs.cruiseState.available, acc=cs.cruiseState.enabled, brake=cs.brakePressed,
       driverInput=cs.steeringPressed, cameraSelected=cs.invalidLkasSetting, cameraRequest=cs.stockLkas,
       measuredDeg=angle if math.isfinite(angle) else 0., modelMonoTime=sm.logMonoTime['modelV2'], paramsMonoTime=sm.logMonoTime['vehicleParameters'],
-      pandaMonoTime=panda_sm.logMonoTime['pandaStates'])
+      pandaMonoTime=panda_sm.logMonoTime['pandaStates'], monitoringMonoTime=sm.logMonoTime['driverMonitoringState'],
+      observedMonoTime=now, observedBootTime=bus_now)
     row.modelValid = (fresh(sm, 'modelV2', now) and fresh(sm, 'vehicleParameters', now) and lp.valid and lp.sensorValid and
                       all(math.isfinite(v) for v in (model, lp.roll, lp.angleOffsetDeg, lp.stiffnessFactor, lp.steerRatio)) and
                       lp.steerRatio > 0 and lp.stiffnessFactor > 0)

@@ -492,6 +492,11 @@ struct CarStateSP @0xb86e6369214c01c8 {
     requestedMode @32 :RequestedMode;  # decoded cruise selection, independent of steering permission
     projecting @33 :Bool;  # model trajectory sampled at 50 Hz while inputs permit
     projectionVeto @34 :Text;
+    # Version 3 records the exact DM sample and the two clocks at observation.
+    # Older rows decode these as zero. All times are nanoseconds.
+    monitoringMonoTime @35 :UInt64;  # driverMonitoringState.logMonoTime
+    observedMonoTime @36 :UInt64;  # CLOCK_MONOTONIC for Python services
+    observedBootTime @37 :UInt64;  # CLOCK_BOOTTIME for CAN and Panda
 
     enum RequestedMode {
       off @0;

@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
@@ -9,19 +10,20 @@ from openpilot.cereal import custom, log
 from openpilot.sunnypilot.mads.wrx_shadow import WrxShadow
 
 
-class ShadowInputs(dict):
+class ShadowInputs:
   def __init__(self):
-    super().__init__()
     self.valid = dict.fromkeys([*WrxShadow.SERVICES, 'pandaStates'], True)
     self.logMonoTime = dict.fromkeys(self.valid, 0)
-    for service in WrxShadow.SERVICES:
-      self[service] = log.Event.new_message().init(service)
+    self.messages = {service: log.Event.new_message().init(service) for service in WrxShadow.SERVICES}
     self['modelV2'].action.desiredCurvature = 0.001
     lp = self['vehicleParameters']
     lp.valid = lp.sensorValid = True
     lp.stiffnessFactor, lp.steerRatio = 1., 13.
     self['extrinsicsCalibration'].calStatus = 'calibrated'
-    self['pandaStates'] = [log.PandaState.new_message(safetyModel='noOutput')]
+    self.messages['pandaStates'] = [log.PandaState.new_message(safetyModel='noOutput')]
+
+  def __getitem__(self, service):
+    return self.messages[service]
 
   def update(self, timeout):
     assert timeout == 0
@@ -89,7 +91,7 @@ class TestWrxShadow(unittest.TestCase):
     self.assertEqual(self.tick().requestedMode, "off")
     self.pulse()
     row = self.tick(Switch.MAIN_ON_RELEASE)
-    self.assertEqual(row.version, 2)
+    self.assertEqual(row.version, 3)
     self.assertTrue(row.requestedMode == "standby" and row.candidate and row.projecting)
     for _ in range(9):
       self.cs.cruiseState.enabled = True
@@ -230,3 +232,33 @@ class TestWrxShadow(unittest.TestCase):
     self.assertFalse(custom.CarStateSP.new_message()._has('wrxShadow'))
     self.assertTrue(self.cp.dashcamOnly and self.cp.passive)
     self.assertEqual(self.cp.safetyConfigs[0].safetyModel, structs.CarParams.SafetyModel.noOutput)
+
+  def test_monitoring_source_and_observer_clocks(self):
+    # Route 10 segment 5. The first always-on lockout preceded carOutput
+    # by 6,515,754 ns. Model that delay with a two-second suspend offset.
+    now = 304_730_372_904
+    boot = now + 2_000_000_000
+    self.sm.logMonoTime = dict.fromkeys(self.sm.valid, now)
+    self.sm.logMonoTime["pandaStates"] = boot - 20_996_276
+    self.sm.logMonoTime["driverMonitoringState"] = 304_723_857_150
+    self.sm["driverMonitoringState"].alwaysOnLockout = True
+    self.cs.cruiseState.available = True
+    self.shadow.last_stamp = boot - 20_000_000
+    with patch("time.monotonic_ns", return_value=now), patch("time.CLOCK_BOOTTIME", 7, create=True), \
+         patch("time.clock_gettime_ns", return_value=boot, create=True):
+      row = self.shadow.observe(self.cs, Switch.NONE, boot - 10_000_000, self.sm)
+    self.assertTrue(row.monitoringValid and row.monitoringLockout and row.pandaFresh and row.pandaNoOutput)
+    self.assertEqual(row.projectionVeto, "monitoringLockout")
+    self.assertFalse(row.projecting or row.angleSample or row.candidate)
+    self.assertEqual(row.observedMonoTime - row.monitoringMonoTime, 6_515_754)
+    self.assertEqual(row.observedBootTime - row.pandaMonoTime, 20_996_276)
+    self.assertEqual(row.observedBootTime - row.canMonoTime, 10_000_000)
+
+  def test_monitoring_stamp_survives_staleness(self):
+    self.sm["driverMonitoringState"].lockout = True
+    row = self.tick(stale="driverMonitoringState")
+    self.assertFalse(row.monitoringValid or row.monitoringLockout)
+    self.assertEqual(row.observedMonoTime - row.monitoringMonoTime, 150_000_001)
+    self.assertEqual(row.observedMonoTime, row.observedBootTime)
+    legacy = custom.CarStateSP.WrxShadow.new_message(version=2, monitoringValid=True)
+    self.assertEqual((legacy.monitoringMonoTime, legacy.observedMonoTime, legacy.observedBootTime), (0, 0, 0))
