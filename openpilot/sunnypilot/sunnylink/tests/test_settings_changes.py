@@ -112,6 +112,22 @@ def schema():
 
 
 class TestMadsBrandGates(OpenpilotTestCase):
+  def test_wrx_only_replaces_brake_selector(self, schema):
+    caps = {"brand": "subaru", "subaru_mads_disengage_only": True}
+    wrx = generate_schema(capabilities=caps)
+    assert wrx["capabilities"] == caps
+    brake = _find_item(wrx, "MadsSteeringMode")
+    assert brake is not None and brake["widget"] == "info" and brake["blocked"]
+    assert brake["value_map"] == {"0": "Disengage", "1": "Disengage", "2": "Disengage"}
+    assert "options" not in brake and "enablement" not in brake
+    for key in ("Mads", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode"):
+      assert _find_item(wrx, key) == _find_item(schema, key)
+
+    other = generate_schema(capabilities={"brand": "subaru", "subaru_mads_disengage_only": False})
+    selector = _find_item(other, "MadsSteeringMode")
+    assert selector is not None and selector["widget"] == "multiple_button"
+    assert selector == _find_item(schema, "MadsSteeringMode")
+
   def test_mads_main_cruise_has_brand_gate(self, schema):
     """MadsMainCruiseAllowed must gate on brand and tesla_has_vehicle_bus."""
     item = _find_item(schema, "MadsMainCruiseAllowed")

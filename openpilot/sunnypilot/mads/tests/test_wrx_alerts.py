@@ -8,6 +8,7 @@ from opendbc.car.structs import car
 from openpilot.cereal import log
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
 from openpilot.sunnypilot.mads.tests import test_wrx_mads
 
 
@@ -89,6 +90,7 @@ class TestWrxAlerts(unittest.TestCase):
     for selection, takeover in ((True, 5), (False, 5), (True, 6), (False, 6)):
       with self.subTest(selection=selection, takeover=takeover):
         policy, sd = self.alert_fixture()
+        policy.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
         for frame in range(1, 12):
           sd.sm.frame = frame
           _, batch = policy.wrx_sample(frame, main=frame >= 2, cancel=frame == 2, acc=frame == 4, brake=5 <= frame <= 8,

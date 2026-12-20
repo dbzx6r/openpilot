@@ -67,9 +67,24 @@ def _load_definition() -> dict:
   return schema
 
 
+def _show_wrx_brake_mode(item: dict) -> None:
+  # A disabled selector would still highlight the saved preference. Show
+  # the effective mode without changing that preference for other cars.
+  if item.get("key") == "MadsSteeringMode":
+    item["widget"] = "info"
+    item["blocked"] = True
+    item["title"] = "Disengage on Brake"
+    item["description"] = "The WRX profile fixes MADS to Disengage on Brake. This setting does not enable steering or change your saved preference."
+    item["value_map"] = {str(option["value"]): "Disengage" for option in item.pop("options")}
+    item.pop("enablement", None)
+
+
 # Public API
-def generate_schema() -> dict:
+def generate_schema(*, capabilities: dict | None = None) -> dict:
   """Return the settings_ui.json content augmented with runtime metadata.
+
+  Pass the device capabilities to include them and display any fixed
+  settings using the same vehicle snapshot.
 
   Adds three top-level fields the frontend consumes:
     - generated_at: ISO timestamp (drives schema-cache freshness checks)
@@ -80,6 +95,10 @@ def generate_schema() -> dict:
   schema["generated_at"] = datetime.datetime.now(datetime.UTC).isoformat()
   schema["capability_fields"] = list(CAPABILITY_FIELDS)
   schema["capability_labels"] = dict(CAPABILITY_LABELS)
+  if capabilities is not None:
+    schema["capabilities"] = capabilities
+    if capabilities.get("subaru_mads_disengage_only"):
+      _walk_all_items(schema, _show_wrx_brake_mode)
   return schema
 
 

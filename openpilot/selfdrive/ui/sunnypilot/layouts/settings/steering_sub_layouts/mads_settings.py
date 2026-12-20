@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 from collections.abc import Callable
 import raylib_nb as rl
 
+from opendbc.car.subaru.values import WRX_CARS
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
@@ -84,6 +85,14 @@ class MadsSettingsLayout(Widget):
     self._scroller.show_event()
 
   @staticmethod
+  def _wrx_brake_restricted() -> bool:
+    if ui_state.is_offroad():
+      bundle = ui_state.params.get("CarPlatformBundle")
+      if bundle and bundle.get("platform"):
+        return bundle["platform"] in WRX_CARS
+    return ui_state.CP is not None and ui_state.CP.carFingerprint in WRX_CARS
+
+  @staticmethod
   def _mads_limited_settings() -> bool:
     brand = ""
     if ui_state.is_offroad():
@@ -112,7 +121,7 @@ class MadsSettingsLayout(Widget):
     self._steering_mode.show_description(True)
 
   def _update_toggles(self):
-    self._update_steering_mode_description(self._steering_mode.action_item.selected_button)
+    action = self._steering_mode.action_item
     if self._mads_limited_settings():
       ui_state.params.remove("MadsMainCruiseAllowed")
       ui_state.params.put_bool("MadsUnifiedEngagementMode", True)
@@ -127,14 +136,28 @@ class MadsSettingsLayout(Widget):
       self._unified_engagement_toggle.set_description("<b>" + DEFAULT_TO_ON + "</b><br>" + MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC)
 
       self._steering_mode.set_description(STATUS_DISENGAGE_ONLY)
-      self._steering_mode.action_item.set_selected_button(MadsSteeringModeOnBrake.DISENGAGE)
-      self._steering_mode.action_item.set_enabled_buttons({MadsSteeringModeOnBrake.DISENGAGE})
+      self._steering_mode.show_description(True)
+      action.set_enabled(True)
+      action.set_selected_button(MadsSteeringModeOnBrake.DISENGAGE)
+      action.set_enabled_buttons({MadsSteeringModeOnBrake.DISENGAGE})
+      return
+
+    self._main_cruise_toggle.action_item.set_enabled(True)
+    self._main_cruise_toggle.set_description(MADS_MAIN_CRUISE_BASE_DESC)
+
+    self._unified_engagement_toggle.action_item.set_enabled(True)
+    self._unified_engagement_toggle.set_description(MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC)
+
+    action.set_enabled_buttons(None)
+    if self._wrx_brake_restricted():
+      # The parameter-bound widget writes on touch, even on a re-selection.
+      # Show the effective mode without replacing a different vehicle's choice.
+      action.set_enabled(False)
+      action.set_selected_button(MadsSteeringModeOnBrake.DISENGAGE)
+      self._steering_mode.set_description(STATUS_DISENGAGE_ONLY)
+      self._steering_mode.show_description(True)
     else:
-      self._main_cruise_toggle.action_item.set_enabled(True)
-      self._main_cruise_toggle.set_description(MADS_MAIN_CRUISE_BASE_DESC)
-
-      self._unified_engagement_toggle.action_item.set_enabled(True)
-      self._unified_engagement_toggle.set_description(MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC)
-
-      self._steering_mode.action_item.set_enabled(True)
-      self._steering_mode.action_item.set_enabled_buttons(None)
+      if not action.enabled:
+        action.set_selected_button(int(ui_state.params.get("MadsSteeringMode", return_default=True)))
+      action.set_enabled(True)
+      self._update_steering_mode_description(action.selected_button)

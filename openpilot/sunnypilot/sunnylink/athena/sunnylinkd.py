@@ -185,8 +185,7 @@ def getParamsMetadata() -> str:
   runtime capabilities.
   """
   try:
-    schema = generate_schema()
-    schema["capabilities"] = generate_capabilities()
+    schema = generate_schema(capabilities=generate_capabilities())
     schema["capability_labels"] = CAPABILITY_LABELS
     schema["car_capability_fields"] = CAR_CAPABILITY_FIELDS
     schema["default_model"] = DEFAULT_MODEL

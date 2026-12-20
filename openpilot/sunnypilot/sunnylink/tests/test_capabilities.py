@@ -12,13 +12,15 @@ the same commit so the bump shows up in code review.
 """
 from __future__ import annotations
 
-
+from opendbc.car import structs
+from opendbc.car.subaru.values import CAR as SUBARU_CAR, WRX_CARS
 from openpilot.sunnypilot.sunnylink.capabilities import (
   CAPABILITY_DEFAULTS,
   CAPABILITY_FIELDS,
   CAPABILITY_LABELS,
   CAR_CAPABILITY_FIELDS,
   PROTOCOL_VERSION,
+  _resolve_brand_capabilities,
   generate_capabilities,
 )
 from openpilot.common.test import OpenpilotTestCase
@@ -75,6 +77,21 @@ class TestOpaquePerBrandFlags(OpenpilotTestCase):
 
   def test_subaru_has_sng_default_false(self, caps):
     assert caps["subaru_has_sng"] is False
+
+  def test_subaru_mads_brake_mode(self, caps):
+    assert caps["subaru_mads_disengage_only"] is False
+    caps["brand"] = "subaru"
+    for wrx in WRX_CARS:
+      cp = structs.CarParams(brand="subaru", carFingerprint=wrx)
+      _resolve_brand_capabilities(caps, "", cp)
+      assert caps["subaru_mads_disengage_only"] is True
+      # Manual selection takes priority over a previous car's saved fingerprint.
+      _resolve_brand_capabilities(caps, SUBARU_CAR.SUBARU_FORESTER.name, cp)
+      assert caps["subaru_mads_disengage_only"] is False
+      _resolve_brand_capabilities(caps, wrx.name, None)
+      assert caps["subaru_mads_disengage_only"] is True
+      _resolve_brand_capabilities(caps, "", structs.CarParams(brand="subaru", carFingerprint=SUBARU_CAR.SUBARU_FORESTER))
+      assert caps["subaru_mads_disengage_only"] is False
 
   def test_hyundai_alpha_long_available_default_false(self, caps):
     assert caps["hyundai_alpha_long_available"] is False

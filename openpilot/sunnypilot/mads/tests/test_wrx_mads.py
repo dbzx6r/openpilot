@@ -13,13 +13,14 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
-from opendbc.car.subaru.values import CAR, DBC, CanBus
+from opendbc.car.subaru.values import CAR, DBC, WRX_CARS, CanBus
 from opendbc.car.subaru.wrx_cruise import CruiseOutcome
+from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from openpilot.cereal import custom, log
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
-from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, set_alternative_experience
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -61,16 +62,52 @@ class TestWrxMads(unittest.TestCase):
     sm = WrxMessages(pandaStates=[self.panda], carControl=structs.CarControl())
     self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(),
                               events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState(), sm=sm)
+    self.sd.CP.alternativeExperience = 0
+    set_alternative_experience(cp, sp, params)
+    self.panda.alternativeExperience = cp.alternativeExperience
     with patch("openpilot.sunnypilot.mads.mads.Params", return_value=params):
       self.mads = ModularAssistiveDrivingSystem(self.sd)
-    self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
 
   def set_brake_mode(self, mode):
+    # Exercise the generic state machine's other modes in isolation. Normal
+    # WRX setup above always uses the real platform policy for both consumers.
     self.mads.steering_mode_on_brake = mode
-    self.sd.params.get = lambda k, **kw: mode
     self.sd.CP.alternativeExperience = 0
-    set_alternative_experience(self.sd.CP, self.sd.CP_SP, self.sd.params)
+    with patch("openpilot.sunnypilot.mads.helpers.read_steering_mode_param", return_value=mode):
+      set_alternative_experience(self.sd.CP, self.sd.CP_SP, self.sd.params)
     self.panda.alternativeExperience = self.sd.CP.alternativeExperience
+
+  def test_brake_setting_is_vehicle_specific(self):
+    # Read-only params also catch accidental writes to cruise preferences.
+    ae = ALTERNATIVE_EXPERIENCE
+    for car, saved, enabled in product((*WRX_CARS, CAR.SUBARU_OUTBACK), (0, 1, 2), (False, True)):
+      with self.subTest(car=car, saved=saved, enabled=enabled):
+        cp = structs.CarParams(brand="subaru", carFingerprint=car, alternativeExperience=ae.ALLOW_AEB)
+        sp = structs.CarParamsSP()
+        params = SimpleNamespace(get_bool=lambda key, on=enabled: on and key == "Mads", get=lambda key, mode=saved, **kw: mode)
+        set_alternative_experience(cp, sp, params)
+        set_car_specific_params(cp, sp, params)
+        expected = MadsSteeringModeOnBrake.DISENGAGE if car in WRX_CARS else saved
+        self.assertEqual(read_steering_mode_param(cp, sp, params), expected)
+        modes = (0, ae.MADS_PAUSE_LATERAL_ON_BRAKE, ae.MADS_DISENGAGE_LATERAL_ON_BRAKE)
+        flags = (ae.ENABLE_MADS | modes[expected]) if enabled else 0
+        self.assertEqual(cp.alternativeExperience, ae.ALLOW_AEB | flags)
+
+  def test_standby_brake_requires_new_request(self):
+    # A saved Remain Active preference must not survive as the effective
+    # setting. Even a continuing synthetic lateral grant cannot resume MADS.
+    self.assertEqual(self.mads.steering_mode_on_brake, MadsSteeringModeOnBrake.DISENGAGE)
+    self.assertTrue(self.mads.main_enabled_toggle)
+    self.mads.unified_engagement_mode = False
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 10):
+      sample = self.wrx_sample(i, main=i not in (1, 7, 9), brake=i in (3, 4))
+      cs, _ = self.ci.update([sample])
+      self.assertTrue(cs.canValid)
+      self.assertFalse(cs.cruiseState.enabled)
+      self.assertEqual(self.step(cs), i in (2, 8), i)
+      self.assertEqual(self.mads.enabled, self.mads.active)
+      self.assertFalse(self.sd.enabled)
 
   def step(self, cs, *, car_ns=None, panda_ns=None):
     # Model car and pedal events in selfdrived order. The Panda status and
@@ -259,6 +296,7 @@ class TestWrxMads(unittest.TestCase):
       self.assertEqual(self.sd.enabled, i == 13, i)
 
   def test_eyesight_selection_during_braking(self):
+    self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     # Remain Active applies to the brake alone. EyeSight selection ends
     # lateral assistance even if no camera torque or angle request follows.
     self.ci.CS.update(self.ci.can_parsers)
@@ -426,6 +464,7 @@ class TestWrxMads(unittest.TestCase):
       for cause in ("eps", "output", "stale"):
         with self.subTest(mads=mads, cause=cause):
           self.setUp()
+          self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
           self.mads.enabled_toggle = mads
           for i in range(10):
             cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=13.14 if i in (3, 4) else 13.13,
@@ -447,6 +486,7 @@ class TestWrxMads(unittest.TestCase):
     for failure in ("denied", "missing", "silent", "stale", "late", "cached", "rx"):
       with self.subTest(failure=failure):
         self.setUp()
+        self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
         self.ci.CS.update(self.ci.can_parsers)
         loss = 8 if failure == "late" else 5
         for i in range(1, 13):
@@ -569,6 +609,7 @@ class TestWrxMads(unittest.TestCase):
             self.assertFalse(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
 
   def test_standby_to_acc_and_back(self):
+    self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     # A healthy report can span multiple car updates while in standby.
     # Joining and leaving ACC do not themselves toggle cruise main.
     self.mads.unified_engagement_mode = False
@@ -588,6 +629,7 @@ class TestWrxMads(unittest.TestCase):
     for braking in (False, True):
       with self.subTest(braking=braking):
         self.setUp()
+        self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
         for i in range(12):
           cs = structs.CarState(canValid=True, gearShifter="neutral" if 5 <= i <= 7 else "drive",
                                 vEgo=2.4, brakePressed=braking and 5 <= i <= 8)
@@ -653,6 +695,7 @@ class TestWrxMads(unittest.TestCase):
     self.assertFalse(sends)
 
   def test_synthetic_main_without_acc(self):
+    self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     # Hypothetical known forward gear and an unambiguous main edge. Neither is inferred from WRX logs.
     for stop in ("main_off", "camera_veto", "after_brake_release"):
       with self.subTest(stop=stop):
@@ -665,6 +708,7 @@ class TestWrxMads(unittest.TestCase):
           self.assertEqual(self.step(cs), 2 <= frame < end, frame)
 
   def test_main_off_during_braking_cannot_resume_on_gear_change(self):
+    self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     # Main can drop without a separate cancel event. A simultaneous low-speed
     # gear change must not convert that disengagement to a resumable pause.
     self.assertFalse(self.step(structs.CarState(canValid=True, gearShifter="drive")))
@@ -712,6 +756,7 @@ class TestWrxMads(unittest.TestCase):
     return frame * 50_000_000, frames
 
   def test_decoded_main_off_while_braking(self):
+    self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     # Model an unambiguous main edge for the state machine. In the actual
     # recordings every main-on transition coincides with a cancellation.
     self.ci.CS.update(self.ci.can_parsers)
@@ -730,7 +775,6 @@ class TestWrxMads(unittest.TestCase):
       self.assertEqual(self.mads.enabled, 3 <= i <= 5, i)
 
   def test_disengage_brake_wins_over_other_inputs(self):
-    self.set_brake_mode(MadsSteeringModeOnBrake.DISENGAGE)
     self.mads.disengage_on_accelerator = True
     for overlap in ("main", "held", "gas", "neutral"):
       with self.subTest(overlap=overlap):
@@ -746,7 +790,6 @@ class TestWrxMads(unittest.TestCase):
           self.assertEqual(self.mads.enabled, 2 <= frame < brake_frame, frame)
 
   def test_batched_brake_disengagement(self):
-    self.set_brake_mode(MadsSteeringModeOnBrake.DISENGAGE)
     self.ci.CS.update(self.ci.can_parsers)
     for i in (1, 2, 3, 5, 6):
       batch = [self.wrx_sample(4, main=True, brake=True)] if i == 5 else []
@@ -794,7 +837,6 @@ class TestWrxMads(unittest.TestCase):
           self.assertEqual(self.sd.enabled, 4 <= i < 15, i)
 
   def test_stale_brake_and_recovery(self):
-    self.set_brake_mode(MadsSteeringModeOnBrake.DISENGAGE)
     self.ci.CS.update(self.ci.can_parsers)
     for i in range(1, 100):
       _, frames = self.wrx_sample(i, main=i >= 76, brake=False)
