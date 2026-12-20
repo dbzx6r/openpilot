@@ -7,6 +7,7 @@
 #include <sys/random.h>
 #include <utility>
 
+#include "common/timing.h"
 #include "selfdrive/pandad/panda.h"
 
 // Read-only latency observation. No reference to a CAN sender, heartbeat,
@@ -32,7 +33,7 @@ public:
     const auto mode = static_cast<cereal::CarParams::SafetyModel>(health.safety_mode_pkt);
     const bool passive = (mode == cereal::CarParams::SafetyModel::NO_OUTPUT && health.safety_param_pkt == 0) ||
                          (mode == cereal::CarParams::SafetyModel::ELM327 && health.safety_param_pkt == 1);
-    // A busy CLOSE never reached the board. Retry only at the health
+    // Retry a skipped or failed CLOSE only at the health
     // cadence. A change of safety mode already reset the board observer.
     if (closing_id_ && (!passive || mode != mode_)) closing_id_ = 0;
     const bool board_reset = session_ && (health.uptime_pkt < uptime_ || health.car_harness_status_pkt != harness_);
@@ -58,6 +59,7 @@ public:
       return;
     }
     session_ = id;
+    shadow_time_ = nanos_since_boot();
     auto reply = request(WRX_OBS_OPEN, 0);
     if (!reply || reply->kind != WRX_OBS_OPENED || reply->age_us != 0) {
       if (reply) ++counts_.errors;
@@ -102,25 +104,46 @@ public:
     if (batch.session == session_) serial_ = std::max(serial_, batch.serial);
   }
 
-  void observe(cereal::Event::Reader event) {
+  void check_shadow(uint64_t now) {
+    std::lock_guard lock(mutex_);
+    if (session_ && now >= shadow_time_ && now - shadow_time_ >= 100000000ULL) {
+      ++counts_.errors;
+      close();
+    }
+  }
+
+  void observe(cereal::Event::Reader event, uint64_t now = nanos_since_boot()) {
     std::lock_guard lock(mutex_);
     if (!session_) return;
-    if (!event.getValid() || !event.isCarStateSP() || !event.getCarStateSP().hasWrxShadow()) {
+    if (!event.isCarStateSP() || !event.getCarStateSP().hasWrxShadow()) {
       invalidate();
       return;
     }
     const auto shadow = event.getCarStateSP().getWrxShadow();
+    if (shadow.getVersion() != 3) {
+      invalidate();
+      return;
+    }
+    const uint64_t observed = shadow.getObservedBootTime();
+    // card may be alive before the CAN parsers have synchronized.
+    // An invalid event can demonstrate liveness but never issue a check.
+    if (observed <= now && observed > shadow_time_) shadow_time_ = observed;
+    if (!event.getValid()) {
+      invalidate();
+      return;
+    }
     const uint64_t stamp = shadow.getProbeBatchTime();
     if (!stamp) return;  // the first tick deliberately issues no request
-    if (shadow.getVersion() != 3 || stamp != batch_time_) {
+    if (stamp != batch_time_) {
       ++counts_.unmatched;
       return;
     }
     // Use the clock sampled at observation, not SPI submission. Bound
     // the full-width difference before narrowing it to the wire type.
-    const uint64_t observed = shadow.getObservedBootTime();
     const uint64_t age_us = observed >= stamp ? (observed - stamp) / 1000U : 0U;
-    if (age_us < 10000U || age_us >= 20000U) {
+    if (observed > now || shadow.getCanMonoTime() <= stamp || shadow.getCanMonoTime() > observed ||
+        shadow.getCameraBatchTime() || shadow.getCameraRequest() || shadow.getCameraSelected() ||
+        age_us < 10000U || age_us >= 20000U) {
       invalidate();
       return;
     }
@@ -211,11 +234,18 @@ private:
 
   void close() {
     invalidate();
-    if (session_) closing_id_ = std::exchange(session_, 0);
+    if (session_) {
+      closing_id_ = std::exchange(session_, 0);
+      close_retry_ = false;
+    }
     if (closing_id_) {
       auto reply = request(WRX_OBS_CLOSE, 0);
       if (reply && (reply->kind != WRX_OBS_CLOSED || reply->age_us)) ++counts_.errors;
-      if (!busy_) closing_id_ = 0;
+      // A lost reply leaves the board's state uncertain. Retry once with
+      // the same ID, never OPEN again in this onroad interval.
+      if (busy_) return;
+      if (!reply && !close_retry_) close_retry_ = true;
+      else closing_id_ = 0;
     }
   }
 
@@ -240,6 +270,8 @@ private:
   std::mutex mutex_;
   cereal::CarParams::SafetyModel mode_ = cereal::CarParams::SafetyModel::NO_OUTPUT;
   bool attempted_ = false, busy_ = false, slot_pending_ = false;
+  bool close_retry_ = false;
+  uint64_t shadow_time_ = 0;
   uint32_t uptime_ = 0, previous_offset_us_ = 0;
   uint8_t harness_ = 0;
   uint64_t session_ = 0, closing_id_ = 0, serial_ = 0, batch_time_ = 0, last_camera_time_ = 0;

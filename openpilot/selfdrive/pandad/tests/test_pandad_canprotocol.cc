@@ -223,6 +223,7 @@ void test_wrx_probe() {
     auto shadow = event.initCarStateSP().initWrxShadow();
     shadow.setVersion(3);
     shadow.setProbeBatchTime(stamp);
+    shadow.setCanMonoTime(stamp + 1);
     shadow.setObservedBootTime(observed.value_or(stamp + 10000000ULL));
     probe.observe(event.asReader());
   };
@@ -372,6 +373,7 @@ void test_wrx_probe_cleanup() {
   auto shadow = event.initCarStateSP().initWrxShadow();
   shadow.setVersion(3);
   shadow.setProbeBatchTime(500);
+  shadow.setCanMonoTime(501);
   shadow.setObservedBootTime(10000500);
   probe.observe(event.asReader());
   probe.configure(true, true, h);
@@ -426,10 +428,79 @@ void test_wrx_probe_cleanup() {
   }
 }
 
+void test_wrx_probe_metadata() {
+  health_t h = {};
+  h.safety_mode_pkt = static_cast<uint8_t>(cereal::CarParams::SafetyModel::NO_OUTPUT);
+  unsigned opens = 0, closes = 0, checks = 0;
+  uint64_t session = 0;
+  WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
+    r = q;
+    if (q.kind == WRX_OBS_OPEN) {
+      session = q.session;
+      ++opens;
+      r.kind = WRX_OBS_OPENED;
+    } else if (q.kind == WRX_OBS_CLOSE) {
+      CHECK(q.session == session);
+      if (++closes != 2) return false;  // lost CLOSE, then persistent failure on the next session
+      r.kind = WRX_OBS_CLOSED;
+    } else {
+      ++checks;
+      r.kind = WRX_OBS_FRESH;
+    }
+    return true;
+  });
+  probe.configure(true, true, h);
+  probe.check_shadow(nanos_since_boot() + 100000000ULL);  // never received a first row
+  CHECK(!probe.active() && closes == 1);
+  probe.configure(true, true, h);
+  CHECK(closes == 2 && opens == 1);
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  CHECK(probe.active() && opens == 2);
+
+  MessageBuilder msg;
+  auto event = msg.initEvent();
+  auto shadow = event.initCarStateSP().initWrxShadow();
+  shadow.setVersion(3);
+  uint64_t observed = nanos_since_boot();
+  for (uint64_t i = 0; i < 7; ++i) {
+    const uint64_t stamp = observed + 10000000ULL;
+    observed = stamp + 10000000ULL;
+    probe.receive({1, session, i + 1}, stamp, true);
+    shadow.setProbeBatchTime(stamp);
+    shadow.setObservedBootTime(observed);
+    shadow.setCameraBatchTime(i == 0 ? stamp : 0);
+    shadow.setCameraSelected(i == 1);
+    shadow.setCameraRequest(i == 2);
+    shadow.setCanMonoTime(i == 3 ? stamp : i == 4 ? observed + 1 : stamp + 1);
+    event.setValid(i != 6);
+    probe.observe(event.asReader(), i == 5 ? observed - 1 : observed);
+    // A corrected replay may not revive the same observation.
+    event.setValid(true);
+    shadow.setCameraBatchTime(0);
+    shadow.setCameraSelected(false);
+    shadow.setCameraRequest(false);
+    shadow.setCanMonoTime(stamp + 1);
+    probe.observe(event.asReader(), observed);
+  }
+  MessageBuilder report;
+  auto ps = report.initEvent().initPandaStates(1)[0];
+  probe.publish(ps);
+  CHECK(!checks && ps.getWrxObservation().getMissed() == 7 && ps.getWrxObservation().getUnmatched() == 7);
+  probe.check_shadow(observed + 99999999ULL);
+  CHECK(probe.active());
+  probe.observe(event.asReader(), observed + 100000000ULL);  // stale replay cannot keep a session alive
+  probe.check_shadow(observed + 100000000ULL);
+  CHECK(!probe.active() && closes == 3);
+  for (int i = 0; i < 10; ++i) probe.configure(true, true, h);
+  CHECK(!probe.active() && closes == 4 && opens == 2 && !checks);
+}
+
 void test_can_protocol() {
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
   test_wrx_probe();
   test_wrx_probe_cleanup();
+  test_wrx_probe_metadata();
   for (auto hw_type : {cereal::PandaState::PandaType::DOS, cereal::PandaState::PandaType::RED_PANDA}) {
     for (int can_list_size : {1, 3, 5, 10, 30, 60, 100, 200}) {
       PandaTest send_test(can_list_size, hw_type);

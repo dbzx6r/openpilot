@@ -169,6 +169,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setIrq1CallRate(can_health.irq1_call_rate);
   cs.setIrq2CallRate(can_health.irq2_call_rate);
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
+  cs.setTotalTxChecksumErrorCnt(can_health.total_tx_checksum_error_cnt);
 }
 
 std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad,
@@ -385,11 +386,11 @@ void pandad_run(Panda *panda) {
       SubMaster shadow({"carStateSP"});
       while (!do_exit && probe.active()) {
         shadow.update(10);
+        // carParams remains alive for minutes if card stops, including
+        // when the observer never received its first shadow row.
+        probe.check_shadow(nanos_since_boot());
         if (shadow.updated("carStateSP")) {
           probe.observe(shadow["carStateSP"]);
-        } else if (shadow.rcv_time("carStateSP") && !shadow.alive("carStateSP")) {
-          // carParams remains alive for minutes after card stops.
-          probe.stop(true);
         }
       }
     } catch (const std::exception &e) {

@@ -33,6 +33,7 @@ enum SpiError {
   ACK_TIMEOUT = -3,
   SILENT = -4,
   BUSY = -5,
+  INCOMPLETE = -6,
 };
 
 const unsigned int SPI_MIN_TIMEOUT = 100; // milliseconds
@@ -161,8 +162,12 @@ int PandaSpiHandle::control_read(uint8_t request, uint16_t param1, uint16_t para
 }
 
 int PandaSpiHandle::bulk_write(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout) {
-  for (int pos = 0; pos < length; pos += SPI_XFER_SIZE) {
-    int ret = spi_transfer_retry(endpoint, data + pos, std::min(SPI_XFER_SIZE, length - pos), NULL, 0, timeout);
+  // Endpoint 3 is a byte stream. Bound even a dense run of minimum-size
+  // frames so a request can fit once the board resumes accepting writes.
+  static_assert(SPI_CAN_WRITE_LIMIT <= SPI_XFER_SIZE);
+  const int chunk = endpoint == 3 ? SPI_CAN_WRITE_LIMIT : SPI_XFER_SIZE;
+  for (int pos = 0; pos < length; pos += chunk) {
+    int ret = spi_transfer_retry(endpoint, data + pos, std::min(chunk, length - pos), NULL, 0, timeout);
     if (ret < 0) {
       return ret;
     }
@@ -365,11 +370,17 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
     }
     put_crc(tx_buf, req_len);
     // a failed transfer is sent again like any other, keeping the bus, so nothing can run in between
-    if (xfer(tx_buf, req_len + SPI_CRC_SIZE) >= 0 && rx_buf[0] == SPI_SLAVE_READY) {
+    // A partial transfer can leave a previously valid header or checksum
+    // in rx_buf. Abort the metadata observation on either incomplete phase.
+    const int sent = xfer(tx_buf, req_len + SPI_CRC_SIZE);
+    if (endpoint == WRX_OBS_ENDPOINT && sent != static_cast<int>(req_len + SPI_CRC_SIZE)) return SpiError::INCOMPLETE;
+    if (sent >= 0 && rx_buf[0] == SPI_SLAVE_READY) {
       alive = millis_since_boot();
       // read until the response. if the panda is ready again, it never got the request
       do {
-        if (xfer(poll.data(), rx_len) < 0) {
+        const int received = xfer(poll.data(), rx_len);
+        if (endpoint == WRX_OBS_ENDPOINT && received != static_cast<int>(rx_len)) return SpiError::INCOMPLETE;
+        if (received < 0) {
           break;
         }
         if (rx_buf[0] == SPI_SLAVE_READY) {
