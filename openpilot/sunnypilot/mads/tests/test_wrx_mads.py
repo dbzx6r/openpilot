@@ -105,11 +105,11 @@ class TestWrxMads(unittest.TestCase):
       cs, _ = self.ci.update([sample])
       self.assertTrue(cs.canValid)
       self.assertFalse(cs.cruiseState.enabled)
-      self.assertEqual(self.step(cs), i in (2, 8), i)
+      self.assertEqual(self.step(cs, main_release=i in (2, 8)), i in (2, 8), i)
       self.assertEqual(self.mads.enabled, self.mads.active)
       self.assertFalse(self.sd.enabled)
 
-  def step(self, cs, *, car_ns=None, panda_ns=None):
+  def step(self, cs, *, car_ns=None, panda_ns=None, main_release=False):
     # Model car and pedal events in selfdrived order. The Panda status and
     # prior output are synthetic. CP stays passive even for positive tests.
     base = cs.cruiseState.enabled if self.base_grant is None else self.base_grant
@@ -132,6 +132,11 @@ class TestWrxMads(unittest.TestCase):
 
     self.mads.update_base_events(cs)
     self.sd.enabled, self.sd.active = self.sd.state_machine.update(self.sd.events)
+    if main_release:
+      # Policy-only cases begin after a verified pulse and release. The
+      # packed switch tests below instead run every sample through the CI.
+      self.sd.CS_prev.buttonEvents = [structs.CarState.ButtonEvent(type="mainCruise", pressed=False)]
+      self.mads.wrx_main_pulse_ns = self.sd.wrx_car_state_ns - 10_000_000
     self.mads.update(cs)
     if self.mads.enabled_toggle:
       # Explicitly step the event policy only here. Passive update skips it.
@@ -201,9 +206,8 @@ class TestWrxMads(unittest.TestCase):
         self.assertTrue(any(a.alert_type == "manualSteeringRequired/userDisable" for a in alerts))
 
   def test_wrx_acc_permission_loss(self):
-    # Panda reports less often than carState. A cached denial from before
-    # ACC rose is not a new report. A fresh denial can arrive on the
-    # rising edge itself or during ACC. Neither may auto-recover.
+    # A confirmed base grant can span multiple car updates. A denial can
+    # arrive on the rising edge itself or during ACC. Neither may retry.
     for mads, at in product((False, True), (4, 8)):
       for loss in ("denied", "missing", "old", "rx", "silent", "invalid", "profile", "experience"):
         with self.subTest(mads=mads, at=at, loss=loss):
@@ -211,9 +215,9 @@ class TestWrxMads(unittest.TestCase):
           self.mads.enabled_toggle = mads
           self.ci.CS.update(self.ci.can_parsers)
           for i in range(1, 14):
-            cached = at == 8 and i in (4, 5)
+            cached = at == 8 and i in (5, 6)
             self.sd.sm.updated["pandaStates"] = not cached
-            self.base_grant = not cached and not (i == at and loss == "denied")
+            self.base_grant = not (i == at and loss == "denied")
             self.panda.safetyParam = 1 if i == at and loss == "profile" else self.sd.CP.safetyConfigs[0].safetyParam
             self.panda.alternativeExperience = self.sd.CP.alternativeExperience ^ int(i == at and loss == "experience")
             self.panda.safetyRxChecksInvalid = i == at and loss == "rx"
@@ -229,6 +233,24 @@ class TestWrxMads(unittest.TestCase):
             if i == at:
               self.assertTrue(self.sd.events.has(EventName.controlsMismatch))
               self.assertIn(ET.NO_ENTRY if at == 4 else ET.IMMEDIATE_DISABLE, self.sd.state_machine.current_alert_types)
+
+  def test_set_cannot_start_from_unconfirmed_base_report(self):
+    for mads, prior_grant, updated in product((False, True), repeat=3):
+      with self.subTest(mads=mads, prior_grant=prior_grant, updated=updated):
+        self.setUp()
+        self.mads.enabled_toggle = mads
+        for i in range(10):
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
+          cs.cruiseState.available = True
+          cs.cruiseState.enabled = 2 <= i < 7 or i >= 8
+          stamp = 1_000_000_000 + i * 10_000_000
+          self.sd.sm.updated["pandaStates"] = i > 6 or (i == 2 and updated)
+          self.base_grant = prior_grant if i <= 6 else cs.cruiseState.enabled
+          self.step(cs, car_ns=stamp, panda_ns=stamp if i > 6 else 1_000_000_000)
+          self.assertEqual(self.sd.active, i >= 8, i)
+          self.assertEqual(self.mads.active, mads and i >= 8, i)
+          if i == 2:
+            self.assertTrue(self.sd.events.has(EventName.controlsMismatch))
 
   def test_explicit_steering_disengage_wins_over_entry_and_shift(self):
     # Exercise the event contract independently of vehicle decoding.
@@ -378,12 +400,12 @@ class TestWrxMads(unittest.TestCase):
           for i in range(11):
             cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=pressed_at <= i <= 4)
             cs.cruiseState.available = 2 <= i <= 6 or 8 <= i < 10
-            self.assertEqual(self.step(cs), 8 <= i < 10, i)
+            self.assertEqual(self.step(cs, main_release=i in (2, 8)), 8 <= i < 10, i)
             self.assertEqual(self.mads.enabled, 8 <= i < 10, i)
 
   def test_shared_switch_outcomes(self):
-    # The pulse can precede the actual state change by one counter. A
-    # transition log must never substitute for a button event or grant.
+    # The pulse can precede the actual state change by one counter.
+    # Only the matched main-on release reports a mainCruise event.
     self.ci.CS.update(self.ci.can_parsers)
     for i in range(1, 16):
       sample = self.wrx_sample(i, main=4 <= i < 13, brake=False, acc=7 <= i < 9,
@@ -391,10 +413,57 @@ class TestWrxMads(unittest.TestCase):
       cs, _ = self.ci.update([sample])
       expected = {4: CruiseOutcome.MAIN_ON, 6: CruiseOutcome.MAIN_ON_RELEASE, 9: CruiseOutcome.ACC_TO_STANDBY, 13: CruiseOutcome.MAIN_OFF}
       self.assertEqual(self.ci.wrx_switch.outcome, expected.get(i, CruiseOutcome.NONE), i)
-      self.assertFalse(cs.buttonEvents)
+      self.assertEqual([(str(b.type), b.pressed) for b in cs.buttonEvents], [("mainCruise", False)] if i == 6 else [])
       if i in expected:
         self.assertEqual(cs.blockPcmEnable, i != 6)
       self.assertEqual(self.step(cs), i == 7, i)
+
+  def test_paired_main_release_requires_next_clean_sample(self):
+    for interruption in (None, "unpaired", "missing_release", "stale", "repeat", "denial", "base", "toggle", "brake", "cancel", "fault"):
+      with self.subTest(interruption=interruption):
+        self.setUp()
+        self.ci.CS.update(self.ci.can_parsers)
+        for i in range(1, 11):
+          # The first pulse turns main on and releases at 4. A later
+          # cancel with main still high cannot supply a second request.
+          cancel = (interruption != "unpaired" and i in (2, 3)) or i == 7 or (i == 5 and interruption == "cancel")
+          sample = self.wrx_sample(i, main=i >= 2, cancel=cancel, brake=i == 5 and interruption == "brake")
+          cs, _ = self.ci.update([sample])
+          if i == 4 and interruption == "missing_release":
+            cs.buttonEvents = []
+          if i == 3 and interruption == "fault":
+            cs.steerFaultTemporary = True
+          self.mads.main_enabled_toggle = not (i == 3 and interruption == "toggle")
+          self.panda.controlsAllowedLateral = not (i == 5 and interruption == "denial")
+          self.base_grant = i == 5 and interruption == "base"
+          stamp = i * 50_000_000
+          if i == 5:
+            if interruption == "stale":
+              stamp += 150_000_000
+            elif interruption == "repeat":
+              stamp -= 50_000_000
+          self.assertEqual(self.step(cs, car_ns=stamp), interruption is None and i in (5, 6), i)
+          self.assertFalse(self.sd.enabled)
+          self.assertEqual(self.sd.events_sp.has(EventNameSP.lkasEnable), interruption is None and i == 5)
+
+  def test_paired_main_passive_no_output(self):
+    # Exercise the actual passive update, without the synthetic transition
+    # used by step(). Neither a paired release nor a cancel grants steering.
+    self.sd.CP.safetyConfigs = [structs.CarParams.SafetyConfig(safetyModel="noOutput")]
+    self.panda.safetyModel = "noOutput"
+    self.panda.safetyParam = 0
+    self.panda.controlsAllowedLateral = False
+    self.ci.CS.update(self.ci.can_parsers)
+    for i in range(1, 9):
+      cs, _ = self.ci.update([self.wrx_sample(i, main=i >= 2, brake=False, cancel=i in (2, 3, 6))])
+      self.assertEqual(bool(cs.buttonEvents), i == 4)
+      self.sd.wrx_car_state_ns = i * 50_000_000
+      self.sd.sm.logMonoTime = {"pandaStates": self.sd.wrx_car_state_ns}
+      self.sd.events_sp.clear()
+      self.mads.update(cs)
+      self.assertFalse(self.mads.enabled or self.mads.active or self.mads.wrx_main_request_ns)
+      self.assertFalse(self.sd.events_sp.names)
+      self.sd.CS_prev = cs
 
   def test_conflicting_angle_requires_a_new_request(self):
     # Each simulated episode starts outside the nominal angle envelope.
@@ -409,7 +478,7 @@ class TestWrxMads(unittest.TestCase):
                                   steeringAngleDeg=sign * 25. if i <= 2 else 0., brakePressed=i == 4)
             cs.cruiseState.available = 2 <= i <= 5 or 7 <= i <= 8
             cs.cruiseState.enabled = source != "main" and cs.cruiseState.available
-            lateral = self.step(cs)
+            lateral = self.step(cs, main_release=source == "main" and i in (2, 7))
             self.assertEqual(lateral, source != "base" and i in (7, 8), i)
             if source == "base":
               self.assertEqual(self.sd.active, i in (7, 8), i)
@@ -443,7 +512,7 @@ class TestWrxMads(unittest.TestCase):
             cs.vEgo = 2.
             if i == 3 or (source == "shift" and 4 <= i <= 5):
               cs.gearShifter = structs.CarState.GearShifter.neutral
-          self.step(cs)
+          self.step(cs, main_release=source not in ("base", "unified") and i in (4 if source == "main" else 2, 10))
           active = self.sd.active if source == "base" else self.mads.active
           expected = ((source in ("pause", "in_gear") and i == 2) or (source in ("held", "shift") and i in (2, 6, 7)) or
                       (source == "continuous" and 2 <= i < 8))
@@ -455,7 +524,7 @@ class TestWrxMads(unittest.TestCase):
     for i in range(8):
       cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=13. if i < 4 else 13.5, steeringAngleDeg=46.75)
       cs.cruiseState.available = 2 <= i <= 6
-      self.assertEqual(self.step(cs), 2 <= i <= 6, i)
+      self.assertEqual(self.step(cs, main_release=i == 2), 2 <= i <= 6, i)
 
   def test_angle_recheck_after_output_interruption(self):
     # controlsd can suspend steering while the engagement state stays active.
@@ -475,7 +544,7 @@ class TestWrxMads(unittest.TestCase):
             if cause == "output" and i == 4:
               self.sd.sm["carControl"].latActive = False
             self.output_age = 0.16 if i == 4 and cause == "stale" else 0.
-            self.step(cs)
+            self.step(cs, main_release=mads and i in (2, 8))
             self.assertEqual(self.mads.active if mads else self.sd.active, i in (2, 3, 8), i)
             if i == 4 and not mads:
               self.assertTrue(self.sd.events_sp.has(EventNameSP.manualSteeringRequired))
@@ -521,7 +590,7 @@ class TestWrxMads(unittest.TestCase):
           self.sd.sm["pandaStates"] = [] if i == loss and failure == "missing" else [self.panda]
           self.sd.sm.panda_valid = i != loss or failure != "invalid"
           self.panda_age = 0.16 if i == loss and failure == "expired" else 0.
-          self.assertEqual(self.step(cs), 2 <= i < loss or i == 8, i)
+          self.assertEqual(self.step(cs, main_release=i in (2, 8)), 2 <= i < loss or i == 8, i)
           self.assertFalse(self.sd.enabled)
           if i == loss:
             self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
@@ -535,7 +604,7 @@ class TestWrxMads(unittest.TestCase):
           cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=3 <= i <= 5)
           cs.cruiseState.available = 2 <= i <= 7
           self.panda.controlsAllowedLateral = i < 3 or i >= (6 if regranted else 7)
-          self.assertEqual(self.step(cs), i == 2 or (regranted and i in (6, 7)), i)
+          self.assertEqual(self.step(cs, main_release=i == 2), i == 2 or (regranted and i in (6, 7)), i)
           self.assertEqual(self.mads.enabled, 2 <= i <= 5 or (regranted and i in (6, 7)), i)
           self.assertFalse(self.sd.enabled)
 
@@ -555,11 +624,49 @@ class TestWrxMads(unittest.TestCase):
           self.sd.sm.updated["pandaStates"] = i != 5 or report in ("base", "queued_lateral")
           self.panda_age = 0.08 if not self.sd.sm.updated["pandaStates"] else 0.
           stamp = 1_000_000_000 + i * 10_000_000
-          active = self.step(cs, car_ns=stamp, panda_ns=stamp - int(i == 5 and report == "queued_lateral"))
+          # A queued report precedes the actual transition by one ns.
+          # The synthetic main release occurs one car update earlier.
+          edge = stamp - (10_000_000 if transition == "main" else 0)
+          active = self.step(cs, main_release=i == (5 if transition == "main" else 2), car_ns=stamp,
+                             panda_ns=edge - 1 if i == 5 and report == "queued_lateral" else stamp)
           self.assertEqual(active, cs.cruiseState.enabled or (transition == "resume" and i == 2), i)
           self.assertEqual(self.sd.enabled, cs.cruiseState.enabled, i)
           if i == 5:
             self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
+
+  def test_report_between_paired_release_and_next_car_update(self):
+    # The report must be new and dated at or after the observed release.
+    # Exercise both sides of the cutoff using the actual packed switch.
+    for offset in (-1, 0, 858_000, 9_999_999):
+      with self.subTest(offset=offset):
+        self.setUp()
+        self.ci.CS.update(self.ci.can_parsers)
+        for i in range(1, 6):
+          cs, _ = self.ci.update([self.wrx_sample(i, main=i >= 2, brake=False, cancel=i in (2, 3))])
+          stamp = i * 10_000_000
+          self.panda.controlsAllowedLateral = i == 5
+          active = self.step(cs, car_ns=stamp, panda_ns=40_000_000 + offset if i == 5 else stamp)
+          self.assertEqual(active, i == 5 and offset >= 0)
+
+  def test_panda_report_during_release_waits_for_next_update(self):
+    # On the recorded timing, the report precedes publication of the
+    # release by 1.039 ms. A cached positive cannot enable the car.
+    for result in ("allow", "deny", "cancel", "timeout"):
+      with self.subTest(result=result):
+        self.setUp()
+        self.ci.CS.update(self.ci.can_parsers)
+        for i in range(1, 16):
+          cs, _ = self.ci.update([self.wrx_sample(i, main=i >= 2, brake=False, cancel=i in (2, 3) or (i == 7 and result == "cancel"))])
+          stamp = i * 10_000_000
+          cached = 4 <= i < 14
+          report = 40_000_000 - 1_039_000 if cached else stamp
+          self.sd.sm.updated["pandaStates"] = i <= 4 or not cached
+          self.panda.controlsAllowedLateral = i >= 4 and not (i == 14 and result == "deny")
+          if result == "timeout" and i >= 14:
+            stamp += 160_000_000
+            report += 160_000_000
+          active = self.step(cs, car_ns=stamp, panda_ns=report)
+          self.assertEqual(active, i >= 14 and result == "allow", i)
 
   def test_standby_first_report(self):
     # A synthetic, unambiguous edge with the 20-51 ms health delays seen
@@ -598,12 +705,14 @@ class TestWrxMads(unittest.TestCase):
           self.panda.controlsAllowedLateral = (grant and not (new and interruption == "deny")) or (i == 2 and interruption == "old_positive")
           self.base_grant = (new and interruption == "base") or cs.cruiseState.enabled
           self.sd.sm.panda_valid = not (i == 3 and interruption == "unavailable")
-          stamp = report if grant else edge - 5_000_000
+          stamp = report if grant else edge - 15_000_000  # 5 ms before the simulated release
           if interruption == "timeout" and i >= 3:
             t += 160_000_000
             stamp += 160_000_000
-          self.assertEqual(self.step(cs, car_ns=t, panda_ns=stamp), grant and interruption is None, i)
-          self.assertEqual(self.sd.enabled, cs.cruiseState.enabled)
+          self.assertEqual(self.step(cs, main_release=i == 2, car_ns=t, panda_ns=stamp), grant and interruption is None, i)
+          # A SET during the pending main switch interrupts the request.
+          # The test supplies no current base report on that SET edge.
+          self.assertFalse(self.sd.enabled)
           if not grant and interruption is None:
             self.assertFalse(self.mads.enabled)
             self.assertFalse(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
@@ -624,10 +733,11 @@ class TestWrxMads(unittest.TestCase):
           stamp = 1_000_000_000 + i * 10_000_000
           old = i == 5 and report != "current"
           self.panda_age = 0.03 if old else 0.
-          active = self.step(cs, car_ns=stamp, panda_ns=stamp - 30_000_000 if old else stamp)
+          active = self.step(cs, main_release=i == 2, car_ns=stamp, panda_ns=stamp - 30_000_000 if old else stamp)
           self.assertEqual(active, 2 <= i < 5 or (i >= 5 and report == "current"), i)
           if i == 5:
-            self.assertEqual(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral), old)
+            self.assertEqual(self.sd.events.has(EventName.controlsMismatch), old)
+            self.assertEqual(self.sd.enabled, not old)
 
   def test_standby_to_acc_and_back(self):
     self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
@@ -640,7 +750,7 @@ class TestWrxMads(unittest.TestCase):
       cs.cruiseState.enabled = 5 <= i < 9
       self.sd.sm.updated["pandaStates"] = i in (0, 2, 5, 9, 12)
       self.panda_age = 0. if self.sd.sm.updated["pandaStates"] else 0.03
-      self.assertEqual(self.step(cs), cs.cruiseState.available, i)
+      self.assertEqual(self.step(cs, main_release=i == 2), cs.cruiseState.available, i)
       self.assertEqual(self.sd.enabled, cs.cruiseState.enabled, i)
       self.assertFalse(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
 
@@ -657,7 +767,7 @@ class TestWrxMads(unittest.TestCase):
           cs.cruiseState.available = i >= 2
           cs.cruiseState.enabled = i in (3, 4)
           self.panda.controlsAllowedLateral = i != 6
-          self.assertEqual(self.step(cs), 2 <= i <= 4, i)
+          self.assertEqual(self.step(cs, main_release=i == 2), 2 <= i <= 4, i)
           self.assertEqual(self.mads.enabled, 2 <= i <= 5, i)
           if i == 6:
             self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
@@ -667,7 +777,7 @@ class TestWrxMads(unittest.TestCase):
     for i in range(11):
       cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=20., brakePressed=i in (3, 4), steeringAngleDeg=25. if i == 5 else 0.)
       cs.cruiseState.available = 2 <= i <= 7 or i == 9
-      self.assertEqual(self.step(cs), i in (2, 9), i)
+      self.assertEqual(self.step(cs, main_release=i in (2, 9)), i in (2, 9), i)
       self.assertEqual(self.mads.enabled, i in (2, 3, 4, 9), i)
 
   def test_reverse_or_fault_during_pause_needs_fresh_engagement(self):
@@ -677,7 +787,7 @@ class TestWrxMads(unittest.TestCase):
         cs = structs.CarState(canValid=True, gearShifter="reverse" if reverse and i == 3 else "drive", vEgo=1.,
                               brakePressed=2 <= i <= 4, steerFaultPermanent=not reverse and i == 3)
         cs.cruiseState.available = 1 <= i < 6
-        self.assertEqual(self.step(cs), i == 1, i)
+        self.assertEqual(self.step(cs, main_release=i == 1), i == 1, i)
         self.assertEqual(self.mads.enabled, i in (1, 2), i)
         if i == 3 and not reverse:
           alerts = self.sd.events.create_alerts(self.sd.state_machine.current_alert_types)
@@ -693,7 +803,7 @@ class TestWrxMads(unittest.TestCase):
       if i == 3:
         self.mads.lateral_mismatch_counter = 199
         self.panda.controlsAllowedLateral = False
-      self.assertEqual(self.step(cs), 1 <= i < 3, i)
+      self.assertEqual(self.step(cs, main_release=i == 1), 1 <= i < 3, i)
       self.assertEqual(self.mads.enabled, 1 <= i < 3, i)
       if i == 3:
         self.assertTrue(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
@@ -726,7 +836,7 @@ class TestWrxMads(unittest.TestCase):
           cs.cruiseState.available = frame >= 2 and (frame < end or stop == "camera_veto")
           cs.blockPcmEnable = frame == end and stop == "camera_veto"
           self.assertFalse(cs.cruiseState.enabled)
-          self.assertEqual(self.step(cs), 2 <= frame < end, frame)
+          self.assertEqual(self.step(cs, main_release=frame == 2), 2 <= frame < end, frame)
 
   def test_main_off_during_braking_cannot_resume_on_gear_change(self):
     self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
@@ -738,7 +848,7 @@ class TestWrxMads(unittest.TestCase):
         for frame in range(7):
           cs = structs.CarState(canValid=True, gearShifter=gear if frame in (2, 3) else "drive", vEgo=1., brakePressed=1 <= frame <= 4)
           cs.cruiseState.available = frame < 2
-          self.assertEqual(self.step(cs), frame < 2, frame)
+          self.assertEqual(self.step(cs, main_release=frame == 0), frame < 2, frame)
           self.assertEqual(self.mads.enabled, frame < 2, frame)
 
   def test_brake_modes_without_acc(self):
@@ -754,7 +864,7 @@ class TestWrxMads(unittest.TestCase):
         for i in range(5):
           cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12., brakePressed=i in (1, 2))
           cs.cruiseState.available = i != 4
-          states.append(self.step(cs))
+          states.append(self.step(cs, main_release=i == 0))
         self.assertEqual(states, expected)
 
   def wrx_sample(self, frame, *, main, brake, acc=False, cancel=False, camera=False, selection=0, dashboard=None, torque=0):
@@ -792,7 +902,7 @@ class TestWrxMads(unittest.TestCase):
       self.assertFalse(cs.cruiseState.enabled)
       self.assertEqual(cs.brakePressed, 4 <= i <= 8)
       self.assertEqual(cs.blockPcmEnable, i == 7)
-      self.assertEqual(self.step(cs), 3 <= i <= 5, i)
+      self.assertEqual(self.step(cs, main_release=i == 3), 3 <= i <= 5, i)
       self.assertEqual(self.mads.enabled, 3 <= i <= 5, i)
 
   def test_disengage_brake_wins_over_other_inputs(self):
@@ -807,7 +917,7 @@ class TestWrxMads(unittest.TestCase):
           gear = "neutral" if overlap == "neutral" and braking else "drive"
           cs = structs.CarState(canValid=True, gearShifter=gear, vEgo=1., brakePressed=braking, gasPressed=braking and overlap == "gas")
           cs.cruiseState.available = frame >= 2
-          self.assertEqual(self.step(cs), 2 <= frame < brake_frame, frame)
+          self.assertEqual(self.step(cs, main_release=frame == 2), 2 <= frame < brake_frame, frame)
           self.assertEqual(self.mads.enabled, 2 <= frame < brake_frame, frame)
 
   def test_batched_brake_disengagement(self):
@@ -818,7 +928,7 @@ class TestWrxMads(unittest.TestCase):
       cs, _ = self.ci.update(batch)
       self.assertTrue(cs.canValid)
       self.assertEqual(cs.brakePressed, i == 5)
-      self.assertEqual(self.step(cs), i == 3)
+      self.assertEqual(self.step(cs, main_release=i == 3), i == 3)
       self.assertEqual(self.mads.enabled, i == 3)
 
   def test_startup_with_main_already_on(self):
@@ -868,7 +978,7 @@ class TestWrxMads(unittest.TestCase):
       if i == 87:
         self.assertTrue(cs.canValid)
       self.assertEqual(cs.blockPcmEnable, 87 <= i < 90, i)
-      self.assertEqual(self.step(cs), 76 <= i < 87, i)
+      self.assertEqual(self.step(cs, main_release=i == 76), 76 <= i < 87, i)
       self.assertEqual(self.mads.enabled, 76 <= i < 87, i)
 
   def test_acc_cancel_with_main_retained(self):
@@ -884,7 +994,7 @@ class TestWrxMads(unittest.TestCase):
           self.assertTrue(cs.canValid)
           self.assertEqual(cs.cruiseState.available, i >= 3)
           self.assertEqual(cs.cruiseState.enabled, 4 <= i < 7 + delta)
-          self.assertEqual(self.step(cs), 3 <= i < 7, i)
+          self.assertEqual(self.step(cs, main_release=i == 3), 3 <= i < 7, i)
           self.assertEqual(self.mads.enabled, 3 <= i < 7, i)
 
   def test_recorded_main_cancel_pattern(self):

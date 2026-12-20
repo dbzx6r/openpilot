@@ -28,11 +28,15 @@ class TestWrxAlerts(unittest.TestCase):
         with patch("openpilot.selfdrive.selfdrived.selfdrived.messaging.recv_one", create=True) as recv, \
              patch("openpilot.selfdrive.selfdrived.selfdrived.REPLAY", False), \
              patch("openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns") as clock:
-          for i in range(14):
+          # Establish the paired main release before the socket outage.
+          for i in range(-2, 14):
             clock.return_value = (1_000 + 20 * i) * 1_000_000
             silent = 3 <= i < 12
             cs = car.CarState.new_message(canValid=True, gearShifter="drive", vEgo=12.)
-            cs.cruiseState.available = i > 0
+            cs.cruiseState.available = i >= -1
+            cs.blockPcmEnable = i == -1
+            if i == 0:
+              cs.buttonEvents = [{"type": "mainCruise", "pressed": False}]
             cs.cruiseState.enabled = i >= 2
             cs.canErrorCounter = max(0, min(9, i - 2)) if missing == "can" else 0
             recv.return_value = None if silent and missing == "carState" else SimpleNamespace(carState=cs.as_reader(), logMonoTime=clock.return_value)

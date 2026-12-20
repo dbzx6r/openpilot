@@ -13,6 +13,18 @@ This observer compares cruise selection, the paired main switch pulse and a nume
 
 Read `requestedMode` as the decoded selection, independent of any grant. The ACC flag describes factory speed control. The observer never commands throttle or braking. A brake press, clutch operation or camera request can interrupt the angle calculation while main stays selected. Always check input validity and the projection veto before interpreting a transition.
 
+## Comparing a request with permission
+
+The WRX has separate cruise-main and ACC messages. The main switch also produces two cancel indications. After a confirmed main-on transition the car interface emits one `mainCruise` release event if the inputs remain valid through the paired clear. The next clean vehicle update checks for a new Panda report. A report received just before the release was published cannot enable the system. A new report must arrive within the original request window. An ACC cancellation alone never emits this button event.
+
+Three different results matter when reviewing a replay.
+
+1. The ordinary WRX interface reports the switch and the shadow computes a proposed trajectory. The passive profile cannot engage. Stock openpilot logs reserve the field used for sunnypilot's lateral permission, so its value in a stock log cannot establish a grant or a denial.
+2. The host tests in `opendbc/safety/tests/test_wrx.py` feed decoded inputs into an isolated copy of the PCM and MADS state machines. The angle check requires a real grant in that copy. Brake, takeover, invalid reception, angle and rate limits still apply. A passing fixture does not imply a packet was transmitted.
+3. The registered WRX safety profile checks the integrity of incoming messages. It does not feed the WRX switch into the live permission state machine or admit steering transmissions. The factory camera path remains intact. The Subaru controller produces no WRX commands.
+
+SET is a separate transition. A cached report cannot prove a current base grant. When the base report arrives after SET, the current application rejects the transition. The observer can still report `combined`. The WRX brake setting remains Disengage. A recorded mode change alone cannot verify continuous steering, driver override or an EyeSight handoff.
+
 ## Capture one route
 
 1. Verify the installed branch is `sunnypilot-wrx-clean`. Expect the dashcam indication. Let the camera calibrate. Leave factory LKAS off and start with cruise main off.

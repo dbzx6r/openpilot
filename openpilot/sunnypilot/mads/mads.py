@@ -35,6 +35,8 @@ class ModularAssistiveDrivingSystem:
     self.CP_SP = selfdrive.CP_SP
     self.wrx_angle_limits = WrxAngleLimits(self.CP) if self.CP.carFingerprint in WRX_CARS else None
     self.wrx_main_request_ns = 0
+    self.wrx_main_pulse_ns = 0
+    self.wrx_release_report_ns = 0
     self.params = selfdrive.params
 
     self.enabled = False
@@ -163,21 +165,57 @@ class ModularAssistiveDrivingSystem:
     # Stay disabled until the first report for this request. Never defer
     # an ACC transfer, a cancel, or a previously denied start.
     pending = self.wrx_main_request_ns
+    pulse = self.wrx_main_pulse_ns
+    release_report = self.wrx_release_report_ns
     self.wrx_main_request_ns = 0
-    if not (rising or pending) or self.enabled or self.selfdrive.enabled or CS.cruiseState.enabled:
+    self.wrx_main_pulse_ns = 0
+    self.wrx_release_report_ns = 0
+    if not (rising or pending or pulse) or self.enabled or self.selfdrive.enabled or CS.cruiseState.enabled:
       return False  # A separate ACC start follows the existing unified policy.
     # CarEvents emits pcmDisable on every ACC-off update. Preserve every
     # other user disable, including a cancel in the same update.
     mapping = self.events.get_events_mapping()
     disabled = any(ET.USER_DISABLE in mapping.get(e, {}) for e in self.events.names if e != EventName.pcmDisable)
     if (not self.main_enabled_toggle or not self.selfdrive.initialized or CS.steeringPressed or CS.stockLkas or
-        CS.invalidLkasSetting or CS.steerFaultTemporary or CS.steerFaultPermanent or self.wrx_engagement_blocked(CS) or
+        CS.invalidLkasSetting or CS.steerFaultTemporary or CS.steerFaultPermanent or self.wrx_entry_blocked(CS) or
         disabled or self.events_sp.contains(ET.USER_DISABLE) or self.state_machine.check_contains(ET.NO_ENTRY) or
         self.state_machine.check_contains(ET.SOFT_DISABLE)):
       return False
 
     stamp = self.selfdrive.wrx_car_state_ns
-    start = pending or stamp
+    prev = self.selfdrive.CS_prev
+    # On the 2024 manual, main rises during a paired cancel pulse. Observe
+    # that edge without requesting controls. Only the decoder's matching
+    # release followed by a new clean sample can start a Panda check.
+    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and (
+        CS.vehicleSensorsInvalid or CS.carNotReady or CS.standstill or CS.accFaulted or CS.espDisabled or CS.espActive or CS.stockAeb):
+      return False
+    if not pending and self.CP.carFingerprint == CAR.SUBARU_WRX_2024:
+      if self.CP.transmissionType != structs.CarParams.TransmissionType.manual or (not pulse and not CS.blockPcmEnable):
+        return False
+      if not stamp or (pulse and not 0 < stamp - pulse <= WRX_INPUT_TIMEOUT_NS):
+        return False
+      if not pulse or not any(b.type == ButtonType.mainCruise and not b.pressed for b in prev.buttonEvents):
+        if not self.wrx_panda_valid():
+          return False
+        # The cancel bits can clear before all three switch frames arrive.
+        # Never extend the wait on an unmarked, clear main-high sample.
+        released = any(b.type == ButtonType.mainCruise and not b.pressed for b in CS.buttonEvents)
+        self.wrx_main_pulse_ns = stamp if CS.blockPcmEnable or released else pulse
+        if released and pulse and not CS.blockPcmEnable:
+          # pandad can publish between receiving the last pulse frame and
+          # card publishing its release. Remember only that report's ID.
+          sm = self.selfdrive.sm
+          report = sm.logMonoTime["pandaStates"]
+          if sm.updated["pandaStates"] and pulse < report < stamp:
+            self.wrx_release_report_ns = report
+        return False
+    if CS.blockPcmEnable or prev.blockPcmEnable:
+      return False
+    # The first unblocked update follows the paired release. A fresh
+    # report can arrive in between, so date the request to the release,
+    # not the later check. A pre-release grant is still ineligible.
+    start = pending or pulse or stamp
     if not stamp or not 0 <= stamp - start <= WRX_INPUT_TIMEOUT_NS or not self.wrx_panda_valid():
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
       return False
@@ -187,9 +225,13 @@ class ModularAssistiveDrivingSystem:
     if sm.updated["pandaStates"] and start <= report <= start + WRX_INPUT_TIMEOUT_NS:
       return True  # wrx_lateral_permission_lost checks this report below.
     ps = sm["pandaStates"][0]
-    if (0 < report < start and stamp - report <= WRX_INPUT_TIMEOUT_NS and
-        not (ps.controlsAllowed or ps.controlsAllowedLongitudinal or ps.controlsAllowedLateral)):
+    # A report already observed in the release cycle cannot authorize
+    # steering. Stay off until a new post-release report or timeout.
+    waiting = report == release_report and not sm.updated["pandaStates"]
+    if (0 < report < start and stamp - report <= WRX_INPUT_TIMEOUT_NS and not ps.controlsAllowed and
+        not ps.controlsAllowedLongitudinal and (not ps.controlsAllowedLateral or waiting)):
       self.wrx_main_request_ns = start
+      self.wrx_release_report_ns = release_report
     else:
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
     return False
@@ -233,18 +275,30 @@ class ModularAssistiveDrivingSystem:
     return False
 
   def wrx_base_permission_lost(self) -> bool:
-    # A cached negative report can predate the ACC rising edge. Evaluate
-    # the base grant on new reports, while expiring stale data every cycle.
+    # An old denial may predate SET, but it cannot stand in for a grant.
+    # In particular, unified engagement must not indicate active steering
+    # for the interval before the first affirmative base report.
     sm = self.selfdrive.sm
-    return not self.wrx_panda_valid() or (sm.updated["pandaStates"] and not sm["pandaStates"][0].controlsAllowed)
+    if not self.wrx_panda_valid():
+      return True
+    if self.CP.carFingerprint != CAR.SUBARU_WRX_2024:
+      return sm.updated["pandaStates"] and not sm["pandaStates"][0].controlsAllowed
+    if self.events.has(EventName.pcmEnable):
+      stamp = self.selfdrive.wrx_car_state_ns
+      if not stamp or not sm.updated["pandaStates"] or not 0 <= sm.logMonoTime["pandaStates"] - stamp <= WRX_INPUT_TIMEOUT_NS:
+        return True
+    return not sm["pandaStates"][0].controlsAllowed
 
   def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
+    return CS.blockPcmEnable or self.selfdrive.CS_prev.blockPcmEnable or self.wrx_entry_blocked(CS)
+
+  def wrx_entry_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
     # Reverse and immediate faults must end a gear or brake pause, even
     # when both events arrive together. Clearing them is not a new request.
     if CS.steeringDisengage or CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
       return True
-    if not CS.cruiseState.available or CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel):
+    if not CS.cruiseState.available or self.events.has(EventName.buttonCancel):
       return True
     # A pause still counts as enabled. Consume a conflicting restart so
     # a subsequent change in speed or angle cannot resume it silently.
@@ -414,6 +468,8 @@ class ModularAssistiveDrivingSystem:
 
     if not self.enabled_toggle:
       self.wrx_main_request_ns = 0
+      self.wrx_main_pulse_ns = 0
+      self.wrx_release_report_ns = 0
       # Suppress only the synthetic disable after the base machine consumed it.
       if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and self.events_sp.has(EventNameSP.manualSteeringRequired):
         self.events.remove(EventName.pcmDisable)
