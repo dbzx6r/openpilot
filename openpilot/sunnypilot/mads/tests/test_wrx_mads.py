@@ -608,6 +608,27 @@ class TestWrxMads(unittest.TestCase):
             self.assertFalse(self.mads.enabled)
             self.assertFalse(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral))
 
+  def test_standby_to_acc_requires_current_permission(self):
+    # Before ACC starts a lateral-only status is normal. It cannot
+    # establish that the new ACC session has base permission.
+    for report in ("cached", "queued", "cached_base", "current"):
+      with self.subTest(report=report):
+        self.setUp()
+        self.mads.unified_engagement_mode = False
+        for i in range(10):
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
+          cs.cruiseState.available = i >= 2
+          cs.cruiseState.enabled = i >= 5
+          self.base_grant = i > 5 or (i == 5 and report != "cached")
+          self.sd.sm.updated["pandaStates"] = i != 5 or report in ("current", "queued")
+          stamp = 1_000_000_000 + i * 10_000_000
+          old = i == 5 and report != "current"
+          self.panda_age = 0.03 if old else 0.
+          active = self.step(cs, car_ns=stamp, panda_ns=stamp - 30_000_000 if old else stamp)
+          self.assertEqual(active, 2 <= i < 5 or (i >= 5 and report == "current"), i)
+          if i == 5:
+            self.assertEqual(self.sd.events_sp.has(EventNameSP.controlsMismatchLateral), old)
+
   def test_standby_to_acc_and_back(self):
     self.set_brake_mode(MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     # A healthy report can span multiple car updates while in standby.

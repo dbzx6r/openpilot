@@ -198,6 +198,14 @@ class ModularAssistiveDrivingSystem:
     # Steering alone needs its own grant on main entry, on loss of ACC
     # and throughout standby. The brake preference does not grant it.
     prev = self.selfdrive.CS_prev
+    if (self.enabled and self.selfdrive.enabled and CS.cruiseState.enabled and not prev.cruiseState.enabled and
+        not (CS.brakePressed or CS.blockPcmEnable or self.events.has(EventName.buttonCancel))):
+      # Leaving standby changes the source of permission. A cached
+      # lateral-only grant or a queued pre-ACC report cannot cover it.
+      sm = self.selfdrive.sm
+      stamp = self.selfdrive.wrx_car_state_ns
+      return not (stamp and self.wrx_panda_valid() and sm.updated["pandaStates"] and sm["pandaStates"][0].controlsAllowed and
+                  0 <= sm.logMonoTime["pandaStates"] - stamp <= WRX_INPUT_TIMEOUT_NS)
     if ((self.selfdrive.enabled and CS.cruiseState.enabled) or
         not (self.enabled or main_request) or not CS.cruiseState.available or
         CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)):
