@@ -199,11 +199,11 @@ class ModularAssistiveDrivingSystem:
     if self.CP.carFingerprint in WRX_CARS and CS.steeringDisengage and not self.events.has(EventName.steerDisengage):
       self.events.add(EventName.steerDisengage)
 
-    # The base session can steer even with MADS switched off. A denial
-    # during continued ACC must reach the base machine before MADS runs.
-    # Normal ACC loss and braking follow their own disengagement paths.
-    if (self.CP.carFingerprint in WRX_CARS and self.selfdrive.enabled and CS.cruiseState.enabled and
-        not CS.brakePressed and not CS.blockPcmEnable and self.wrx_base_permission_lost()):
+    # The base machine hasn't consumed pcmEnable yet. Check for a fresh
+    # denial on that same tick as well as throughout the ACC session.
+    # ACC loss and braking follow their own disengagement paths.
+    if (self.CP.carFingerprint in WRX_CARS and (self.selfdrive.enabled or self.events.has(EventName.pcmEnable)) and
+        CS.cruiseState.enabled and not CS.brakePressed and not CS.blockPcmEnable and self.wrx_base_permission_lost()):
       self.events.add(EventName.controlsMismatch)
 
     # The base state machine runs before MADS. Reject a conflicting

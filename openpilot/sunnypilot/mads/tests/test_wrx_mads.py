@@ -5,6 +5,7 @@ The decoder tests use packed WRX CAN inputs. All engagement is simulated.
 """
 import time
 import unittest
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -149,30 +150,31 @@ class TestWrxMads(unittest.TestCase):
 
   def test_wrx_acc_permission_loss(self):
     # Panda reports less often than carState. A cached denial from before
-    # ACC rose is not a new report. After the grant, consume even a brief
-    # loss, and never let the next positive report re-enable steering.
-    for mads in (False, True):
+    # ACC rose is not a new report. A fresh denial can arrive on the
+    # rising edge itself or during ACC. Neither may auto-recover.
+    for mads, at in product((False, True), (4, 8)):
       for loss in ("denied", "missing", "old", "rx", "silent", "invalid"):
-        with self.subTest(mads=mads, loss=loss):
+        with self.subTest(mads=mads, at=at, loss=loss):
           self.setUp()
           self.mads.enabled_toggle = mads
           self.ci.CS.update(self.ci.can_parsers)
           for i in range(1, 14):
-            self.sd.sm.updated["pandaStates"] = i not in (4, 5)
-            self.panda.controlsAllowed = i not in (4, 5) and not (i == 8 and loss == "denied")
-            self.panda.safetyRxChecksInvalid = i == 8 and loss == "rx"
-            self.panda.safetyModel = "silent" if i == 8 and loss == "silent" else "subaru"
-            self.sd.sm["pandaStates"] = [] if i == 8 and loss == "missing" else [self.panda]
-            self.sd.sm.panda_valid = not (i == 8 and loss == "invalid")
-            self.panda_age = 0.16 if i == 8 and loss == "old" else 0.
+            cached = at == 8 and i in (4, 5)
+            self.sd.sm.updated["pandaStates"] = not cached
+            self.panda.controlsAllowed = not cached and not (i == at and loss == "denied")
+            self.panda.safetyRxChecksInvalid = i == at and loss == "rx"
+            self.panda.safetyModel = "silent" if i == at and loss == "silent" else "subaru"
+            self.sd.sm["pandaStates"] = [] if i == at and loss == "missing" else [self.panda]
+            self.sd.sm.panda_valid = not (i == at and loss == "invalid")
+            self.panda_age = 0.16 if i == at and loss == "old" else 0.
             sample = self.wrx_sample(i, main=i >= 2, cancel=i == 2, acc=4 <= i <= 10 or i >= 12, brake=False)
             cs, _ = self.ci.update([sample])
             self.step(cs)
-            self.assertEqual(self.sd.active, 4 <= i < 8 or i >= 12, i)
+            self.assertEqual(self.sd.active, 4 <= i < at or i >= 12, i)
             self.assertEqual(self.mads.active, mads and self.sd.active, i)
-            if i == 8:
+            if i == at:
               self.assertTrue(self.sd.events.has(EventName.controlsMismatch))
-              self.assertIn(ET.IMMEDIATE_DISABLE, self.sd.state_machine.current_alert_types)
+              self.assertIn(ET.NO_ENTRY if at == 4 else ET.IMMEDIATE_DISABLE, self.sd.state_machine.current_alert_types)
 
   def test_explicit_steering_disengage_wins_over_entry_and_shift(self):
     # Exercise the event contract independently of vehicle decoding.
