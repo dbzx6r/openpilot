@@ -24,7 +24,7 @@ from opendbc.car.subaru.wrx_controller import CAMERA_NS, CONTROL_NS, WrxControll
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
-from openpilot.selfdrive.car.wrx_confirmation import WrxConfirmation, reconcile_wrx_selection
+from openpilot.selfdrive.car.wrx_confirmation import WrxConfirmation, reconcile_wrx_selection, reset_wrx_reference
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
@@ -256,16 +256,27 @@ class Car:
       # Split the usual 20 ms wait. No second apply(), busy loop or
       # automatic confirmation from pandad.
       deadline = time.monotonic_ns() + 20_000_000
+      can_strs = []
+
+      def read_can() -> list[bytes]:
+        # Preserve the interrupting batch for the regular decoder.
+        can_strs.extend(messaging.drain_sock_raw(self.can_sock))
+        return can_strs
+
       result = None
+      controller = _wrx_controller(self.CI)
       if (self.wrx_monitor is not None and not self.wrx_monitor_blocked and self.initialized_prev and
-          is_wrx_angle_candidate(self.CP) and _wrx_controller(self.CI) is not None):
-        result = gate.check(stage, self.wrx_control_after_ns, self.wrx_monitor.logMonoTime['driverMonitoringState'], self.CC_prev.enabled)
+          is_wrx_angle_candidate(self.CP) and controller is not None):
+        result = gate.check(stage, self.wrx_control_after_ns, self.wrx_monitor.logMonoTime['driverMonitoringState'], self.CC_prev.enabled, read_can)
       if result is None:
         self._retire_wrx()
       else:
         self.pm.send('sendcan', result)
-      gate.poller.poll(max(0, (deadline - time.monotonic_ns()) // 1_000_000))
-      can_strs = messaging.drain_sock_raw(self.can_sock)
+        if can_strs and controller is not None:
+          reset_wrx_reference(controller)
+      if not can_strs:
+        gate.poller.poll(max(0, (deadline - time.monotonic_ns()) // 1_000_000))
+        read_can()
     else:
       can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
     # A failed Panda receive can contain a prefix of decoded frames. Do

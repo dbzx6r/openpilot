@@ -48,6 +48,8 @@ struct WrxBatch {
   uint64_t session = 0;
   uint64_t serial = 0;
   uint64_t selected_serial = 0;
+  uint64_t skipped_serial = 0;
+  uint32_t skipped_us = 0;
 };
 
 

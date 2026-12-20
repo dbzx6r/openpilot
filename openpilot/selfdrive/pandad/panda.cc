@@ -237,7 +237,7 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
     if (decorated) {
       // Bus 7 is private to SPI. Even on session teardown, unwrap a complete
       // record and never publish its trailing session or serial on CAN.
-      if (header.addr != 0x124 || (data_len != 24 && data_len != 32) ||
+      if (header.addr != 0x124 || (data_len != 24 && data_len != 32 && data_len != 48) ||
           header.reserved || header.rejected || header.returned || header.extended) {
         valid = false;
         pos += sizeof(can_header) + data_len;
@@ -256,7 +256,15 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
           if (data_len == 32) {
             memcpy(&batch->selected_serial, payload + 24, sizeof(batch->selected_serial));
             if (!batch->selected_serial || batch->selected_serial >= batch->serial) valid = false;
+          } else if (data_len == 48) {
+            memcpy(&batch->skipped_serial, payload + 24, sizeof(batch->skipped_serial));
+            memcpy(&batch->skipped_us, payload + 32, sizeof(batch->skipped_us));
+            if (!batch->skipped_serial || batch->serial <= batch->skipped_serial || batch->serial - batch->skipped_serial != 1 ||
+                batch->skipped_us < 18000U || batch->skipped_us >= 19000U) valid = false;
+            for (int i = 36; i < 48; ++i) if (payload[i]) valid = false;
           }
+        } else if (data_len == 48) {
+          valid = false;
         }
       }
     }

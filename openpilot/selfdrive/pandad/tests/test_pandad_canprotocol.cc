@@ -101,7 +101,7 @@ void PandaTest::test_can_recv(uint32_t rx_chunk_size) {
 }
 
 void PandaTest::test_wrx_receive() {
-  std::array<uint8_t, sizeof(can_header) + 32> packet = {};
+  std::array<uint8_t, sizeof(can_header) + 48> packet = {};
   const uint64_t session = 0xaabbccdd11223344ULL, serial = 0x1111111122222222ULL;
   can_header header = {};
   header.bus = 7;
@@ -137,6 +137,19 @@ void PandaTest::test_wrx_receive() {
   memcpy(payload + 24, &serial, 8);
   CHECK(!decode());  // same serial
   memset(payload + 24, 0, 8);
+  CHECK(!decode());
+  header.data_len_code = 14;
+  batch = {};
+  memcpy(payload + 24, &selected, 8);
+  uint32_t elapsed_us = 18958;
+  memcpy(payload + 32, &elapsed_us, 4);
+  CHECK(decode() && batch.skipped_serial == selected && batch.skipped_us == elapsed_us && !batch.selected_serial);
+  CHECK(frames.back().src == 2 && frames.back().dat.size() == 8);
+  ++payload[47];
+  CHECK(!decode());
+  --payload[47];
+  elapsed_us = 19000;
+  memcpy(payload + 32, &elapsed_us, 4);
   CHECK(!decode());
   header.data_len_code = 12;
   frames.clear();
@@ -701,6 +714,11 @@ void test_wrx_router() {
     reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
                             req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED :
                             req.kind >= WRX_CMD_CONFIRM_BASE ? WRX_CMD_CONFIRMED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+    if (req.kind == WRX_CMD_SKIP) {
+      CHECK(req.serial == 6 && req.data[0] == 5 && expires == stamp + 20000000);
+      for (int j = 1; j < 8; ++j) CHECK(!req.data[j]);
+      reply.kind = WRX_CMD_SKIPPED;
+    }
     return req.kind != reject;
   }, [&]() { return now; });
   auto send = [&](const Data *payload, bool valid, int count = 0, int offset = 0, uint64_t confirmation = 0) {
@@ -786,6 +804,69 @@ void test_wrx_router() {
     CHECK(router.receive(batch, now, i != 4) == (i == 0 ? stamp : 0));
     if (i < 2) CHECK(router.state() == State::READY);
     else fault();
+  }
+
+  // Only an authenticated short-slot receipt followed by a timely
+  // application acknowledgement preserves the new camera binding.
+  for (int i = 0; i < 20; ++i) {
+    start();
+    if (i != 1) CHECK(send(&proposal, true));
+    const auto next = stamp + 18958395;
+    now = next;
+    WrxBatch batch{1, session, 6, 0, 5, 18958};
+    if (i == 2) batch.selected_serial = 5;
+    if (i == 3) batch.skipped_serial = 4;
+    if (i == 4) batch.skipped_us = 17999;
+    if (i == 5) batch.skipped_us = 19000;
+    if (i == 6) ++batch.session;
+    if (i == 7) ++batch.cameras;
+    if (i == 8) ++batch.serial;
+    uint64_t skipped = 1;
+    CHECK(!router.receive(batch, next, i != 9, &skipped));
+    if (i >= 1 && i <= 9) {
+      CHECK(!skipped);
+      fault();
+      continue;
+    }
+    CHECK(skipped == stamp && router.state() == State::READY);
+    now += 100000;
+    if (i == 10) now = stamp + 20000000;
+    if (i == 11) reject = WRX_CMD_SKIP;
+    if (i == 12) router.receive({}, now, true);
+    if (i == 13) CHECK(send(&proposal, true, 0, 0, now));
+    if (i == 14) CHECK(send(&withdrawal, false));
+    if (i == 15) CHECK(send(&proposal, true));
+    auto skip = [&]() {
+      MessageBuilder message;
+      auto event = message.initEvent();
+      event.setLogMonoTime(now);
+      event.setValid(i != 16);
+      event.initSendcan(0);
+      auto command = event.initWrxCommand();
+      command.setCameraMonoTime(stamp);
+      command.setDecisionMonoTime(stamp + 11000000);
+      command.setSkipMonoTime(next + (i == 17));
+      if (i == 18) command.setData(kj::arrayPtr(proposal.data(), proposal.size()));
+      CHECK(router.consume(event.asReader()));
+    };
+    skip();
+    if (i == 0 || i == 19) {
+      CHECK(router.state() == State::READY && requests.back() == WRX_CMD_SKIP);
+      if (i == 0) {
+        stamp = next;
+        now = stamp + 12000000;
+        CHECK(send(&proposal, true) && requests.back() == 11000);
+        now = stamp + 19100000;
+        CHECK(send(&proposal, true, 0, 0, now) && requests.back() == WRX_CMD_CONFIRM_BASE + 19100);
+        now = stamp + 20000000;
+        CHECK(router.receive({1, session, 7, 6}, now, true) == stamp);
+        router.stop();
+      } else {
+        skip();  // no duplicate
+      }
+    }
+    fault();
+    CHECK(std::count(requests.begin(), requests.end(), WRX_CMD_SKIP) == ((i == 0 || i == 11 || i == 19) ? 1 : 0));
   }
 
   // Each error retires the session. Only an offroad reset permits a new OPEN.

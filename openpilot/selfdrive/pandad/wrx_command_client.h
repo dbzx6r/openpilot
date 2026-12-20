@@ -58,20 +58,32 @@ public:
 
   // Bind only a single, validated bus-7 camera from Panda::unpack_can_buffer
   // to the exact CAN event publication timestamp. No read-latest API.
-  bool receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t *selected = nullptr) {
+  bool receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t *selected = nullptr, uint64_t *skipped = nullptr) {
     std::lock_guard lock(mutex_);
     if (selected) *selected = 0;
+    if (skipped) *skipped = 0;
     if (!session_) return false;
     if (!valid || !stamp || stamp > clock_()) {
       close_locked();
       return false;
     }
-    if (!batch.cameras) return true;
-    // Retire an unresolved stage on the host, too. The router closes
-    // the session immediately instead of waiting for 10 Hz health.
-    if (staged_ && !confirmed_) return false;
+    if (skipped_origin_) return false;
+    if (!batch.cameras) return !batch.skipped_serial && !batch.skipped_us && !batch.selected_serial;
     const bool eligible = batch.cameras == 1 && batch.session == session_ && batch.serial > serial_ &&
                           batch.serial != UINT64_MAX && stamp > last_stamp_;
+    // Neither an early publication nor a missing selection receipt
+    // proves the slot was short. Require Panda's independent verdict.
+    if (batch.skipped_serial || batch.skipped_us) {
+      if (!skipped || !eligible || !staged_ || confirmed_ || batch.selected_serial ||
+          batch.skipped_serial != serial_ || batch.serial != serial_ + 1 ||
+          batch.skipped_us < 18000U || batch.skipped_us >= 19000U ||
+          stamp < batch_stamp_ + 18000000U || stamp <= decision_ || clock_() >= armed_until_) return false;
+      // Keep the original deadline. Until card acknowledges this exact
+      // pair, the old proposal is dead and new stages are forbidden.
+      *skipped = skipped_origin_ = batch_stamp_;
+    } else if (staged_ && !confirmed_) {
+      return false;
+    }
     // A counter echo or a successful SPI exchange does not prove the
     // proposal survived the later arbitration with the factory packet.
     if (batch.selected_serial) {
@@ -83,7 +95,7 @@ public:
     batch_stamp_ = eligible ? stamp : 0;
     staged_ = false;
     confirmed_ = false;
-    armed_until_ = 0;
+    if (!skipped_origin_) armed_until_ = 0;
     // A factory request is intentionally untagged and takes priority.
     // A decorated camera from another session or replay is a fault.
     return eligible || (!batch.session && !batch.serial);
@@ -91,7 +103,7 @@ public:
 
   bool stage(uint64_t stamp, uint64_t decision, const Data &data) {
     std::lock_guard lock(mutex_);
-    if (!batch_stamp_ || staged_) return false;
+    if (!batch_stamp_ || staged_ || skipped_origin_) return false;
     const uint64_t bound = std::exchange(batch_stamp_, 0);
     const uint64_t now = clock_();
     if (stamp != bound || decision < stamp || decision > now || stamp > UINT64_MAX - PERIOD_NS ||
@@ -130,9 +142,23 @@ public:
     return true;
   }
 
+  bool skip(uint64_t origin, uint64_t decision, uint64_t next) {
+    std::lock_guard lock(mutex_);
+    if (!session_ || !skipped_origin_ || skipped_origin_ != origin || decision_ != decision ||
+        !next || batch_stamp_ != next || clock_() >= armed_until_) return false;
+    Data previous{};
+    for (size_t i = 0; i < previous.size(); ++i) previous[i] = (serial_ - 1) >> (8 * i);
+    if (!request(WRX_CMD_SKIP, WRX_CMD_SKIPPED, serial_, previous, armed_until_)) {
+      close_locked();
+      return false;
+    }
+    skipped_origin_ = armed_until_ = 0;
+    return true;
+  }
+
   bool pending() {
     std::lock_guard lock(mutex_);
-    return staged_;
+    return staged_ || skipped_origin_;
   }
 
   bool withdraw(uint64_t stamp, const Data &data) {
@@ -172,7 +198,7 @@ private:
   }
 
   bool close_locked() {
-    batch_stamp_ = 0;
+    batch_stamp_ = skipped_origin_ = 0;
     staged_ = false;
     if (!session_) return false;
     const bool ok = request(WRX_CMD_CLOSE, WRX_CMD_CLOSED, 0, {});
@@ -186,7 +212,7 @@ private:
   std::mutex mutex_;
   bool attempted_ = false, staged_ = false, confirmed_ = false;
   Data proposal_{};
-  uint64_t decision_ = 0;
+  uint64_t decision_ = 0, skipped_origin_ = 0;
   uint64_t armed_until_ = 0;
   uint64_t session_ = 0, closing_id_ = 0, serial_ = 0, last_stamp_ = 0, batch_stamp_ = 0;
 };

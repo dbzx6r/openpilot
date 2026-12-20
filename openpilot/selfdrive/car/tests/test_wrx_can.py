@@ -263,6 +263,67 @@ class TestWrxCan(unittest.TestCase):
         if fault != "none":
           self.assertAlmostEqual(controller.last, cs.steeringAngleDeg)
 
+  def test_interrupted_vote(self):
+    # A real carControl vote is still required on a short slot. CAN wins
+    # absolutely. The only allowed responses contain no steering request.
+    for fault in ("skip", "skip_after_sleep", "withdraw", "missing_tag", "wrong_origin", "conflict", "duplicate", "checksum", "counter",
+                  "factory", "invalid_batch", "early_batch", "future_batch", "orphan_tag", "empty", "wrong_bus", "late", "missing_vote", "veto", "dm"):
+      with self.subTest(fault=fault):
+        self._interrupted_vote(fault)
+
+  def _interrupted_vote(self, fault):
+    origin = 42_000_000_000
+    daemon, cs, cc = self.camera_session(origin)
+    self.decision(daemon, cs, cc, origin + 1_000_000)
+    self.decision(daemon, cs, cc, origin + 11_000_000)
+    stage = daemon.pm.send.call_args.args[1]
+    next_ns = origin + {"early_batch": 17_999_999, "future_batch": 19_100_000}.get(fault, 18_958_395)
+    batch = card.messaging.new_message("can", size=int(fault != "empty"), valid=fault != "invalid_batch", logMonoTime=next_ns)
+    if fault != "empty":
+      frame = batch.can[0]
+      frame.address = 0x100 if fault in ("withdraw", "orphan_tag") else 0x124
+      frame.src = 1 if fault == "wrong_bus" else 2
+      data = bytearray(8)
+      data[1] = 16 if fault == "factory" else int(fault == "counter")
+      data[0] = subaru_checksum(0x124, None, data) ^ int(fault == "checksum")
+      frame.dat = bytes(data)
+    if fault not in ("missing_tag", "withdraw", "empty"):
+      batch.wrxSkippedCameraMonoTime = origin + int(fault == "wrong_origin")
+    if fault == "conflict":
+      batch.wrxSelectedCameraMonoTime = origin
+    read_can = MagicMock(return_value=[batch.to_bytes()] * (2 if fault == "duplicate" else 1))
+    with patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock()]), patch.object(card.messaging, "Poller"):
+      gate = card.WrxConfirmation(MagicMock())
+    gate.cc.receive.return_value = gate.dm.receive.return_value = None
+    gate.begin(origin + 10_000_000)
+    control = card.messaging.new_message("carControl", valid=True, logMonoTime=origin + 14_000_000)
+    control.wrxControlStateMonoTime = gate.state_ns
+    control.carControl.latActive = fault != "veto"
+    dm = card.messaging.new_message("driverMonitoringState", valid=True, logMonoTime=origin + 16_000_000)
+    dm.driverMonitoringState.lockout = fault == "dm"
+    gate.cc.receive.side_effect = [control.to_bytes() if fault != "missing_vote" else None, None]
+    gate.dm.receive.side_effect = [dm.to_bytes(), None]
+    gate.poller.poll.side_effect = [fault != "skip_after_sleep", True]
+    observed = origin + (19_050_000 if fault == "skip_after_sleep" else 18_970_000)
+    published = origin + (20_000_000 if fault == "late" else 19_120_000)
+    with (patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True),
+          patch.object(card.time, "clock_gettime_ns", side_effect=[origin + 12_000_000, observed, published], create=True),
+          patch.object(card.time, "monotonic_ns", return_value=observed)):
+      result = gate.check(stage, origin + 11_000_000, origin + 8_000_000, False, read_can)
+      self.assertIsNone(gate.check(stage, origin + 11_000_000, origin + 8_000_000, False, read_can))
+    if fault not in ("skip", "skip_after_sleep", "withdraw"):
+      self.assertIsNone(result)
+      return
+    read_can.assert_called_once()
+    with log.Event.from_bytes(result) as event:
+      cmd = event.wrxCommand
+      self.assertTrue(event.valid)
+      self.assertEqual((event.logMonoTime, len(event.sendcan), cmd.cameraMonoTime, cmd.confirmMonoTime), (published, 0, origin, 0))
+      if fault == "withdraw":
+        self.assertEqual((cmd.skipMonoTime, cmd.decisionMonoTime, bytes(cmd.data)), (0, observed, b"\x25" + bytes(7)))
+      else:
+        self.assertEqual((cmd.skipMonoTime, cmd.decisionMonoTime, len(cmd.data)), (next_ns, origin + 11_000_000, 0))
+
   def test_final_vote(self):
     for fault in ("clean", "fresh_dm", "fraction", "late_fraction", "no_vote", "invalid", "stale", "future", "wrong_state", "no_state", "lat", "long",
                   "cancel", "mode", "nan", "escalation", "stale_dm", "dm_invalid", "dm_future", "dm_old", "lockout",

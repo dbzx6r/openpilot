@@ -96,10 +96,11 @@ public:
     return state_;
   }
 
-  uint64_t receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
+  uint64_t receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t *skipped = nullptr) {
     std::lock_guard lock(mutex_);
+    if (skipped) *skipped = 0;
     uint64_t selected = 0;
-    if (client_ && (!fresh(health_ns_, clock_()) || !client_->receive(batch, stamp, valid, &selected))) {
+    if (client_ && (!fresh(health_ns_, clock_()) || !client_->receive(batch, stamp, valid, &selected, skipped))) {
       close_locked(State::FAULT);
       return 0;
     }
@@ -126,10 +127,22 @@ public:
     const auto camera = req.getCameraMonoTime();
     const auto decision = req.getDecisionMonoTime();
     const auto confirmation = req.getConfirmMonoTime();
+    const auto skip = req.getSkipMonoTime();
     const auto now = clock_();
     WrxCommandClient::Data data{};
-    if (payload.size() != data.size() || !camera || camera > decision || decision > event.getLogMonoTime() ||
-        confirmation > event.getLogMonoTime() || event.getLogMonoTime() > now || !fresh(health_ns_, now)) {
+    if (!camera || camera > decision || decision > event.getLogMonoTime() || confirmation > event.getLogMonoTime() ||
+        event.getLogMonoTime() > now || !fresh(health_ns_, now)) {
+      close_locked(State::FAULT);
+      return true;
+    }
+    const bool allowed = event.getValid() && (last_.controls_allowed_sp_pkt & 1U);
+    if (skip) {
+      if (!allowed || confirmation || payload.size() || skip > event.getLogMonoTime() || !client_->skip(camera, decision, skip)) {
+        close_locked(State::FAULT);
+      }
+      return true;
+    }
+    if (payload.size() != data.size()) {
       close_locked(State::FAULT);
       return true;
     }
@@ -137,7 +150,6 @@ public:
     // An invalid car state can be the reason a withdrawal is necessary.
     // Positive commands require the most recent affirmative board report.
     const bool request = data[1] & 0x10U;
-    const bool allowed = event.getValid() && (last_.controls_allowed_sp_pkt & 1U);
     const bool ok = request ? allowed && (confirmation ? client_->confirm(camera, decision, confirmation, data)
                                                        : client_->stage(camera, decision, data))
                             : !confirmation && client_->withdraw(camera, data);

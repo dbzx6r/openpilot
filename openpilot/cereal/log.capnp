@@ -2587,6 +2587,7 @@ struct WrxCommand {
   decisionMonoTime @1 :UInt64;
   data @2 :Data;
   confirmMonoTime @3 :UInt64;  # zero on proposal and withdrawal
+  skipMonoTime @4 :UInt64;  # new camera stamp on a non-actuating short-slot acknowledgement
 }
 
 struct Event {
@@ -2595,6 +2596,7 @@ struct Event {
   wrxCommand @154 :WrxCommand;
   wrxControlStateMonoTime @155 :UInt64;  # carControl only, echoes the consumed carState logMonoTime
   wrxSelectedCameraMonoTime @156 :UInt64;  # can only, original proposal's camera if selected by Panda
+  wrxSkippedCameraMonoTime @157 :UInt64;  # can only, original camera if a short slot precluded consent
 
   union {
     # *********** log metadata ***********
