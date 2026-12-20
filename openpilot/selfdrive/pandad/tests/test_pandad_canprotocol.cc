@@ -101,7 +101,7 @@ void PandaTest::test_can_recv(uint32_t rx_chunk_size) {
 }
 
 void PandaTest::test_wrx_receive() {
-  std::array<uint8_t, sizeof(can_header) + 24> packet = {};
+  std::array<uint8_t, sizeof(can_header) + 32> packet = {};
   const uint64_t session = 0xaabbccdd11223344ULL, serial = 0x1111111122222222ULL;
   can_header header = {};
   header.bus = 7;
@@ -117,9 +117,9 @@ void PandaTest::test_wrx_receive() {
   auto decode = [&]() {
     header.checksum = 0;
     memcpy(packet.data(), &header, sizeof(header));
-    header.checksum = calculate_checksum(packet.data(), packet.size());
+    uint32_t size = sizeof(header) + dlc_to_len[header.data_len_code];
+    header.checksum = calculate_checksum(packet.data(), size);
     memcpy(packet.data(), &header, sizeof(header));
-    uint32_t size = packet.size();
     bool ok = unpack_can_buffer(packet.data(), size, frames, &batch);
     CHECK(!size);
     return ok;
@@ -128,7 +128,17 @@ void PandaTest::test_wrx_receive() {
   CHECK(batch.cameras == 1 && batch.session == session && batch.serial == serial);
   CHECK(frames.size() == 1 && frames[0].src == 2 && frames[0].address == 0x124);
   CHECK(frames[0].dat == std::string(reinterpret_cast<char *>(payload), 8));
-  CHECK(decode() && batch.cameras == 2);
+  CHECK(decode() && batch.cameras == 2 && !batch.selected_serial);
+  batch = {};
+  const uint64_t selected = serial - 1;
+  header.data_len_code = 13;
+  memcpy(payload + 24, &selected, 8);
+  CHECK(decode() && batch.cameras == 1 && batch.selected_serial == selected && frames.back().dat.size() == 8);
+  memcpy(payload + 24, &serial, 8);
+  CHECK(!decode());  // same serial
+  memset(payload + 24, 0, 8);
+  CHECK(!decode());
+  header.data_len_code = 12;
   frames.clear();
   header.returned = 1;
   CHECK(!decode() && frames.empty());
@@ -514,13 +524,15 @@ void test_wrx_command() {
       for (uint8_t b : req.data) CHECK(!b);
     } else {
       CHECK(req.serial);
-      CHECK(req.kind == WRX_CMD_WITHDRAW || (req.kind >= 10000 && req.kind < 20000));
+      CHECK(req.kind == WRX_CMD_WITHDRAW || (req.kind >= 10000 && req.kind < 20000) ||
+            (req.kind >= WRX_CMD_CONFIRM_BASE + 19000 && req.kind < WRX_CMD_CONFIRM_BASE + 20000));
       const auto &expected = req.kind == WRX_CMD_WITHDRAW ? withdrawal : proposal;
       CHECK(std::equal(expected.begin(), expected.end(), req.data));
       CHECK(expires > now);
     }
     reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
-                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED :
+                            req.kind >= WRX_CMD_CONFIRM_BASE ? WRX_CMD_CONFIRMED : WRX_CMD_ACCEPTED, session, req.serial, {}};
     return true;
   };
   auto clock = [&]() { return now; };
@@ -538,6 +550,36 @@ void test_wrx_command() {
   CHECK(requests.back().serial == 0x123456789abcdef0ULL && requests.back().kind == WRX_CMD_WITHDRAW);
   CHECK(!client.withdraw(first, withdrawal) && requests.size() == 3);
   CHECK(client.close() && !client.open() && !client.close() && requests.size() == 4);
+
+  const uint32_t confirm_kind = WRX_CMD_CONFIRM_BASE + 19000U;
+  for (int fault = 0; fault < 9; ++fault) {
+    WrxCommandClient release(exchange, clock);
+    CHECK(release.open());
+    const auto origin = now;
+    const auto decision = origin + 11000000;
+    CHECK(release.receive({1, session, 22}, origin, true));
+    now = decision;
+    CHECK(release.stage(origin, decision, proposal));
+    now = origin + (fault == 1 ? 20000000 : 19000999);
+    if (fault == 2) CHECK(release.withdraw(origin, withdrawal));
+    auto bytes = proposal;
+    if (fault == 3) {
+      ++bytes[0];
+      ++bytes[5];  // valid checksum, different angle
+    }
+    const auto count = requests.size();
+    const auto when = fault == 4 ? origin + 18999999 : fault == 5 ? now + 1 : now;
+    const bool ok = fault == 0 || fault == 8;
+    CHECK(release.confirm(origin + (fault == 6), decision + (fault == 7), when, bytes) == ok);
+    CHECK(requests.size() == count + ok);
+    if (ok) {
+      CHECK(requests.back().kind == confirm_kind && requests.back().serial == 22);
+      CHECK(!release.confirm(origin, decision, now, bytes) && requests.size() == count + 1);
+      if (fault == 8) CHECK(release.withdraw(origin, withdrawal));
+      else CHECK(release.receive({1, session, 23}, ++now, true));
+    }
+    CHECK(release.close());
+  }
 
   // Wrong batch, ambiguous observation, stale serial, invalid timing or
   // payload: never retag a decision or retry a consumed observation.
@@ -566,7 +608,7 @@ void test_wrx_command() {
 
   // A missing ACK could follow a successful operation. Never assume
   // acceptance, repeat the request or resume this session after a fault.
-  for (uint32_t fault_kind : {WRX_CMD_OPEN, 12000U, WRX_CMD_WITHDRAW, WRX_CMD_CLOSE}) {
+  for (uint32_t fault_kind : {WRX_CMD_OPEN, 12000U, confirm_kind, WRX_CMD_WITHDRAW, WRX_CMD_CLOSE}) {
     for (int fault = 0; fault < 6; ++fault) {
       requests.clear();
       WrxCommandClient test([&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
@@ -584,7 +626,12 @@ void test_wrx_command() {
       const auto original = now;
       test.receive({1, session, 7}, original, true);
       now += 12000000;
-      CHECK(test.stage(original, now, proposal) == (fault_kind == WRX_CMD_WITHDRAW || fault_kind == WRX_CMD_CLOSE));
+      CHECK(test.stage(original, now, proposal) == (fault_kind != WRX_CMD_OPEN && fault_kind != 12000U));
+      if (fault_kind == confirm_kind) {
+        const auto decision = now;
+        now += 7000000;
+        CHECK(!test.confirm(original, decision, now, proposal));
+      }
       CHECK(test.withdraw(original, withdrawal) == (fault_kind == WRX_CMD_CLOSE));
       CHECK(!test.close() && !test.open());
       CHECK(requests.back().kind == WRX_CMD_CLOSE);
@@ -652,10 +699,11 @@ void test_wrx_router() {
       CHECK(expires == stamp + 20000000);
     }
     reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
-                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED :
+                            req.kind >= WRX_CMD_CONFIRM_BASE ? WRX_CMD_CONFIRMED : WRX_CMD_ACCEPTED, session, req.serial, {}};
     return req.kind != reject;
   }, [&]() { return now; });
-  auto send = [&](const Data *payload, bool valid, int count = 0, int offset = 0) {
+  auto send = [&](const Data *payload, bool valid, int count = 0, int offset = 0, uint64_t confirmation = 0) {
     MessageBuilder msg;
     auto evt = msg.initEvent();
     evt.setLogMonoTime(now + offset);
@@ -665,6 +713,7 @@ void test_wrx_router() {
       auto command = evt.initWrxCommand();
       command.setCameraMonoTime(stamp);
       command.setDecisionMonoTime(stamp + 11000000);
+      command.setConfirmMonoTime(confirmation);
       command.setData(kj::arrayPtr(payload->data(), payload->size()));
     }
     return router.consume(evt.asReader());
@@ -703,6 +752,41 @@ void test_wrx_router() {
   CHECK(router.state() == State::READY);
   router.stop();
   fault();
+
+  for (int i = 0; i < 9; ++i) {
+    start();
+    if (i != 1) CHECK(send(&proposal, true));
+    now = stamp + 19100000;
+    if (i == 2) router.receive({1, session, 6}, now, true);
+    if (i == 3) {
+      h.controls_allowed_sp_pkt = 0;
+      CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+    }
+    if (i == 4) reject = WRX_CMD_CONFIRM_BASE + 19100;
+    CHECK(send(i == 5 ? &withdrawal : &proposal, i != 6, 0, i == 7 ? -1 : 0, now));
+    if (i == 0 || i == 8) {
+      CHECK(requests.back() == WRX_CMD_CONFIRM_BASE + 19100 && router.state() == State::READY);
+      if (i == 0) {
+        CHECK(send(&withdrawal, false) && requests.back() == WRX_CMD_WITHDRAW);
+        router.stop();
+      } else {
+        CHECK(send(&proposal, true, 0, 0, now));  // duplicate
+      }
+    }
+    fault();
+  }
+
+  for (int i = 0; i < 5; ++i) {
+    start();
+    CHECK(send(&proposal, true));
+    now = stamp + 19100000;
+    CHECK(send(&proposal, true, 0, 0, now) && router.state() == State::READY);
+    now += 1000000;
+    const WrxBatch batch{1, session, i == 2 ? 7U : 6U, i == 1 ? 0U : i == 3 ? 4U : 5U};
+    CHECK(router.receive(batch, now, i != 4) == (i == 0 ? stamp : 0));
+    if (i < 2) CHECK(router.state() == State::READY);
+    else fault();
+  }
 
   // Each error retires the session. Only an offroad reset permits a new OPEN.
   start(false);

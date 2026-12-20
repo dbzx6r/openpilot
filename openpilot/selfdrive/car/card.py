@@ -24,6 +24,7 @@ from opendbc.car.subaru.wrx_controller import CAMERA_NS, CONTROL_NS, WrxControll
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.wrx_confirmation import WrxConfirmation, reconcile_wrx_selection
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
@@ -230,6 +231,7 @@ class Car:
     # Only the exact 2024 angle profile checks DM again at application.
     # The passive observer has its own subscriptions and cannot actuate.
     self.wrx_monitor = messaging.SubMaster(['driverMonitoringState']) if is_wrx_angle_candidate(self.CP) else None
+    self.wrx_confirmation = WrxConfirmation(self.can_sock) if self.wrx_monitor is not None and not REPLAY else None
     self.wrx_control_after_ns = 0
     self.wrx_monitor_blocked = False
 
@@ -248,13 +250,32 @@ class Car:
   def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None]:
     """carState update loop, driven by can"""
 
-    can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
+    gate = self.wrx_confirmation
+    if gate is not None and gate.pending is not None:
+      stage, gate.pending = gate.pending, None
+      # Split the usual 20 ms wait. No second apply(), busy loop or
+      # automatic confirmation from pandad.
+      deadline = time.monotonic_ns() + 20_000_000
+      result = None
+      if (self.wrx_monitor is not None and not self.wrx_monitor_blocked and self.initialized_prev and
+          is_wrx_angle_candidate(self.CP) and _wrx_controller(self.CI) is not None):
+        result = gate.check(stage, self.wrx_control_after_ns, self.wrx_monitor.logMonoTime['driverMonitoringState'], self.CC_prev.enabled)
+      if result is None:
+        self._retire_wrx()
+      else:
+        self.pm.send('sendcan', result)
+      gate.poller.poll(max(0, (deadline - time.monotonic_ns()) // 1_000_000))
+      can_strs = messaging.drain_sock_raw(self.can_sock)
+    else:
+      can_strs = messaging.drain_sock_raw(self.can_sock, wait_for_one=True)
     # A failed Panda receive can contain a prefix of decoded frames. Do
     # not use partial WRX updates or hide them behind a later good event.
     can_list = can_capnp_to_list(can_strs, skip_invalid=self.CP.carFingerprint in WRX_CARS)
 
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
+    if gate is not None and (controller := _wrx_controller(self.CI)) is not None:
+      reconcile_wrx_selection(controller, self.CI.CS.wrx_camera, can_strs)
     if len(can_list) != len(can_strs):
       CS.canValid = False
     CS_SP = convert_to_capnp(CS_SP)
@@ -320,6 +341,8 @@ class Car:
       cs_send.carState.blockPcmEnable = True
     cs_send.carState.canErrorCounter = self.can_rcv_cum_timeout_counter
     cs_send.carState.cumLagMs = -self.rk.remaining * 1000.
+    if self.wrx_confirmation is not None:
+      self.wrx_confirmation.begin(cs_send.logMonoTime)
     self.pm.send('carState', cs_send)
 
     if RD is not None:
@@ -420,6 +443,9 @@ class Car:
         published_ns = now_nanos if REPLAY or not now_nanos else time.clock_gettime_ns(time.CLOCK_BOOTTIME)
         origin = camera_ns if camera_ns == controller.last_camera else 0
         payload = _wrx_sendcan(can_sends, valid, origin, now_nanos, published_ns, previous_counter, controller.expected_camera)
+        if self.wrx_confirmation is not None:
+          staged = valid and previous_counter is None and controller.expected_camera is not None and can_sends
+          self.wrx_confirmation.pending = payload if staged else None
       else:
         self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
         payload = can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid)

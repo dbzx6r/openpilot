@@ -17,8 +17,9 @@ class TestWrxCan(unittest.TestCase):
     params = MagicMock()
     params.get_bool.side_effect = lambda k: k == "Mads" or (enabled and k == "OpenpilotEnabledToggle")
     params.get.side_effect = lambda k, **kw: 0 if k == "MadsSteeringMode" else None
-    with patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "PubMaster"), patch.object(card.messaging, "SubMaster"), \
-         patch.object(card, "Params", return_value=params), patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper"):
+    with (patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "Poller"), patch.object(card.messaging, "PubMaster"),
+          patch.object(card.messaging, "SubMaster"), patch.object(card, "Params", return_value=params),
+          patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper")):
       return card.Car(ci, MagicMock())
 
   def test_candidate_startup_respects_system_toggle(self):
@@ -68,6 +69,7 @@ class TestWrxCan(unittest.TestCase):
     daemon.sm.all_alive.return_value = daemon.sm.all_checks.return_value = True
     daemon.wrx_monitor.all_checks.return_value = True
     daemon.wrx_monitor.__getitem__.return_value = log.DriverMonitoringState.new_message()
+    daemon.wrx_confirmation = None
     daemon.wrx_control_after_ns = 0
     daemon.wrx_monitor_blocked = False
     return daemon
@@ -238,6 +240,108 @@ class TestWrxCan(unittest.TestCase):
       cmd = event.wrxCommand
       return event.valid, (cmd.cameraMonoTime, cmd.decisionMonoTime, bytes(cmd.data))
 
+  def test_camera_selection_feedback(self):
+    for fault in ("none", "no_receipt", "invalid", "wrong_origin", "wrong_counter", "wrong_batch", "multiple"):
+      with self.subTest(fault=fault):
+        origin = 42_000_000_000
+        daemon, cs, cc = self.camera_session(origin)
+        self.decision(daemon, cs, cc, origin + 1_000_000)
+        self.decision(daemon, cs, cc, origin + 11_000_000)
+        controller = daemon.CI.CC.wrx
+        self.assertTrue(controller.active and controller.expected_camera == 0)
+        stamp = origin + 20_880_000
+        camera = (stamp, int(fault == "wrong_counter"))
+        event = card.messaging.new_message("can", size=1, valid=fault != "invalid", logMonoTime=stamp + int(fault == "wrong_batch"))
+        event.can[0].address, event.can[0].src = 0x124, 2
+        event.wrxSelectedCameraMonoTime = 0 if fault == "no_receipt" else origin - int(fault == "wrong_origin")
+        card.reconcile_wrx_selection(controller, camera, [event.to_bytes()] * (2 if fault == "multiple" else 1))
+        self.assertEqual(controller.active, fault == "none")
+        self.assertEqual(controller.expected_camera, 0 if fault == "none" else None)
+        daemon.CI.CS.wrx_camera = camera
+        cs.steeringAngleDeg = -0.62
+        self.decision(daemon, cs, cc, stamp + 1_000_000)
+        if fault != "none":
+          self.assertAlmostEqual(controller.last, cs.steeringAngleDeg)
+
+  def test_final_vote(self):
+    for fault in ("clean", "fresh_dm", "fraction", "late_fraction", "no_vote", "invalid", "stale", "future", "wrong_state", "no_state", "lat", "long",
+                  "cancel", "mode", "nan", "escalation", "stale_dm", "dm_invalid", "dm_future", "dm_old", "lockout",
+                  "alwaysOnLockout", "noResponseForceDecel", "more_dm", "more_cc", "can", "late_can", "early", "late",
+                  "oversleep", "before_stage", "backlog", "withdrawn", "reused"):
+      with self.subTest(fault=fault):
+        self._final_vote(fault)
+
+  def _final_vote(self, fault):
+    # Exercise the controller, independent approval readers and sidecar.
+    # Give each clock its own origin, as on a host that has suspended.
+    origin, mono = 42_000_000_000, 5_000_000_000
+    daemon, cs, cc = self.camera_session(origin)
+    self.decision(daemon, cs, cc, mono, clocks=(origin + 1_000_000, origin + 1_100_000))
+    with patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock()]), patch.object(card.messaging, "Poller"):
+      gate = daemon.wrx_confirmation = card.WrxConfirmation(MagicMock())
+    gate.poller.poll.side_effect = [fault == "can", fault == "late_can"]
+    gate.cc.receive.return_value = b"previous" if fault == "backlog" else None
+    gate.dm.receive.return_value = None
+    state_ns = mono + 9_000_000
+    gate.begin(state_ns)
+    _, proposal = self.decision(daemon, cs, cc, mono + 10_000_000, clocks=(origin + 11_000_000, origin + 11_100_000))
+    stage = gate.pending
+    self.assertEqual(stage, daemon.pm.send.call_args.args[1])
+    if fault == "withdrawn":
+      cc.latActive = False
+      self.decision(daemon, cs, cc, mono + 12_000_000, clocks=(origin + 13_000_000, origin + 13_100_000))
+      self.assertIsNone(gate.pending)
+      stage = daemon.pm.send.call_args.args[1]
+    if fault == "reused":
+      with log.Event.from_bytes(stage) as event:
+        old = event.as_builder()
+        old.wrxCommand.confirmMonoTime = origin + 19_000_000
+        stage = old.to_bytes()
+
+    stamp = mono + {"stale": 10_000_000, "future": 19_000_000}.get(fault, 14_000_000)
+    control = card.messaging.new_message("carControl", valid=fault != "invalid", logMonoTime=stamp)
+    control.wrxControlStateMonoTime = 0 if fault == "no_state" else state_ns + int(fault == "wrong_state")
+    command = control.carControl
+    command.latActive = fault != "lat"
+    command.longActive = fault == "long"
+    command.cruiseControl.cancel = fault == "cancel"
+    command.enabled = fault == "mode"
+    command.driverMonitoringEscalation = fault == "escalation"
+    command.actuators.steeringAngleDeg = float('nan') if fault == "nan" else 2.
+    dm = card.messaging.new_message("driverMonitoringState", valid=fault != "dm_invalid", logMonoTime=mono + 15_000_000)
+    if fault in ("lockout", "alwaysOnLockout", "noResponseForceDecel"):
+      setattr(dm.driverMonitoringState, fault, True)
+    if fault in ("dm_future", "dm_old"):
+      dm.logMonoTime = mono + 22_000_000 if fault == "dm_future" else mono
+    gate.cc.receive.side_effect = [None if fault == "no_vote" else control.to_bytes(), b"extra" if fault == "more_cc" else None]
+    gate.dm.receive.side_effect = [None if fault in ("clean", "stale_dm") else dm.to_bytes(), b"extra" if fault == "more_dm" else None]
+    last_dm = mono - 150_000_000 if fault == "stale_dm" else mono + 8_000_000
+    times = [origin + (10_000_000 if fault == "before_stage" else 12_000_000),
+             origin + {"early": 18_999_999, "late": 20_000_000}.get(fault, 19_150_000),
+             origin + (20_000_000 if fault == "oversleep" else 19_210_000)]
+    fractional = fault in ("fraction", "late_fraction")
+    if fractional:
+      times = [origin + 12_250_000, origin + 18_300_000, origin + (20_000_000 if fault == "late_fraction" else 19_150_000), times[-1]]
+    with (patch.object(card.time, "sleep") as sleep, patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True),
+          patch.object(card.time, "clock_gettime_ns", side_effect=times, create=True),
+          patch.object(card.time, "monotonic_ns", return_value=mono + 18_150_000)):
+      payload = gate.check(stage, daemon.wrx_control_after_ns, last_dm, cc.enabled)
+      self.assertIsNone(gate.check(stage, daemon.wrx_control_after_ns, last_dm, cc.enabled))
+    if fractional:
+      sleep.assert_called_once()
+      self.assertAlmostEqual(sleep.call_args.args[0], 0.0007)
+    else:
+      sleep.assert_not_called()
+    if fault in ("clean", "fresh_dm", "fraction"):
+      with log.Event.from_bytes(payload) as result:
+        self.assertTrue(result.valid)
+        self.assertEqual(len(result.sendcan), 0)
+        cmd = result.wrxCommand
+        self.assertEqual((cmd.cameraMonoTime, cmd.decisionMonoTime, bytes(cmd.data)), proposal)
+        self.assertEqual((cmd.confirmMonoTime, result.logMonoTime), tuple(times[-2:]))
+    else:
+      self.assertIsNone(payload)
+
   def test_candidate_withdrawal_preserves_origin_even_on_invalid_input(self):
     origin = 42_000_000_000
     for veto in ("disabled", "bad_can", "can_timeout", "no_control", "stale_dm", "lockout"):
@@ -362,6 +466,7 @@ class TestWrxCan(unittest.TestCase):
     # Exercise the ordinary card publisher, even with downstream controls
     # initialized and the observer reporting a positive candidate.
     car = card.Car.__new__(card.Car)
+    car.wrx_confirmation = None
     car.CP = structs.CarParams(carFingerprint=CAR.SUBARU_WRX_2024, passive=True, dashcamOnly=True)
     car.wrx_monitor = None
     car.CI = MagicMock()
@@ -412,6 +517,7 @@ class TestWrxCan(unittest.TestCase):
       with self.subTest(count=len(envelopes), valid_first=envelopes[0] == good):
         car = MagicMock()
         car.wrx_shadow = None
+        car.wrx_confirmation = None
         car.CP.carFingerprint = CAR.SUBARU_WRX_2024
         car.CI.update.return_value = (structs.CarState(canValid=True), structs.CarStateSP())
         car.can_rcv_cum_timeout_counter = 0

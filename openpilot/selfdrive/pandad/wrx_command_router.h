@@ -96,11 +96,14 @@ public:
     return state_;
   }
 
-  void receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
+  uint64_t receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
     std::lock_guard lock(mutex_);
-    if (client_ && (!fresh(health_ns_, clock_()) || !client_->receive(batch, stamp, valid))) {
+    uint64_t selected = 0;
+    if (client_ && (!fresh(health_ns_, clock_()) || !client_->receive(batch, stamp, valid, &selected))) {
       close_locked(State::FAULT);
+      return 0;
     }
+    return selected;
   }
 
   // True consumes the entire event. Private metadata is never forwarded
@@ -122,10 +125,11 @@ public:
     const auto payload = req.getData();
     const auto camera = req.getCameraMonoTime();
     const auto decision = req.getDecisionMonoTime();
+    const auto confirmation = req.getConfirmMonoTime();
     const auto now = clock_();
     WrxCommandClient::Data data{};
     if (payload.size() != data.size() || !camera || camera > decision || decision > event.getLogMonoTime() ||
-        event.getLogMonoTime() > now || !fresh(health_ns_, now)) {
+        confirmation > event.getLogMonoTime() || event.getLogMonoTime() > now || !fresh(health_ns_, now)) {
       close_locked(State::FAULT);
       return true;
     }
@@ -133,8 +137,10 @@ public:
     // An invalid car state can be the reason a withdrawal is necessary.
     // Positive commands require the most recent affirmative board report.
     const bool request = data[1] & 0x10U;
-    const bool ok = request ? (event.getValid() && (last_.controls_allowed_sp_pkt & 1U) &&
-                               client_->stage(camera, decision, data)) : client_->withdraw(camera, data);
+    const bool allowed = event.getValid() && (last_.controls_allowed_sp_pkt & 1U);
+    const bool ok = request ? allowed && (confirmation ? client_->confirm(camera, decision, confirmation, data)
+                                                       : client_->stage(camera, decision, data))
+                            : !confirmation && client_->withdraw(camera, data);
     if (!ok) close_locked(State::FAULT);
     return true;
   }

@@ -11,6 +11,7 @@ from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority
 from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
+from opendbc.car.subaru.values import is_wrx_angle_candidate
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
@@ -242,6 +243,13 @@ class Controls(ControlsExt):
     cc_send = messaging.new_message('carControl')
     cc_send.valid = CS.canValid
     cc_send.carControl = CC
+    if is_wrx_angle_candidate(self.CP):
+      # Distinguish a delayed previous result from a decision based on
+      # the carState publication that accompanied the staged proposal.
+      state_ns = self.sm.logMonoTime['carState']
+      if (self.sm.all_checks(['carState', 'selfdriveState', 'driverMonitoringState']) and
+          0 < state_ns <= self.sm.logMonoTime['selfdriveState'] <= cc_send.logMonoTime):
+        cc_send.wrxControlStateMonoTime = state_ns
     self.pm.send('carControl', cc_send)
 
   def run(self):

@@ -47,6 +47,7 @@ struct WrxBatch {
   uint32_t cameras = 0;
   uint64_t session = 0;
   uint64_t serial = 0;
+  uint64_t selected_serial = 0;
 };
 
 

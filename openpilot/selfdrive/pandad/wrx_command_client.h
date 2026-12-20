@@ -58,20 +58,31 @@ public:
 
   // Bind only a single, validated bus-7 camera from Panda::unpack_can_buffer
   // to the exact CAN event publication timestamp. No read-latest API.
-  bool receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
+  bool receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t *selected = nullptr) {
     std::lock_guard lock(mutex_);
+    if (selected) *selected = 0;
     if (!session_) return false;
     if (!valid || !stamp || stamp > clock_()) {
       close_locked();
       return false;
     }
     if (!batch.cameras) return true;
+    // Retire an unresolved stage on the host, too. The router closes
+    // the session immediately instead of waiting for 10 Hz health.
+    if (staged_ && !confirmed_) return false;
     const bool eligible = batch.cameras == 1 && batch.session == session_ && batch.serial > serial_ &&
                           batch.serial != UINT64_MAX && stamp > last_stamp_;
+    // A counter echo or a successful SPI exchange does not prove the
+    // proposal survived the later arbitration with the factory packet.
+    if (batch.selected_serial) {
+      if (!eligible || !staged_ || !confirmed_ || batch.selected_serial != serial_ || batch.serial != serial_ + 1) return false;
+      if (selected) *selected = batch_stamp_;
+    }
     last_stamp_ = std::max(last_stamp_, stamp);
     if (batch.session == session_) serial_ = std::max(serial_, batch.serial);
     batch_stamp_ = eligible ? stamp : 0;
     staged_ = false;
+    confirmed_ = false;
     armed_until_ = 0;
     // A factory request is intentionally untagged and takes priority.
     // A decorated camera from another session or replay is a fault.
@@ -96,7 +107,26 @@ public:
     }
     batch_stamp_ = stamp;
     staged_ = true;
-    counter_ = data[1] & 15U;
+    decision_ = decision;
+    proposal_ = data;
+    return true;
+  }
+
+  // A stage is inert. Only another application decision can release the
+  // same bytes, once, in the final millisecond of the original slot.
+  bool confirm(uint64_t stamp, uint64_t decision, uint64_t confirmation, const Data &data) {
+    std::lock_guard lock(mutex_);
+    const auto now = clock_();
+    if (!staged_ || confirmed_ || stamp != batch_stamp_ || decision != decision_ || data != proposal_ ||
+        confirmation <= decision || confirmation > now || now >= armed_until_ ||
+        confirmation < armed_until_ - 1000000U) return false;
+    const auto offset = static_cast<uint32_t>((confirmation - stamp) / 1000U);
+    if (offset <= (decision - stamp) / 1000U) return false;
+    confirmed_ = true;
+    if (!request(WRX_CMD_CONFIRM_BASE + offset, WRX_CMD_CONFIRMED, serial_, data, armed_until_)) {
+      close_locked();
+      return false;
+    }
     return true;
   }
 
@@ -109,7 +139,7 @@ public:
     std::lock_guard lock(mutex_);
     if (!staged_) return false;
     staged_ = false;
-    if (stamp == std::exchange(batch_stamp_, 0) && valid_payload(data, false) && (data[1] & 15U) == counter_ &&
+    if (stamp == std::exchange(batch_stamp_, 0) && valid_payload(data, false) && (data[1] & 15U) == (proposal_[1] & 15U) &&
         request(WRX_CMD_WITHDRAW, WRX_CMD_ACCEPTED, serial_, data)) {
       armed_until_ = 0;
       return true;
@@ -154,8 +184,9 @@ private:
   Exchange exchange_;
   Clock clock_;
   std::mutex mutex_;
-  bool attempted_ = false, staged_ = false;
-  uint8_t counter_ = 0;
+  bool attempted_ = false, staged_ = false, confirmed_ = false;
+  Data proposal_{};
+  uint64_t decision_ = 0;
   uint64_t armed_until_ = 0;
   uint64_t session_ = 0, closing_id_ = 0, serial_ = 0, last_stamp_ = 0, batch_stamp_ = 0;
 };

@@ -106,7 +106,8 @@ void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
     auto evt = msg.initEvent();
     evt.setValid(valid);
     probe.receive(batch, evt.getLogMonoTime(), valid);
-    commands.receive(batch, evt.getLogMonoTime(), valid);
+    const auto selected = commands.receive(batch, evt.getLogMonoTime(), valid);
+    if (selected) evt.setWrxSelectedCameraMonoTime(selected);
     auto canData = evt.initCan(raw_can_data.size());
     for (size_t i = 0; i < raw_can_data.size(); ++i) {
       canData[i].setAddress(raw_can_data[i].address);

@@ -2580,18 +2580,21 @@ struct Touch {
   value @4 :Int32;
 }
 
-# A WRX proposal or withdrawal is carried only on an empty sendcan event.
-# Both times use CLOCK_BOOTTIME. Only pandad holds the board session and serial.
+# WRX commands are carried only on an empty sendcan event.
+# All command times use CLOCK_BOOTTIME. Only pandad holds the board session and serial.
 struct WrxCommand {
   cameraMonoTime @0 :UInt64;
   decisionMonoTime @1 :UInt64;
   data @2 :Data;
+  confirmMonoTime @3 :UInt64;  # zero on proposal and withdrawal
 }
 
 struct Event {
   logMonoTime @0 :UInt64;  # nanoseconds
   valid @67 :Bool = true;
   wrxCommand @154 :WrxCommand;
+  wrxControlStateMonoTime @155 :UInt64;  # carControl only, echoes the consumed carState logMonoTime
+  wrxSelectedCameraMonoTime @156 :UInt64;  # can only, original proposal's camera if selected by Panda
 
   union {
     # *********** log metadata ***********
