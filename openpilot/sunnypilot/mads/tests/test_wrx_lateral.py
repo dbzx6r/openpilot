@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 from opendbc.car import structs
 from opendbc.car.subaru.values import CAR
 from opendbc.car.toyota.values import CAR as TOYOTA
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
 from openpilot.sunnypilot.mads.tests import test_wrx_mads
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
 
@@ -36,6 +37,39 @@ class TestWrxLateral(unittest.TestCase):
           self.assertFalse(self.ctrl.get_lat_active(self.sm))
           self.assertFalse(self.ctrl.lat_active)
     self.assertEqual(self.ctrl.blinker_pause_lateral.update.call_count, 6)
+
+  def test_standby_policy_intent_and_controller_output(self):
+    # A synthetic lateral grant exercises the MADS policy in isolation.
+    # Check the separate intent filter and the real controller, too. The
+    # passive WRX must never turn a simulated grant into a CAN command.
+    for mode in (MadsSteeringModeOnBrake.DISENGAGE, MadsSteeringModeOnBrake.REMAIN_ACTIVE):
+      for grant in (False, True):
+        with self.subTest(mode=mode, grant=grant):
+          policy = test_wrx_mads.TestWrxMads()
+          policy.setUp()
+          policy.set_brake_mode(mode)
+          policy.ci.CS.update(policy.ci.can_parsers)
+          self.assertTrue(policy.ci.CP.dashcamOnly and policy.ci.CP.passive)
+          for i in range(1, 13):
+            # Main with the paired pulse, a normal brake hold, then main off.
+            # ACC is never set and there is no separate LKAS button event.
+            sample = policy.wrx_sample(i, main=2 <= i < 11, cancel=i in (2, 3, 11), brake=7 <= i <= 8)
+            cs, _ = policy.ci.update([sample])
+            self.assertTrue(cs.canValid and not cs.cruiseState.enabled)
+            remain = mode == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+            policy.panda.controlsAllowedLateral = grant and 4 <= i < 11 and (i < 7 or remain)
+            self.mads.active = policy.step(cs, car_ns=sample[0])
+            self.base.active = policy.sd.active
+            self.messages["carState"] = cs
+            self.assertFalse(self.base.active)
+            self.assertEqual(self.mads.active, grant and 5 <= i < 11 and (i < 7 or remain), i)
+            intent = self.ctrl.get_lat_active(self.sm)
+            self.assertEqual(intent, self.mads.active and not cs.brakePressed, i)
+            cc = structs.CarControl(enabled=self.mads.active, latActive=intent)
+            cc.actuators.steeringAngleDeg = 1.
+            applied, frames = policy.ci.apply(cc, structs.CarControlSP(), sample[0])
+            self.assertFalse(frames, i)
+            self.assertEqual(applied.steeringAngleDeg, 0., i)
 
   def test_cancel_precedes_acc_drop(self):
     # The switch pulse led the ACC fall by one 50 ms sample in the drive.

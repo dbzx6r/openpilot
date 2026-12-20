@@ -25,6 +25,19 @@ Three different results matter when reviewing a replay.
 
 SET is a separate transition. A cached report cannot prove a current base grant. When the base report arrives after SET, the current application rejects the transition. The observer can still report `combined`. The WRX brake setting remains Disengage. A recorded mode change alone cannot verify continuous steering, driver override or an EyeSight handoff.
 
+## Reproducing the main-only comparison
+
+The bundled MetaDrive bridge models a Honda Civic, supplies the three permission flags and reads the steering angle from `carControl`. See [simulated_car.py](../../tools/sim/lib/simulated_car.py) and [the bridge](../../tools/sim/bridge/common.py). Steering motion in that simulation does not exercise WRX CAN output.
+
+Run these host tests from their respective configured repositories. They require no car, device or private route.
+
+| Repository | Test command |
+|---|---|
+| sunnypilot | `python3 -m unittest openpilot.sunnypilot.mads.tests.test_wrx_lateral.TestWrxLateral.test_standby_policy_intent_and_controller_output` |
+| opendbc | `python3 -m unittest opendbc.safety.tests.test_wrx.TestWrxObservations.test_standby_brake_modes_and_angle_path` |
+
+The application test feeds a paired main press with ACC off through the car interface, compares simulated Panda grants and denials, and checks the lateral selector and controller separately. The C test evaluates all three brake settings on isolated copies. Remain Active can retain an existing generic MADS session. Both the WRX intent selector and the angle check veto steering during the brake hold. A first request while braking must stay disabled after release. These tests deliberately verify that the passive profile emits no commands.
+
 ## Capture one route
 
 1. Verify the installed branch is `sunnypilot-wrx-clean`. Expect the dashcam indication. Let the camera calibrate. Leave factory LKAS off and start with cruise main off.
