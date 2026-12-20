@@ -4,6 +4,7 @@
 #include "common/tests/native_test.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "selfdrive/pandad/panda.h"
+#include "selfdrive/pandad/wrx_command_client.h"
 #include "selfdrive/pandad/wrx_probe.h"
 
 struct PandaTest : public Panda {
@@ -496,7 +497,107 @@ void test_wrx_probe_metadata() {
   CHECK(!probe.active() && closes == 4 && opens == 2 && !checks);
 }
 
+void test_wrx_command() {
+  using Data = WrxCommandClient::Data;
+  const Data proposal = {0x67, 0x12, 0, 0, 0, 0, 0, 0x30};
+  const Data withdrawal = {0x27, 0x02};
+  uint64_t now = 10000000000ULL, session = 0;
+  std::vector<wrx_cmd_wire_t> requests;
+  auto exchange = [&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
+    CHECK(req.magic == WRX_CMD_MAGIC && req.session);
+    requests.push_back(req);
+    if (req.kind == WRX_CMD_OPEN) session = req.session;
+    CHECK(req.session == session);
+    if (req.kind == WRX_CMD_OPEN || req.kind == WRX_CMD_CLOSE) {
+      CHECK(!req.serial && expires == UINT64_MAX);
+      for (uint8_t b : req.data) CHECK(!b);
+    } else {
+      CHECK(req.serial);
+      CHECK(req.kind == WRX_CMD_WITHDRAW || (req.kind >= 10000 && req.kind < 20000));
+      const auto &expected = req.kind == WRX_CMD_WITHDRAW ? withdrawal : proposal;
+      CHECK(std::equal(expected.begin(), expected.end(), req.data));
+      CHECK(expires > now);
+    }
+    reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
+                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+    return true;
+  };
+  auto clock = [&]() { return now; };
+  WrxCommandClient client(exchange, clock);
+  CHECK(!client.stage(now, now, proposal) && requests.empty());
+  CHECK(client.open() && !client.open() && requests.size() == 1);
+  const uint64_t first = now;
+  client.receive({1, session, 0x123456789abcdef0ULL}, first, true);
+  now += 18000000;
+  client.receive({}, now, true);
+  CHECK(client.stage(first, first + 10000999, proposal));
+  CHECK(requests.back().serial == 0x123456789abcdef0ULL && requests.back().kind == 10000);
+  CHECK(!client.stage(first, now, proposal) && requests.size() == 2);
+  CHECK(client.withdraw(first, withdrawal));
+  CHECK(requests.back().serial == 0x123456789abcdef0ULL && requests.back().kind == WRX_CMD_WITHDRAW);
+  CHECK(!client.withdraw(first, withdrawal) && requests.size() == 3);
+  CHECK(client.close() && !client.open() && !client.close() && requests.size() == 4);
+
+  // Wrong batch, ambiguous observation, stale serial, invalid timing or
+  // payload: never retag a decision or retry a consumed observation.
+  WrxCommandClient bounds(exchange, clock);
+  CHECK(bounds.open());
+  const auto before = requests.size();
+  for (int i = 0; i < 10; ++i) {
+    const uint64_t stamp = now;
+    const uint64_t serial = 100 + i;
+    bounds.receive({i == 0 ? 2U : 1U, i == 1 ? session ^ 1U : session, i == 2 ? 100U : serial}, stamp, true);
+    now += i == 6 ? 20000000 : 19000000;
+    const uint64_t decision = i == 4 ? stamp + 9999999 : i == 5 ? now + 1 : now;
+    Data payload = i == 7 ? withdrawal : proposal;
+    if (i == 8) ++payload[0];
+    if (i == 9) bounds.receive({1, session, serial}, now, true);
+    CHECK(!bounds.stage(i == 3 ? stamp - 1 : stamp, decision, payload));
+    CHECK(!bounds.stage(stamp, stamp + 11000000, proposal));
+  }
+  CHECK(requests.size() == before);
+  const auto stamp = ++now;  // strictly newer than the rejected replay
+  bounds.receive({1, session, 110}, stamp, true);
+  now += 19999999;
+  CHECK(bounds.stage(stamp, now, proposal) && requests.back().kind == 19999);
+  CHECK(!bounds.withdraw(stamp - 1, withdrawal));
+  CHECK(requests.back().kind == WRX_CMD_CLOSE && !bounds.withdraw(stamp, withdrawal));
+
+  // A missing ACK could follow a successful operation. Never assume
+  // acceptance, repeat the request or resume this session after a fault.
+  for (uint32_t fault_kind : {WRX_CMD_OPEN, 12000U, WRX_CMD_WITHDRAW, WRX_CMD_CLOSE}) {
+    for (int fault = 0; fault < 6; ++fault) {
+      requests.clear();
+      WrxCommandClient test([&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
+        exchange(req, reply, expires);
+        if (req.kind != fault_kind) return true;
+        if (fault == 0) return false;
+        if (fault == 1) ++reply.magic;
+        if (fault == 2) ++reply.kind;
+        if (fault == 3) ++reply.session;
+        if (fault == 4) ++reply.serial;
+        if (fault == 5) ++reply.data[7];
+        return true;
+      }, clock);
+      CHECK(test.open() == (fault_kind != WRX_CMD_OPEN));
+      const auto original = now;
+      test.receive({1, session, 7}, original, true);
+      now += 12000000;
+      CHECK(test.stage(original, now, proposal) == (fault_kind == WRX_CMD_WITHDRAW || fault_kind == WRX_CMD_CLOSE));
+      CHECK(test.withdraw(original, withdrawal) == (fault_kind == WRX_CMD_CLOSE));
+      CHECK(!test.close() && !test.open());
+      CHECK(requests.back().kind == WRX_CMD_CLOSE);
+      const auto count = requests.size();
+      test.receive({1, session, 8}, now, true);
+      CHECK(!test.stage(now, now, proposal) && !test.withdraw(original, withdrawal));
+      CHECK(requests.size() == count);
+      CHECK(std::count_if(requests.begin(), requests.end(), [&](const auto &req) { return req.kind == fault_kind; }) == 1);
+    }
+  }
+}
+
 void test_can_protocol() {
+  test_wrx_command();
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
   test_wrx_probe();
   test_wrx_probe_cleanup();

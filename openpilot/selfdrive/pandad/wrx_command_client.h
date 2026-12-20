@@ -1,0 +1,127 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <mutex>
+#include <sys/random.h>
+#include <utility>
+
+#include "common/timing.h"
+#include "selfdrive/pandad/panda.h"
+
+// Isolated SPI client. Nothing in pandad starts a session, and neither
+// sendcan nor passive observation supplies a decision. A successful stage
+// acknowledges receipt only. The next camera slot belongs to the board.
+class WrxCommandClient {
+public:
+  using Data = std::array<uint8_t, 8>;
+  using Exchange = std::function<bool(wrx_cmd_wire_t, wrx_cmd_wire_t &, uint64_t)>;
+  using Clock = std::function<uint64_t()>;
+
+  explicit WrxCommandClient(PandaSpiHandle &spi) : WrxCommandClient(
+    [&spi](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) { return spi.command(req, reply, expires); },
+    nanos_since_boot) {}
+  WrxCommandClient(Exchange exchange, Clock clock) : exchange_(std::move(exchange)), clock_(std::move(clock)) {}
+
+  // One opening attempt per client. A lost ACK can mean the board
+  // accepted the operation. Try only a distinct CLOSE with that same ID.
+  bool open() {
+    std::lock_guard lock(mutex_);
+    if (std::exchange(attempted_, true)) return false;
+    uint64_t id = 0;
+    if (getrandom(&id, sizeof(id), GRND_NONBLOCK) != sizeof(id) || !id) return false;
+    session_ = id;
+    if (request(WRX_CMD_OPEN, WRX_CMD_OPENED, 0, {})) return true;
+    close_locked();
+    return false;
+  }
+
+  bool close() {
+    std::lock_guard lock(mutex_);
+    return close_locked();
+  }
+
+  // Bind only a single, validated bus-7 camera from Panda::unpack_can_buffer
+  // to the exact CAN event publication timestamp. No read-latest API.
+  void receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
+    std::lock_guard lock(mutex_);
+    if (!session_) return;
+    if (!valid || !stamp || stamp > clock_()) {
+      close_locked();
+      return;
+    }
+    if (!batch.cameras) return;
+    const bool eligible = batch.cameras == 1 && batch.session == session_ && batch.serial > serial_ &&
+                          batch.serial != UINT64_MAX && stamp > last_stamp_;
+    last_stamp_ = std::max(last_stamp_, stamp);
+    if (batch.session == session_) serial_ = std::max(serial_, batch.serial);
+    batch_stamp_ = eligible ? stamp : 0;
+    staged_ = false;
+  }
+
+  bool stage(uint64_t stamp, uint64_t decision, const Data &data) {
+    std::lock_guard lock(mutex_);
+    if (!batch_stamp_ || staged_) return false;
+    const uint64_t bound = std::exchange(batch_stamp_, 0);
+    const uint64_t now = clock_();
+    if (stamp != bound || decision < stamp || decision > now || stamp > UINT64_MAX - PERIOD_NS ||
+        now - stamp >= PERIOD_NS || !valid_payload(data, true)) return false;
+    // Freeze at the original decision. Time in transit cannot move the
+    // decision closer to the next camera or extend its lifetime.
+    const uint64_t age_us = (decision - stamp) / 1000U;
+    if (age_us < 10000U || age_us >= 20000U) return false;
+    if (!request(static_cast<uint32_t>(age_us), WRX_CMD_ACCEPTED, serial_, data, stamp + PERIOD_NS)) {
+      close_locked();
+      return false;
+    }
+    batch_stamp_ = stamp;
+    staged_ = true;
+    counter_ = data[1] & 15U;
+    return true;
+  }
+
+  bool withdraw(uint64_t stamp, const Data &data) {
+    std::lock_guard lock(mutex_);
+    if (!staged_) return false;
+    staged_ = false;
+    if (stamp == std::exchange(batch_stamp_, 0) && valid_payload(data, false) && (data[1] & 15U) == counter_ &&
+        request(WRX_CMD_WITHDRAW, WRX_CMD_ACCEPTED, serial_, data)) return true;
+    close_locked();
+    return false;
+  }
+
+private:
+  static constexpr uint64_t PERIOD_NS = 20000000;
+  static bool valid_payload(const Data &data, bool active) {
+    uint8_t sum = 0x24 + 1;
+    for (size_t i = 1; i < data.size(); ++i) sum += data[i];
+    if (data[0] != sum || (data[1] >> 4) != (active ? 1 : 0)) return false;
+    if (active) return !data[2] && !data[3] && !data[4] && (data[7] & 0xfeU) == 0x30U;
+    return std::all_of(data.begin() + 2, data.end(), [](uint8_t b) { return b == 0; });
+  }
+
+  bool request(uint32_t kind, uint32_t expected, uint64_t serial, const Data &data, uint64_t expires = UINT64_MAX) {
+    wrx_cmd_wire_t req = {WRX_CMD_MAGIC, kind, session_, serial, {}}, reply = {};
+    std::copy(data.begin(), data.end(), req.data);
+    if (!exchange_(req, reply, expires) || reply.magic != WRX_CMD_MAGIC || reply.kind != expected ||
+        reply.session != session_ || reply.serial != serial || clock_() >= expires) return false;
+    for (uint8_t b : reply.data) if (b) return false;
+    return true;
+  }
+
+  bool close_locked() {
+    batch_stamp_ = 0;
+    staged_ = false;
+    const bool ok = session_ && request(WRX_CMD_CLOSE, WRX_CMD_CLOSED, 0, {});
+    session_ = 0;
+    return ok;
+  }
+
+  Exchange exchange_;
+  Clock clock_;
+  std::mutex mutex_;
+  bool attempted_ = false, staged_ = false;
+  uint8_t counter_ = 0;
+  uint64_t session_ = 0, serial_ = 0, last_stamp_ = 0, batch_stamp_ = 0;
+};

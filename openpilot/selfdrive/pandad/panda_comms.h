@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "panda/board/wrx_command.h"
 #include "panda/board/wrx_observation.h"
 
 
@@ -31,6 +32,9 @@ public:
   static std::vector<std::string> list();
 
 private:
+  friend class WrxCommandClient;
+  bool command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns);
+
   int spi_fd = -1;
   uint8_t tx_buf[SPI_BUF_SIZE];
   uint8_t rx_buf[SPI_BUF_SIZE];

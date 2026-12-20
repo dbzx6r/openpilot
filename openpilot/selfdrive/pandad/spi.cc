@@ -216,6 +216,15 @@ std::optional<bool> PandaSpiHandle::observe(wrx_obs_wire_t request, wrx_obs_wire
   return ret == static_cast<int>(sizeof(reply));
 }
 
+bool PandaSpiHandle::command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns) {
+  // No bulk-write retries. A delayed request must not get a new ID or
+  // a longer deadline, even if the SPI lock or the peer is unavailable.
+  const double deadline = std::min(millis_since_boot() + 1.0, expires_ns * 1e-6);
+  const int ret = spi_transfer(WRX_CMD_ENDPOINT, random_id(), reinterpret_cast<uint8_t *>(&request), sizeof(request),
+                               reinterpret_cast<uint8_t *>(&reply), sizeof(reply), deadline);
+  return ret == static_cast<int>(sizeof(reply));
+}
+
 // standard CRC-32, same as zlib's crc32()
 static uint32_t crc32(const uint8_t *data, uint32_t len) {
   static const auto table = [] {
@@ -333,7 +342,9 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
     return p;
   }();
 
-  LockEx lock(spi_fd, hw_lock, endpoint == WRX_OBS_ENDPOINT);
+  const bool command = endpoint == WRX_CMD_ENDPOINT;
+  const bool exact = command || endpoint == WRX_OBS_ENDPOINT;
+  LockEx lock(spi_fd, hw_lock, exact);
   if (!lock.locked) return SpiError::BUSY;
 
   // the response is always read in one transfer of rx_len
@@ -371,15 +382,17 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
     put_crc(tx_buf, req_len);
     // a failed transfer is sent again like any other, keeping the bus, so nothing can run in between
     // A partial transfer can leave a previously valid header or checksum
-    // in rx_buf. Abort the metadata observation on either incomplete phase.
+    // in rx_buf. Abort the private exchange on either incomplete phase.
+    if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
     const int sent = xfer(tx_buf, req_len + SPI_CRC_SIZE);
-    if (endpoint == WRX_OBS_ENDPOINT && sent != static_cast<int>(req_len + SPI_CRC_SIZE)) return SpiError::INCOMPLETE;
+    if (exact && sent != static_cast<int>(req_len + SPI_CRC_SIZE)) return SpiError::INCOMPLETE;
     if (sent >= 0 && rx_buf[0] == SPI_SLAVE_READY) {
       alive = millis_since_boot();
       // read until the response. if the panda is ready again, it never got the request
       do {
         const int received = xfer(poll.data(), rx_len);
-        if (endpoint == WRX_OBS_ENDPOINT && received != static_cast<int>(rx_len)) return SpiError::INCOMPLETE;
+        if (exact && received != static_cast<int>(rx_len)) return SpiError::INCOMPLETE;
+        if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
         if (received < 0) {
           break;
         }
@@ -391,6 +404,8 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
         // a response that got cut off or corrupted isn't one, keep reading
         spi_resp_header resp;
         memcpy(&resp, rx_buf, sizeof(resp));
+        if (command && (resp.status == SPI_ACK || resp.status == SPI_NACK) &&
+            (resp.len > max_rx_len || !check_crc(rx_buf, sizeof(resp) + resp.len))) return SpiError::INCOMPLETE;
         if ((resp.status == SPI_ACK || resp.status == SPI_NACK) && resp.len <= max_rx_len && check_crc(rx_buf, sizeof(resp) + resp.len)) {
           // otherwise it's the response to an old request, and we send ours again
           if (resp.id == header.id) {
@@ -409,6 +424,8 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
       } while (millis_since_boot() < std::min(deadline, alive + SPI_SILENT_TIMEOUT));
     }
 
+    // A command can poll for its own response but never resubmit.
+    if (command) return SpiError::ACK_TIMEOUT;
     if (millis_since_boot() > deadline) {
       SPILOG(LOGW, "SPI: timed out");
       return SpiError::ACK_TIMEOUT;
