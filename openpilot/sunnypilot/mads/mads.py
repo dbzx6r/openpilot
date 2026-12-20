@@ -13,6 +13,7 @@ from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.subaru.values import CAR, WRX_CARS, WRX_INPUT_TIMEOUT_NS, is_wrx_angle_candidate
 from opendbc.car.subaru.wrx_angle import WrxAngleLimits
+from opendbc.car.subaru.wrx_controller import wrx_shift_continuation
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
@@ -38,7 +39,8 @@ class ModularAssistiveDrivingSystem:
     self.wrx_main_pulse_ns = 0
     self.wrx_release_report_ns = 0
     self.wrx_candidate = is_wrx_angle_candidate(self.CP)
-    self.wrx_pending: tuple[int, bool] | None = None
+    # Original request time, target base grant, in-shift transfer, earliest valid report.
+    self.wrx_pending: tuple[int, bool, bool, int] | None = None
     self.wrx_confirmed_ns = 0
     self.wrx_last_report_ns = 0
     self.params = selfdrive.params
@@ -192,20 +194,39 @@ class ModularAssistiveDrivingSystem:
     remain = self.steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE
     leaving = self.enabled and self.selfdrive.enabled and not base and (not CS.brakePressed or remain)
     resume = self.enabled and not self.active and not base and not CS.brakePressed and self.selfdrive.CS_prev.brakePressed
-    if not (pending or rising or leaving or resume):
+    # A brake can withdraw the base grant before EyeSight clears its ACC
+    # bit. Recheck an already paused shift at that second edge as well.
+    prev = self.selfdrive.CS_prev
+    shift_drop = (remain and self.enabled and not self.active and prev.brakePressed and prev.cruiseState.enabled and
+                  not CS.cruiseState.enabled and wrx_shift_continuation(CS))
+    if not (pending or rising or leaving or resume or shift_drop):
       return
 
-    start, target = pending or (stamp, rising)
+    start, target, shifting, required_since = pending or (stamp, rising, False, stamp)
+    # A brake press may start the transfer before ACC drops. Discard
+    # pre-transition reports without extending the original deadline.
+    if pending and not target and ((prev.cruiseState.enabled and not CS.cruiseState.enabled) or (prev.brakePressed and not CS.brakePressed)):
+      required_since = stamp
+    # Only an existing session may wait for a lateral-only grant in
+    # a shift. A SET cannot start here. Any interruption requires Drive.
+    if not pending:
+      shifting = (leaving and self.active and self.selfdrive.CS_prev.cruiseState.enabled and
+                  self.wrx_message_fresh("carControl") and sm["carControl"].latActive)
+      shifting = shifting or shift_drop or (resume and remain)
+    shifting = shifting and not target and (not CS.brakePressed or remain) and wrx_shift_continuation(CS)
     # pcmDisable is continuous throughout standby. A brake may transfer
     # an existing Remain Active session, but can never start one.
     ignored = {EventName.pcmDisable} if not target else set()
+    if shifting:
+      ignored.update((EventName.carNotReady, EventName.wrongGear))
     if not target and CS.brakePressed and remain and self.enabled:
       ignored.add(EventName.pedalPressed)
     mapping = self.events.get_events_mapping()
     vetoes = (ET.USER_DISABLE, ET.NO_ENTRY, ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE)
     blocked = any(t in mapping.get(e, {}) for e in self.events.names if e not in ignored for t in vetoes)
     if (target != base or (pending and rising) or not CS.canValid or CS.canTimeout or CS.vehicleSensorsInvalid or
-        CS.standstill or CS.carNotReady or CS.gearShifter != GearShifter.drive or CS.blockPcmEnable or self.selfdrive.CS_prev.blockPcmEnable or
+        CS.standstill or ((CS.carNotReady or CS.gearShifter != GearShifter.drive) and not shifting) or
+        CS.blockPcmEnable or self.selfdrive.CS_prev.blockPcmEnable or
         not CS.cruiseState.available or CS.stockLkas or CS.invalidLkasSetting or self.wrx_steering_entry_conflict(CS) or
         blocked or any(self.events_sp.contains(t) for t in vetoes)):
       self.events.remove(EventName.pcmEnable)
@@ -215,10 +236,10 @@ class ModularAssistiveDrivingSystem:
 
     in_time = (start > 0 and 0 <= stamp - start <= WRX_INPUT_TIMEOUT_NS and
                (not self.selfdrive.wrx_panda_now_ns or 0 <= self.selfdrive.wrx_panda_now_ns - start <= WRX_INPUT_TIMEOUT_NS))
-    if in_time and fresh and start <= report <= start + WRX_INPUT_TIMEOUT_NS and report > previous:
+    if in_time and fresh and required_since <= report <= start + WRX_INPUT_TIMEOUT_NS and report > previous:
       ps = sm["pandaStates"][0]
       if ps.controlsAllowed == target and ps.controlsAllowedLateral:
-        self.wrx_confirmed_ns = start
+        self.wrx_confirmed_ns = required_since
         if target and pending:
           self.events.add(EventName.pcmEnable)
         return
@@ -226,7 +247,7 @@ class ModularAssistiveDrivingSystem:
       # Only an unchanged, previously observed report may bridge the
       # socket gap. A new denial, invalid report or timeout consumes it.
       self.events.remove(EventName.pcmEnable)
-      self.wrx_pending = start, target
+      self.wrx_pending = start, target, shifting, required_since
       return
 
     if not self.events.has(EventName.controlsMismatch):
@@ -355,6 +376,12 @@ class ModularAssistiveDrivingSystem:
       return True
     # Main entry uses its original request time above. A transfer or
     # resume must not inherit a queued report from the previous state.
+    # A held brake may precede ACC falling. The confirmed lateral-only
+    # report above keeps this shift paused, never active. Require a new
+    # report again on the actual drop and on brake release.
+    if (self.wrx_candidate and self.enabled and not self.active and self.steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE and
+        prev.brakePressed and CS.brakePressed and prev.cruiseState.enabled and CS.cruiseState.enabled and wrx_shift_continuation(CS)):
+      return False
     if prev.cruiseState.enabled or (pause_mode and (prev.brakePressed or prev.regenBraking)):
       stamp = self.wrx_confirmed_ns or self.selfdrive.wrx_car_state_ns
       return not (stamp and sm.updated["pandaStates"] and 0 <= sm.logMonoTime["pandaStates"] - stamp <= WRX_INPUT_TIMEOUT_NS)
@@ -421,7 +448,7 @@ class ModularAssistiveDrivingSystem:
       self.wrx_sync_acc(CS)
       # The WRX interface bounds a previously confirmed forward shift,
       # including double-clutch neutral. A timeout sets blockPcmEnable.
-      # Preserve the session only. controlsd vetoes output out of gear.
+      # A clutch-up neutral gap preserves the session but pauses output.
       if ((self.selfdrive.enabled or self.enabled) and CS.canValid and not CS.canTimeout and not CS.vehicleSensorsInvalid and
           not CS.blockPcmEnable and CS.gearShifter in (GearShifter.neutral, GearShifter.unknown)):
         self.events.remove(EventName.wrongGear)
@@ -495,9 +522,13 @@ class ModularAssistiveDrivingSystem:
           self.events_sp.add(EventNameSP.manualSteeringRequired if takeover else EventNameSP.lkasDisable)
       return
 
-    if self.wrx_candidate and self.enabled and CS.gearShifter in (GearShifter.neutral, GearShifter.unknown):
-      self.replace_event(EventName.wrongGear, EventNameSP.silentWrongGear)
-      self.transition_paused_state()
+    if self.wrx_candidate and self.enabled and (CS.carNotReady or CS.gearShifter in (GearShifter.neutral, GearShifter.unknown)):
+      # Only uninterrupted steering can continue. A neutral gap, pause
+      # or change of grant requires confirmed Drive before resuming.
+      if not (self.active and not self.wrx_confirmed_ns and wrx_shift_continuation(CS) and
+              self.wrx_message_fresh("carControl") and self.selfdrive.sm["carControl"].latActive):
+        self.replace_event(EventName.wrongGear, EventNameSP.silentWrongGear)
+        self.transition_paused_state()
 
     if (self.wrx_candidate and self.enabled and CS.brakePressed and self.steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE and
         (CS.cruiseState.enabled or not self.active)):

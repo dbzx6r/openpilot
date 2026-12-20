@@ -11,6 +11,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.subaru.values import CAR as SUBARU, is_wrx_angle_candidate
+from opendbc.car.subaru.wrx_controller import wrx_shift_continuation
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -29,6 +30,7 @@ class ControlsExt(ModelStateBase):
     self._param_update_time: float = 0.0
     self.blinker_pause_lateral = BlinkerPauseLateral()
     self.lat_active = False
+    self.wrx_prev_acc: bool | None = None
     self._lead_frame = -1
     self._leads: tuple[dict, dict] = ({}, {})
 
@@ -74,9 +76,15 @@ class ControlsExt(ModelStateBase):
       if CS.blockPcmEnable or CS.invalidLkasSetting or CS.stockLkas or not CS.cruiseState.available:
         return False
       if is_wrx_angle_candidate(self.CP):
-        if (CS.steeringPressed or CS.carNotReady or CS.gearShifter != structs.CarState.GearShifter.drive or
-            CS.accFaulted or CS.stockAeb or CS.espActive or CS.espDisabled):
+        if (CS.steeringPressed or CS.steerFaultTemporary or CS.steerFaultPermanent or CS.standstill or
+            abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.accFaulted or CS.stockAeb or CS.espActive or CS.espDisabled):
           return False
+        # A pause or change of grant interrupts the shift even if an old
+        # active MADS indication arrives alongside the new base state.
+        previous_acc, self.wrx_prev_acc = self.wrx_prev_acc, CS.cruiseState.enabled
+        if CS.carNotReady or CS.gearShifter != structs.CarState.GearShifter.drive:
+          if not (self.lat_active and previous_acc == CS.cruiseState.enabled and wrx_shift_continuation(CS)):
+            return False
         # A new carState may precede both engagement messages. Wait for
         # the base state to agree with the new source of permission.
         if not sm.all_checks(['selfdriveState', 'selfdriveStateSP', 'carState']):

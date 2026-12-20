@@ -47,6 +47,8 @@ class TestWrxCandidate(unittest.TestCase):
     self.panda.alternativeExperience = sd.CP.alternativeExperience
     self.ctrl = ControlsExt.__new__(ControlsExt)
     self.ctrl.CP = sd.CP
+    self.ctrl.lat_active = False
+    self.ctrl.wrx_prev_acc = None
     self.blinker = self.ctrl.blinker_pause_lateral = MagicMock()
     self.blinker.update.return_value = False
     sd.sm.logMonoTime = {"pandaStates": 0}
@@ -248,15 +250,24 @@ class TestWrxCandidate(unittest.TestCase):
         self.assertFalse(self.sd.mads.enabled or self.sd.mads.active or self.sd.mads.wrx_pending, i)
 
   def test_gear_estimate_lags_clutch_release(self):
-    self.start()
-    for i in range(61):
-      signals = {"Cruise_Status": {"Clutch_Depressed": 32 <= i < 40, "WRX_Gear_Indicator": 0 if 32 <= i < 48 else 3}}
-      cc = self.integrated_step(i, signals=signals, main=i >= 12, cancel=i in (12, 14), brake=False)
-      self.assertEqual(cc.latActive, 20 <= i < 32 or i >= 48, i)
-      self.assertEqual(self.sd.mads.enabled, i >= 20, i)
-      if 40 <= i < 48:
-        self.assertFalse(self.sd.CS_prev.carNotReady)
-        self.assertEqual(self.sd.CS_prev.gearShifter, structs.CarState.GearShifter.unknown)
+    for mads, acc in ((True, False), (True, True), (False, True)):
+      with self.subTest(mads=mads, acc=acc):
+        self.start(mads=mads)
+        for i in range(65):
+          signals = {
+            "Cruise_Status": {"Clutch_Depressed": 40 <= i < 48, "WRX_Gear_Indicator": 3 if i < 42 else 0 if i < 56 else 4},
+            "Throttle": {"Neutral": 42 <= i < 46, "Throttle_Pedal": 20 if 44 <= i < 48 else 0},
+          }
+          cc = self.integrated_step(i, signals=signals, main=i >= 12, cancel=i in (12, 14), acc=acc and i >= 24, brake=False)
+          self.assertEqual(cc.enabled, acc and i >= 30, i)
+          self.assertEqual(cc.latActive, cc.enabled or (mads and i >= 20 and (not acc or i < 24)), i)
+          if i >= 40:
+            self.assertEqual(self.sd.mads.active, mads, i)
+            if i % 2 == 0:
+              self.assertTrue(self.replaced, i)
+          if 48 <= i < 56:
+            self.assertFalse(self.sd.CS_prev.carNotReady)
+            self.assertEqual(self.sd.CS_prev.gearShifter, structs.CarState.GearShifter.unknown)
 
   def test_double_clutch_and_reverse(self):
     for mads in (False, True):
@@ -269,11 +280,149 @@ class TestWrxCandidate(unittest.TestCase):
             "BodyInfo": {"WRX_Reverse": 54 <= i < 58},
           }
           cc = self.integrated_step(i, signals=signals, main=i >= 12, cancel=i in (12, 14), acc=not mads and i >= 24, brake=False)
-          self.assertEqual(cc.latActive, (20 if mads else 30) <= i < 32 or 42 <= i < 54, i)
+          self.assertEqual(cc.latActive, (20 if mads else 30) <= i < 36 or 42 <= i < 54, i)
           if 32 <= i < 42:
             self.assertTrue(self.sd.mads.enabled if mads else self.sd.enabled, i)
           if i >= 54:
             self.assertFalse(self.sd.mads.enabled or self.sd.enabled, i)
+
+  def test_no_restart_during_shift(self):
+    # Losing even one application tick breaks continuity. A fresh zero
+    # estimate after clutch release still cannot authorize a restart.
+    for mads in (False, True):
+      with self.subTest(mads=mads):
+        self.start(mads=mads)
+        for i in range(61):
+          self.blinker.update.return_value = i == 43
+          signals = {"Cruise_Status": {"Clutch_Depressed": 40 <= i < 48, "WRX_Gear_Indicator": 0 if 40 <= i < 54 else 4}}
+          cc = self.integrated_step(i, signals=signals, main=i >= 12, cancel=i in (12, 14), acc=not mads and i >= 24, brake=False)
+          self.assertEqual(cc.latActive, (20 if mads else 30) <= i < 43 or i >= 54, i)
+          if 44 <= i < 54:
+            self.assertFalse(self.replaced or self.staged, i)
+
+  def test_no_deferred_start_during_shift(self):
+    for mads in (False, True):
+      for pending in (False, True):
+        with self.subTest(mads=mads, pending=pending):
+          self.start(mads=mads)
+          # Main edge at 12, paired release at 16. With MADS off, SET
+          # at 24 replaces the main request. Both require fresh health.
+          start = (18 if pending else 12) if mads else (26 if pending else 22)
+          for i in range(51):
+            signals = {"Cruise_Status": {"Clutch_Depressed": start <= i < 36}}
+            cc = self.integrated_step(i, signals=signals, main=i >= 12, cancel=i in (12, 14), acc=not mads and i >= 24, brake=False)
+            self.assertFalse(cc.enabled or cc.latActive or self.sd.mads.enabled or self.replaced or self.staged, i)
+
+  def test_acc_drop_during_shift(self):
+    # A paired ACC fall interrupts steering even if the lateral-only
+    # grant is confirmed immediately. A later Drive and a fresh grant
+    # are both required before the existing MADS session may resume.
+    for phase in (0, 4):
+      with self.subTest(phase=phase):
+        self.start()
+        for i in range(67):
+          signals = {"Cruise_Status": {"Clutch_Depressed": 40 <= i < 58}}
+          cc = self.integrated_step(i, phase=phase, signals=signals, main=i >= 12, cancel=i in (12, 14, 44, 46),
+                                    acc=24 <= i < 44, brake=False)
+          if 40 <= i < 44:
+            self.assertTrue(cc.enabled and cc.latActive, i)
+          if i >= 44:
+            self.assertFalse(cc.enabled, i)
+            self.assertTrue(self.sd.mads.enabled, i)
+            self.assertEqual(cc.latActive, i >= 58, i)
+            self.assertEqual(self.sd.mads.active, cc.latActive, i)
+            if i < 58:
+              self.assertIsNone(self.staged, i)
+              if i > 44:
+                self.assertFalse(self.replaced, i)
+
+  def test_shift_cannot_reuse_stale_active_indication_after_acc_change(self):
+    # controlsd may receive a new selfdriveState before the corresponding
+    # selfdriveStateSP. Old MADS activity cannot bridge a change of grant.
+    for acc in (False, True):
+      with self.subTest(acc=acc):
+        self.start()
+        for i in range(42):
+          self.integrated_step(i, signals={"Cruise_Status": {"Clutch_Depressed": i >= 40}}, main=i >= 12,
+                               cancel=i in (12, 14), acc=acc and i >= 24, brake=False)
+        self.assertTrue(self.ctrl.lat_active)
+        sm = self.sd.sm
+        sm["carState"].cruiseState.enabled = not acc
+        sm["selfdriveState"].enabled = not acc
+        self.assertTrue(sm["selfdriveStateSP"].mads.active)
+        self.assertFalse(self.ctrl.get_lat_active(sm))
+        self.assertFalse(self.ctrl.get_lat_active(sm))
+
+  def test_shift_transfer_requires_fresh_lateral_grant(self):
+    for failure in ("deny", "queued", "timeout"):
+      with self.subTest(failure=failure):
+        self.start()
+        for i in range(50):
+          self.integrated_step(i, signals={"Cruise_Status": {"Clutch_Depressed": i >= 40}}, main=i >= 12,
+                               cancel=i in (12, 14, 44, 46), acc=24 <= i < 44, brake=False)
+        self.assertTrue(self.sd.mads.wrx_pending)
+        # Supply a denied, pre-drop or missing first acknowledgement.
+        # Even a valid subsequent grant with Drive cannot revive it.
+        for i in range(50, 66):
+          stamp = (100 + i) * 10_000_000
+          cs = structs.CarState(canValid=True, gearShifter="unknown" if i < 60 else "drive", carNotReady=i < 60, vEgo=12.)
+          cs.cruiseState.available = True
+          report = None
+          if i == 60 or (i == 50 and failure != "timeout"):
+            report = stamp - (80_000_000 if i == 50 and failure == "queued" else 0)
+            self.panda.controlsAllowed = self.panda.controlsAllowedLongitudinal = False
+            self.panda.controlsAllowedLateral = i == 60 or failure != "deny"
+          cc = self.application(cs, stamp, report)
+          self.assertFalse(cc.latActive or cc.enabled, i)
+          if i >= 60:
+            self.assertFalse(self.sd.mads.enabled or self.sd.mads.wrx_pending, i)
+
+  def test_shift_and_brake_timing(self):
+    # Sweep the 10 Hz health phase against the 100 Hz application.
+    # Brake can arrive before, with or after EyeSight drops ACC.
+    for phase in range(10):
+      for brake_start in (None, 56, 60, 64):
+        with self.subTest(phase=phase, brake_start=brake_start):
+          self.start()
+          for i in range(88):
+            signals = {"Cruise_Status": {"Clutch_Depressed": 54 <= i < 68, "WRX_Gear_Indicator": 0 if 54 <= i < 70 else 4},
+                       "Throttle": {"Neutral": 58 <= i < 64}}
+            acc = brake_start is not None and 32 <= i < 60
+            cc = self.integrated_step(i, phase=phase, signals=signals, main=i >= 12, cancel=i in (12, 14),
+                                      acc=acc, brake=(brake_start or 60) <= i < 74)
+            if i < 50:
+              continue
+            self.assertTrue(self.sd.mads.enabled, i)
+            if brake_start is None or i < min(brake_start, 60):
+              self.assertTrue(cc.latActive, i)
+            elif i < 74:
+              self.assertFalse(cc.latActive, i)
+              self.assertIsNone(self.staged, i)
+              if i > min(brake_start, 60):
+                self.assertFalse(self.replaced, i)
+            elif i >= 84:
+              self.assertTrue(cc.latActive and not cc.enabled, i)
+
+  def test_shift_brake_queued_grant(self):
+    # At tick 56 a brake starts the transfer. A packet timestamped at
+    # tick 58 cannot confirm either ACC loss or brake release at tick 60.
+    for drop in (56, 60):
+      with self.subTest(drop=drop):
+        self.start()
+        for i in range(61):
+          self.integrated_step(i, phase=4, signals={"Cruise_Status": {"Clutch_Depressed": i >= 54}},
+                               main=i >= 12, cancel=i in (12, 14), acc=32 <= i < drop, brake=56 <= i < (60 if drop == 56 else 68))
+        self.assertTrue(self.sd.mads.wrx_pending)
+        self.panda.controlsAllowed = self.panda.controlsAllowedLongitudinal = False
+        self.panda.controlsAllowedLateral = True
+        for i in range(61, 76):
+          stamp = (100 + i) * 10_000_000
+          cs = structs.CarState(canValid=True, gearShifter="unknown" if i < 68 else "drive", carNotReady=i < 68,
+                                brakePressed=drop == 60 and i < 68, vEgo=12.)
+          cs.cruiseState.available = True
+          report = stamp - 30_000_000 if i == 61 else (stamp if i == 68 else None)
+          cc = self.application(cs, stamp, report)
+          self.assertFalse(cc.latActive or cc.enabled or self.sd.mads.enabled or self.sd.mads.wrx_pending, i)
 
   def test_monitoring_veto_ends_session(self):
     # The app can see lockout directly or only through card's next
@@ -297,7 +446,7 @@ class TestWrxCandidate(unittest.TestCase):
             if i == 36:
               self.assertTrue(cc.latActive)
             if i == 39 and shift:
-              self.assertTrue(sd.mads.enabled and not sd.mads.active)
+              self.assertTrue(sd.mads.enabled and sd.mads.active and cc.latActive)
             if i >= 40:
               self.assertFalse(cc.enabled or cc.latActive or sd.mads.enabled or sd.mads.active or sd.mads.wrx_pending, i)
               self.assertIsNone(self.staged, i)
