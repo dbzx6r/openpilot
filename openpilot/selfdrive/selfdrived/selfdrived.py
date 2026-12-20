@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import copy
 import os
 import time
 import threading
@@ -608,6 +609,7 @@ class SelfdriveD:
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
+    warning = None
     # EyeSight can request steering within the engagement chime's 200 ms
     # lifetime. Do not let that higher-priority chime mask the takeover alert.
     if self.CP.carFingerprint in WRX_CARS:
@@ -629,6 +631,13 @@ class SelfdriveD:
           self.AM.alerts.pop(f"{self.events.get_event_name(event)}/{ET.USER_DISABLE}", None)
 
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+    # WRX speed control can outlast a steering takeover. Use the current
+    # ACC state on each display frame without changing the shared alert
+    # template, extending its lifetime or replacing higher-priority faults.
+    if (warning is not None and self.AM.current_alert is warning.alert and
+        CS.canValid and not CS.canTimeout and CS.cruiseState.enabled):
+      self.AM.current_alert = copy.copy(self.AM.current_alert)
+      self.AM.current_alert.alert_text_1 = "Factory Cruise Still Active"
 
   def publish_selfdriveState(self, CS):
     # selfdriveState

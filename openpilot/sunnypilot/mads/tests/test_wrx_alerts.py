@@ -115,6 +115,33 @@ class TestWrxAlerts(unittest.TestCase):
             SelfdriveD.update_alerts(sd, cs)
             if frame >= 5:
               self.assertEqual(sd.AM.current_alert.alert_type, "manualSteeringRequired/userDisable", frame)
+              expected = "Factory Cruise Still Active" if frame < brake else "Automatic Lane Centering is OFF"
+              self.assertEqual(sd.AM.current_alert.alert_text_1, expected, frame)
+
+  def test_takeover_reports_current_cruise_state(self):
+    # The alert can outlive ACC. A cached cruise bit on a missing CAN
+    # sample must not be shown as a confirmed current speed-control state.
+    for mads in (False, True):
+      with self.subTest(mads=mads):
+        policy, sd = self.alert_fixture()
+        sd.mads.enabled_toggle = mads
+        for frame in range(1, 12):
+          sd.sm.frame = frame
+          _, batch = policy.wrx_sample(frame, main=frame >= 2, cancel=frame == 2, acc=4 <= frame < 9,
+                                       brake=False, camera=frame == 5)
+          cs, _ = policy.ci.update([(frame * 10_000_000, batch)])
+          policy.step(cs)
+          if frame == 6:
+            cs.canValid = False
+          if frame == 7:
+            cs.canTimeout = True
+          SelfdriveD.update_alerts(sd, cs)
+          if frame >= 5:
+            alert = sd.AM.current_alert
+            self.assertEqual(alert.alert_type, "manualSteeringRequired/userDisable", frame)
+            self.assertEqual(alert.alert_text_2, "Manual Steering Required")
+            expected = "Factory Cruise Still Active" if frame in (5, 8) else "Automatic Lane Centering is OFF"
+            self.assertEqual(alert.alert_text_1, expected, frame)
 
   def test_eyesight_request_supersedes_engagement(self):
     # Four observed camera requests followed ACC activation by 40 or 50 ms,
