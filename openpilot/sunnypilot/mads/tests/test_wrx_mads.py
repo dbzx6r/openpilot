@@ -60,7 +60,7 @@ class TestWrxMads(unittest.TestCase):
                                            controlsAllowedLateral=True)
     self.panda_age = self.output_age = 0.
     sm = WrxMessages(pandaStates=[self.panda], carControl=structs.CarControl())
-    self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(),
+    self.sd = SimpleNamespace(CP=cp, CP_SP=sp, params=params, enabled=False, initialized=True, events=Events(), wrx_panda_now_ns=0,
                               events_sp=EventsSP(), state_machine=StateMachine(), CS_prev=structs.CarState(), sm=sm)
     self.sd.CP.alternativeExperience = 0
     set_alternative_experience(cp, sp, params)
@@ -142,8 +142,11 @@ class TestWrxMads(unittest.TestCase):
       # Explicitly step the event policy only here. Passive update skips it.
       self.mads.enabled, self.mads.active = self.mads.state_machine.update()
     if isinstance(self.sd.sm, WrxMessages):
+      # Model the base engagement and the previous steering output separately.
+      # A retained policy state does not imply uninterrupted steering.
       active = self.mads.active if self.mads.enabled_toggle else self.sd.active
-      self.sd.sm["carControl"].latActive = active and not cs.steerFaultTemporary and not cs.steerFaultPermanent
+      self.sd.sm["carControl"].enabled = self.sd.enabled
+      self.sd.sm["carControl"].latActive = active and not cs.brakePressed and not cs.steerFaultTemporary and not cs.steerFaultPermanent
     self.sd.CS_prev = cs
     return self.mads.active
 

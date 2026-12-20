@@ -65,6 +65,11 @@ class ControlsExt(ModelStateBase):
     # request steering after its display turns off. Respect the latest
     # carState veto while both engagement messages can still say active.
     if self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024:
+      # Do not wait for selfdrived to process a takeover or invalid input.
+      # A clutch-in gear change can report neutral or unknown in motion.
+      if (not CS.canValid or CS.canTimeout or CS.vehicleSensorsInvalid or
+          CS.steeringDisengage or CS.gearShifter == structs.CarState.GearShifter.reverse):
+        return False
       if CS.blockPcmEnable or CS.invalidLkasSetting or CS.stockLkas or CS.brakePressed or not CS.cruiseState.available:
         return False
 

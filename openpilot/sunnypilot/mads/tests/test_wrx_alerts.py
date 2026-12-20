@@ -1,4 +1,5 @@
 """WRX alert selection with passive CAN inputs and no device or messaging sockets."""
+import time
 import unittest
 from typing import cast
 from types import SimpleNamespace
@@ -13,6 +14,42 @@ from openpilot.sunnypilot.mads.tests import test_wrx_mads
 
 
 class TestWrxAlerts(unittest.TestCase):
+  def test_origin_times_across_suspend(self):
+    # A two-second boot clock offset must not qualify the queued report
+    # that predates main-on, or exclude the first genuinely new report.
+    policy = test_wrx_mads.TestWrxMads()
+    policy.setUp()
+    sd = policy.sd
+    sd.car_state_sock = object()
+    sd.last_wrx_can_ns = 0
+    sd.sm = MagicMock()
+    sd.sm.__getitem__.side_effect = lambda key: [policy.panda] if key == "pandaStates" else MagicMock()
+    cs = car.CarState.new_message(canValid=True, gearShifter="drive", vEgo=12.)
+    cs.cruiseState.available = cs.cruiseState.enabled = True
+    stamp = 1_000_000_000
+    with patch("openpilot.selfdrive.selfdrived.selfdrived.messaging.recv_one", create=True) as recv, \
+         patch("openpilot.selfdrive.selfdrived.selfdrived.REPLAY", False), \
+         patch("time.monotonic_ns", return_value=stamp + 10_000_000), \
+         patch("time.CLOCK_BOOTTIME", 7, create=True), \
+         patch("time.clock_gettime_ns", return_value=3_010_000_000, create=True):
+      recv.return_value = SimpleNamespace(carState=cs.as_reader(), logMonoTime=stamp)
+      self.assertTrue(SelfdriveD.data_sample(cast(SelfdriveD, sd)).canValid)
+      self.assertEqual(sd.wrx_car_state_ns, 3_000_000_000)
+      sd.events.add(test_wrx_mads.EventName.pcmEnable)
+      sd.sm.updated = {"pandaStates": True}
+      sd.sm.all_checks.return_value = True
+      policy.panda.controlsAllowed = True
+      for report, lost in ((2_999_000_000, True), (3_001_000_000, False), (3_011_000_000, True)):
+        sd.sm.logMonoTime = {"pandaStates": report}
+        sd.sm.recv_time = {"pandaStates": time.monotonic()}
+        self.assertEqual(policy.mads.wrx_base_permission_lost(), lost)
+      sd.sm.logMonoTime = {"pandaStates": 2_800_000_000}
+      self.assertFalse(policy.mads.wrx_panda_valid())
+      for bad in (stamp - 200_000_000, stamp + 20_000_000):
+        recv.return_value = SimpleNamespace(carState=cs.as_reader(), logMonoTime=bad)
+        self.assertFalse(SelfdriveD.data_sample(cast(SelfdriveD, sd)).canValid)
+        self.assertEqual(sd.wrx_car_state_ns, 0)
+
   def test_socket_silence_cannot_keep_last_sample_valid(self):
     # card increments canErrorCounter when it publishes cached data after
     # a CAN socket timeout. The carState socket can itself time out too.
@@ -27,7 +64,8 @@ class TestWrxAlerts(unittest.TestCase):
         sd.last_wrx_can_ns = 0
         with patch("openpilot.selfdrive.selfdrived.selfdrived.messaging.recv_one", create=True) as recv, \
              patch("openpilot.selfdrive.selfdrived.selfdrived.REPLAY", False), \
-             patch("openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns") as clock:
+             patch("openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns") as clock, \
+             patch("time.clock_gettime_ns", side_effect=lambda _: clock.return_value, create=True):
           # Establish the paired main release before the socket outage.
           for i in range(-2, 14):
             clock.return_value = (1_000 + 20 * i) * 1_000_000
@@ -45,7 +83,7 @@ class TestWrxAlerts(unittest.TestCase):
             self.assertEqual(sample.canTimeout, 10 <= i < 12, i)
             self.assertEqual(sample.canValid, not (10 <= i < 12), i)
             self.assertTrue(cs.canValid)
-            self.assertEqual(policy.step(sample), 1 <= i < 10, i)
+            self.assertEqual(policy.step(sample, car_ns=clock.return_value), 1 <= i < 10, i)
             self.assertEqual(sd.enabled, 2 <= i < 10, i)
 
   @staticmethod

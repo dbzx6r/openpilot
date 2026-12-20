@@ -154,6 +154,11 @@ class ModularAssistiveDrivingSystem:
     pandas = self.selfdrive.sm["pandaStates"]
     if not self.wrx_message_fresh("pandaStates") or not len(pandas) or not len(self.CP.safetyConfigs):
       return False
+    # recv_time measures socket delivery. A queued report can have a
+    # recent delivery time even though the underlying permission expired.
+    now = self.selfdrive.wrx_panda_now_ns
+    if now and not 0 <= now - self.selfdrive.sm.logMonoTime["pandaStates"] <= WRX_INPUT_TIMEOUT_NS:
+      return False
     ps = pandas[0]
     config = self.CP.safetyConfigs[0]
     return (ps.safetyModel == config.safetyModel == SafetyModel.subaru and ps.safetyParam == config.safetyParam and

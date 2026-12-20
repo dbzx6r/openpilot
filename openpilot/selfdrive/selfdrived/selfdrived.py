@@ -131,6 +131,7 @@ class SelfdriveD:
     self.CS_prev = car.CarState.new_message()
     self.last_wrx_can_ns = 0
     self.wrx_car_state_ns = 0
+    self.wrx_panda_now_ns = 0
     self.AM = AlertManager()
     self.events = Events()
 
@@ -540,24 +541,30 @@ class SelfdriveD:
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
     CS = _car_state.carState if _car_state else self.CS_prev
-    # Compare the originating events, not the order we drain two sockets.
-    # Reusing carState after a timeout cannot complete a standby request.
     if self.CP.carFingerprint in WRX_CARS:
-      self.wrx_car_state_ns = _car_state.logMonoTime if _car_state and CS.canErrorCounter == self.CS_prev.canErrorCounter else 0
-
-    # Without CAN packets, parser time cannot advance. Neither a reused
-    # carState nor a card timeout report refreshes the WRX input deadline.
-    if self.CP.carFingerprint in WRX_CARS and not REPLAY:
-      now = time.monotonic_ns()
-      if _car_state and CS.canErrorCounter == self.CS_prev.canErrorCounter:
-        self.last_wrx_can_ns = now
-      elif CS.canValid and now - self.last_wrx_can_ns > WRX_INPUT_TIMEOUT_NS:
-        stale = CS.as_builder()
-        stale.canValid = False
-        stale.canTimeout = True
-        CS = stale.as_reader()
+      # card publishes in CLOCK_MONOTONIC. pandad uses CLOCK_BOOTTIME,
+      # which includes suspend. Compare the original events in Panda's
+      # clock domain so a queued grant cannot appear to follow main-on.
+      stamp = _car_state.logMonoTime if _car_state and CS.canErrorCounter == self.CS_prev.canErrorCounter else 0
+      self.wrx_car_state_ns = stamp
+      if not REPLAY:
+        now = time.monotonic_ns()
+        boot = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, "CLOCK_BOOTTIME") else now
+        self.wrx_car_state_ns = 0
+        if stamp and 0 <= now - stamp <= WRX_INPUT_TIMEOUT_NS:
+          self.wrx_car_state_ns = boot - (now - stamp)
+          self.last_wrx_can_ns = self.wrx_car_state_ns
+        elif CS.canValid and (stamp or not 0 <= boot - self.last_wrx_can_ns <= WRX_INPUT_TIMEOUT_NS):
+          # A timeout cannot refresh the deadline. Reject an expired
+          # message immediately even if the previous one was recent.
+          stale = CS.as_builder()
+          stale.canValid = False
+          stale.canTimeout = True
+          CS = stale.as_reader()
 
     self.sm.update(0)
+    if self.CP.carFingerprint in WRX_CARS and not REPLAY:
+      self.wrx_panda_now_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, "CLOCK_BOOTTIME") else time.monotonic_ns()
 
     if not self.initialized:
       all_valid = CS.canValid and self.sm.all_checks()

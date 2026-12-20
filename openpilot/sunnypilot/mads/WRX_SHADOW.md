@@ -17,6 +17,8 @@ Read `requestedMode` as the decoded selection, independent of any grant. The ACC
 
 The WRX has separate cruise-main and ACC messages. The main switch also produces two cancel indications. After a confirmed main-on transition the car interface emits one `mainCruise` release event if the inputs remain valid through the paired clear. The next clean vehicle update checks for a new Panda report. A report received just before the release was published cannot enable the system. A new report must arrive within the original request window. An ACC cancellation alone never emits this button event.
 
+On the device, Python timestamps `carState` using the monotonic clock. The C++ publisher timestamps `pandaStates` using the boot clock, which includes suspend time on Linux. The WRX comparison converts the original car-state timestamp to the boot clock and checks report age at both publication and delivery. A queued report cannot become current by arriving late. Replay retains the recorded timestamps.
+
 Three different results matter when reviewing a replay.
 
 1. The ordinary WRX interface reports the switch and the shadow computes a proposed trajectory. The passive profile cannot engage. Stock openpilot logs reserve the field used for sunnypilot's lateral permission, so its value in a stock log cannot establish a grant or a denial.
@@ -36,7 +38,9 @@ Run these host tests from their respective configured repositories. They require
 | sunnypilot | `python3 -m unittest openpilot.sunnypilot.mads.tests.test_wrx_lateral.TestWrxLateral.test_standby_policy_intent_and_controller_output` |
 | opendbc | `python3 -m unittest opendbc.safety.tests.test_wrx.TestWrxObservations.test_standby_brake_modes_and_angle_path` |
 
-The application test feeds a paired main press with ACC off through the car interface, compares simulated Panda grants and denials, and checks the lateral selector and controller separately. The C test evaluates all three brake settings on isolated copies. Remain Active can retain an existing generic MADS session. Both the WRX intent selector and the angle check veto steering during the brake hold. A first request while braking must stay disabled after release. These tests deliberately verify that the passive profile emits no commands.
+The application test needs a host C compiler and the matching opendbc checkout. It feeds the same packed switch frames to the Python car interface and the C switch monitor. An isolated copy of sunnypilot's MADS logic supplies lateral permission at 10 Hz. ACC and `CarControl.enabled` remain off. Releasing a simulated takeover that was held during the main request must leave steering disabled. The input here is a logical takeover. The WRX torque sensor's `steeringPressed` indication alone does not establish an explicit takeover.
+
+The C test evaluates all three brake settings on isolated copies. Remain Active can retain an existing generic MADS session. Both the WRX intent selector and the angle check veto steering during the brake hold. A first request while braking must stay disabled after release. These tests deliberately verify that the passive profile emits no commands.
 
 ## Capture one route
 
