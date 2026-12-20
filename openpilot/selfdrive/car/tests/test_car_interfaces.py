@@ -60,6 +60,27 @@ class TestCarInterfaces(OpenpilotTestCase):
       self.assertEqual(EventName.wrongGear in names, blocked)
       self.assertNotIn(EventName.pcmEnable, names)
 
+  def test_SUBARU_WRX_2024_double_clutch(self):
+    from openpilot.selfdrive.selfdrived.state import StateMachine
+
+    cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)
+    events, machine = CarEvents(cp), StateMachine()
+    prev = car.CarState.new_message()
+    # Only the first ACC rise may enable. A throttle blip in an accepted
+    # shift must not cause a second enable, a wrong-gear event or a reset.
+    for gear, clutch, blocked in (("drive", False, False), ("unknown", True, False), ("neutral", True, False),
+                                  ("neutral", False, False), ("neutral", True, False), ("unknown", True, False),
+                                  ("drive", False, False), ("neutral", False, True), ("unknown", False, True)):
+      cs = car.CarState.new_message(gearShifter=gear, carNotReady=clutch, blockPcmEnable=blocked, vEgo=25.)
+      cs.cruiseState.available = cs.cruiseState.enabled = True
+      cs.gasPressed = gear == "neutral" and not clutch
+      current = events.update(cs, prev, car.CarControl.new_message())
+      self.assertEqual(EventName.pcmEnable in current.names, not prev.cruiseState.enabled)
+      self.assertEqual(EventName.pcmDisable in current.names, blocked)
+      self.assertEqual(EventName.wrongGear in current.names, blocked)
+      self.assertEqual(machine.update(current), (not blocked, not blocked))
+      prev = cs
+
   def test_SUBARU_WRX_2024_cruise_events(self):
     cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)
     events = CarEvents(cp)
