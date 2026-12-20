@@ -11,7 +11,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
-from opendbc.car.subaru.values import WRX_CARS, WRX_INPUT_TIMEOUT_NS
+from opendbc.car.subaru.values import CAR, WRX_CARS, WRX_INPUT_TIMEOUT_NS
 from opendbc.car.subaru.wrx_angle import WrxAngleLimits
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import ET
@@ -129,7 +129,7 @@ class ModularAssistiveDrivingSystem:
     sm = self.selfdrive.sm
     return sm.all_checks([service]) and 0 <= time.monotonic() - sm.recv_time[service] <= WRX_INPUT_TIMEOUT_NS * 1e-9
 
-  def wrx_angle_entry_conflict(self, CS: structs.CarState) -> bool:
+  def wrx_steering_entry_conflict(self, CS: structs.CarState) -> bool:
     if self.wrx_angle_limits is None:
       return False
     # controlsd can suspend output independently of MADS, e.g. on an EPS
@@ -139,6 +139,13 @@ class ModularAssistiveDrivingSystem:
     if (active and not prev.steerFaultTemporary and not prev.steerFaultPermanent and
         self.wrx_message_fresh("carControl") and self.selfdrive.sm["carControl"].latActive):
       return False
+    # Check driver input before starting or restoring angle assistance.
+    # Contact alone is not a disengage request during continuous steering.
+    if self.CP.carFingerprint == CAR.SUBARU_WRX_2024 and CS.steeringPressed:
+      # Brake and gear pauses are still in effect until the resume tick.
+      paused = self.state_machine.state == State.paused
+      if not paused or (self.should_silent_lkas_enable(CS) and not self.state_machine.check_contains_in_list()):
+        return True
     return self.wrx_angle_limits.entry_conflict(CS.vEgo, CS.steeringAngleDeg, prev.steeringAngleDeg)
 
   def wrx_panda_valid(self) -> bool:
@@ -233,7 +240,7 @@ class ModularAssistiveDrivingSystem:
       return True
     # A pause still counts as enabled. Consume a conflicting restart so
     # a subsequent change in speed or angle cannot resume it silently.
-    if self.wrx_angle_entry_conflict(CS):
+    if self.wrx_steering_entry_conflict(CS):
       return True
     # Main already high at startup is not a switch edge. A new request
     # outside a forward gear must not become a deferred start on shifting.
@@ -269,7 +276,7 @@ class ModularAssistiveDrivingSystem:
     # The base state machine runs before MADS. Reject a conflicting
     # steering start here too, without requesting an EyeSight cancellation.
     if ((not self.enabled_toggle or self.unified_engagement_mode) and self.events.has(EventName.pcmEnable) and
-        self.wrx_angle_entry_conflict(CS)):
+        self.wrx_steering_entry_conflict(CS)):
       self.events.remove(EventName.pcmEnable)
       self.events_sp.add(EventNameSP.manualSteeringRequired)
 
@@ -277,7 +284,7 @@ class ModularAssistiveDrivingSystem:
     # End that session on a WRX veto even if ACC stays on. Clearing the
     # veto cannot restart it without another accepted ACC rising edge.
     if self.CP.carFingerprint in WRX_CARS and not self.enabled_toggle and self.selfdrive.enabled:
-      if CS.cruiseState.enabled and (CS.blockPcmEnable or self.wrx_angle_entry_conflict(CS)):
+      if CS.cruiseState.enabled and (CS.blockPcmEnable or self.wrx_steering_entry_conflict(CS)):
         self.events.add(EventName.pcmDisable)
         self.events_sp.add(EventNameSP.manualSteeringRequired)
       elif CS.stockLkas or CS.invalidLkasSetting:

@@ -380,6 +380,39 @@ class TestWrxMads(unittest.TestCase):
               self.assertTrue(self.sd.events_sp.has(EventNameSP.manualSteeringRequired))
               self.assertIn(ET.USER_DISABLE, self.sd.state_machine.current_alert_types)
 
+  def test_wrx_driver_input_at_steering_entry(self):
+    # Contact during an existing session is distinct from starting or
+    # resuming steering against driver input. No retry just on release.
+    for source, direction in product(("main", "base", "unified", "pause", "held", "continuous", "shift", "in_gear"), (-1, 1)):
+      with self.subTest(source=source, direction=direction):
+        self.setUp()
+        self.ci.CS.update(self.ci.can_parsers)
+        self.mads.enabled_toggle = source != "base"
+        if source in ("pause", "held"):
+          self.set_brake_mode(MadsSteeringModeOnBrake.PAUSE)
+        for i in range(1, 12):
+          acc = source in ("base", "unified") and (4 <= i < 8 or i == 10)
+          main = (2 if source != "main" else 4) <= i < 8 or i == 10
+          braking = (source == "pause" and i == 3) or (source == "held" and 3 <= i <= 5)
+          sample = self.wrx_sample(i, main=main, acc=acc, cancel=source in ("base", "unified") and i == 2,
+                                   brake=braking, torque=direction * 81 if i == 4 else 0)
+          cs, _ = self.ci.update([sample])
+          self.assertTrue(cs.canValid)
+          self.assertEqual(cs.steeringPressed, i == 4)
+          self.assertFalse(cs.steeringDisengage)
+          if source in ("shift", "in_gear"):
+            # Keep the packed torque samples and model a low-speed gear pause.
+            cs.vEgo = 2.
+            if i == 3 or (source == "shift" and 4 <= i <= 5):
+              cs.gearShifter = structs.CarState.GearShifter.neutral
+          self.step(cs)
+          active = self.sd.active if source == "base" else self.mads.active
+          expected = ((source in ("pause", "in_gear") and i == 2) or (source in ("held", "shift") and i in (2, 6, 7)) or
+                      (source == "continuous" and 2 <= i < 8))
+          self.assertEqual(active, expected or i == 10, i)
+          if i == 4 and acc:
+            self.assertTrue(self.sd.events_sp.has(EventNameSP.manualSteeringRequired))
+
   def test_angle_entry_check_does_not_end_active_steering(self):
     for i in range(8):
       cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=13. if i < 4 else 13.5, steeringAngleDeg=46.75)
@@ -659,9 +692,10 @@ class TestWrxMads(unittest.TestCase):
           states.append(self.step(cs))
         self.assertEqual(states, expected)
 
-  def wrx_sample(self, frame, *, main, brake, acc=False, cancel=False, camera=False, selection=0, dashboard=None):
+  def wrx_sample(self, frame, *, main, brake, acc=False, cancel=False, camera=False, selection=0, dashboard=None, torque=0):
     values = {
       (CanBus.main, "Throttle"): {"Engine_RPM": 1800},
+      (CanBus.main, "Steering_Torque"): {"Steer_Torque_Sensor": torque},
       (CanBus.alt, "Cruise_Status"): {"WRX_Gear_Indicator": 3},
       (CanBus.alt, "WRX_Direction"): {f"State_{i}": 1 for i in range(1, 5)},
       (CanBus.alt, "WRX_Cruise_Status"): {"Cruise_On": main, "Cruise_Cancel": cancel},
