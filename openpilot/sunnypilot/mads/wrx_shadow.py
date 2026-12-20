@@ -9,7 +9,8 @@ import math
 import time
 
 from opendbc.car import structs
-from opendbc.car.subaru.values import CAR, WRX_INPUT_TIMEOUT_NS
+from opendbc.car.subaru.subarucan import subaru_checksum
+from opendbc.car.subaru.values import CAR, WRX_INPUT_TIMEOUT_NS, CanBus
 from opendbc.car.subaru.wrx_angle_replay import WrxAngleReplay
 from opendbc.car.subaru.wrx_cruise import CruiseOutcome
 from opendbc.car.vehicle_model import VehicleModel
@@ -39,6 +40,44 @@ class WrxShadow:
     self.pending_ns = 0
     self.candidate = False
     self.projecting = False
+    self.camera: tuple[int, int] | None = None
+    self.last_batch_ns = 0
+    self.probe_ns = 0
+
+  def _observe_camera(self, cs, row, can_list):
+    # This clock comparison also works parked. It is independent of
+    # cruise selection, the angle model and any steering permission.
+    pending, self.probe_ns = self.probe_ns, 0
+    previous, self.camera = self.camera, None
+    if (not self.manual or not can_list or row.canMonoTime != can_list[-1][0] or not cs.canValid or cs.canTimeout or
+        cs.vehicleSensorsInvalid or cs.stockLkas or cs.invalidLkasSetting):
+      return
+
+    camera = None
+    for batch, frames in can_list:
+      if not self.last_batch_ns < batch <= row.observedBootTime:
+        return
+      self.last_batch_ns = batch
+      for address, data, bus in frames:
+        if bus == CanBus.camera and address == 0x124:
+          if (camera is not None or len(data) != 8 or data[1] & 0x10 or
+              subaru_checksum(address, None, bytearray(data)) != data[0]):
+            return
+          camera = batch, data[1] & 0xf
+
+    if camera is None:
+      self.camera = previous
+      if pending and 10_000_000 <= row.observedBootTime - pending < 20_000_000:
+        row.probeBatchTime = pending
+      return
+
+    # Require two consecutive idle packets. A new frame always consumes
+    # the previous opportunity, including a bad or late replacement.
+    stamp, counter = camera
+    if row.observedBootTime - stamp < 10_000_000:
+      self.camera = camera
+      if previous and 0 < stamp - previous[0] < 40_000_000 and counter == (previous[1] + 1) % 16:
+        row.cameraBatchTime = self.probe_ns = stamp
 
   def _veto(self, cs, row, continuous: bool) -> str:
     if not self.manual:
@@ -109,7 +148,7 @@ class WrxShadow:
       self.candidate = True
     return "candidate" if self.candidate else "awaitMainEdge"
 
-  def observe(self, cs: structs.CarState, switch: CruiseOutcome, stamp: int, panda_sm, now: int | None = None):
+  def observe(self, cs: structs.CarState, switch: CruiseOutcome, stamp: int, panda_sm, now: int | None = None, *, can_list=()):
     self.sm.update(0)
     # pandad timestamps its CAN batches and status in the boot clock domain.
     # Python services use monotonic time. Replay supplies a common log clock.
@@ -133,6 +172,7 @@ class WrxShadow:
       measuredDeg=angle if math.isfinite(angle) else 0., modelMonoTime=sm.logMonoTime['modelV2'], paramsMonoTime=sm.logMonoTime['vehicleParameters'],
       pandaMonoTime=panda_sm.logMonoTime['pandaStates'], monitoringMonoTime=sm.logMonoTime['driverMonitoringState'],
       observedMonoTime=now, observedBootTime=bus_now)
+    self._observe_camera(cs, row, can_list)
     row.modelValid = (fresh(sm, 'modelV2', now) and fresh(sm, 'vehicleParameters', now) and lp.valid and lp.sensorValid and
                       all(math.isfinite(v) for v in (model, lp.roll, lp.angleOffsetDeg, lp.stiffnessFactor, lp.steerRatio)) and
                       lp.steerRatio > 0 and lp.stiffnessFactor > 0)

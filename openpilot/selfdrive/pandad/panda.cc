@@ -184,21 +184,22 @@ void Panda::can_send(const capnp::List<cereal::CanData>::Reader &can_data_list) 
   });
 }
 
-bool Panda::can_receive(std::vector<can_frame>& out_vec) {
+bool Panda::can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch) {
+  if (batch) *batch = {};
   // Check if enough space left in buffer to store RECV_SIZE data
   assert(receive_buffer_size + RECV_SIZE <= sizeof(receive_buffer));
 
   int recv = handle->bulk_read(0x81, &receive_buffer[receive_buffer_size], RECV_SIZE);
 
-  if (PANDAD_MAXOUT) {
+  if (PANDAD_MAXOUT && recv >= 0) {
     static uint8_t junk[RECV_SIZE];
     handle->bulk_read(0xab, junk, RECV_SIZE - recv);
   }
 
-  bool ret = true;
+  bool ret = recv >= 0;
   if (recv > 0) {
     receive_buffer_size += recv;
-    ret = unpack_can_buffer(receive_buffer, receive_buffer_size, out_vec);
+    ret = unpack_can_buffer(receive_buffer, receive_buffer_size, out_vec, batch);
   }
   return ret;
 }
@@ -207,10 +208,11 @@ void Panda::can_reset_communications() {
   handle->control_write(0xc0, 0, 0);
 }
 
-bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec) {
-  int pos = 0;
+bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec, WrxBatch *batch) {
+  uint32_t pos = 0;
+  bool valid = true;
 
-  while (pos <= size - sizeof(can_header)) {
+  while (pos + sizeof(can_header) <= size) {
     can_header header;
     memcpy(&header, &data[pos], sizeof(can_header));
 
@@ -227,6 +229,30 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
       return false;
     }
 
+    const bool decorated = header.bus == 7;
+    const uint8_t *payload = &data[pos + sizeof(can_header)];
+    if (decorated) {
+      // Bus 7 is private to SPI. Even on session teardown, unwrap a complete
+      // record and never publish its trailing session or serial on CAN.
+      if (header.addr != 0x124 || data_len != 24 || header.reserved || header.rejected || header.returned || header.extended) {
+        valid = false;
+        pos += sizeof(can_header) + data_len;
+        continue;
+      }
+      header.bus = 2;
+    }
+    if (batch && header.bus == 2 && header.addr == 0x124) {
+      ++batch->cameras;
+      if (decorated) {
+        uint8_t sum = 0x24 + 1;
+        for (int i = 1; i < 8; ++i) sum += payload[i];
+        if (sum == payload[0] && !(payload[1] & 0x10)) {
+          memcpy(&batch->session, payload + 8, sizeof(batch->session));
+          memcpy(&batch->serial, payload + 16, sizeof(batch->serial));
+        }
+      }
+    }
+
     can_frame &canData = out_vec.emplace_back();
     canData.address = header.addr;
     canData.src = header.bus;
@@ -237,7 +263,7 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
       canData.src += CAN_RETURNED_BUS_OFFSET;
     }
 
-    canData.dat.assign((char *)&data[pos + sizeof(can_header)], data_len);
+    canData.dat.assign(reinterpret_cast<const char *>(payload), decorated ? 8 : data_len);
 
     pos += sizeof(can_header) + data_len;
   }
@@ -246,7 +272,7 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
   memmove(data, &data[pos], size - pos);
   size -= pos;
 
-  return true;
+  return valid;
 }
 
 uint8_t Panda::calculate_checksum(uint8_t *data, uint32_t len) {

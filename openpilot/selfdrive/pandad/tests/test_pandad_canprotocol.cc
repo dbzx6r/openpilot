@@ -1,14 +1,17 @@
+#include <array>
 #include <climits>
 
 #include "common/tests/native_test.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "selfdrive/pandad/panda.h"
+#include "selfdrive/pandad/wrx_probe.h"
 
 struct PandaTest : public Panda {
   PandaTest(int can_list_size, cereal::PandaState::PandaType hw_type);
   void test_can_send();
   void test_can_recv(uint32_t chunk_size = 0);
   void test_chunked_can_recv();
+  void test_wrx_receive();
 
   std::map<int, std::string> test_data;
   int can_list_size = 0;
@@ -95,7 +98,197 @@ void PandaTest::test_can_recv(uint32_t rx_chunk_size) {
   }
 }
 
+void PandaTest::test_wrx_receive() {
+  std::array<uint8_t, sizeof(can_header) + 24> packet = {};
+  const uint64_t session = 0xaabbccdd11223344ULL, serial = 0x1111111122222222ULL;
+  can_header header = {};
+  header.bus = 7;
+  header.addr = 0x124;
+  header.data_len_code = 12;
+  auto *payload = packet.data() + sizeof(header);
+  payload[0] = 0x26;
+  payload[1] = 1;
+  memcpy(payload + 8, &session, 8);
+  memcpy(payload + 16, &serial, 8);
+  std::vector<can_frame> frames;
+  WrxBatch batch;
+  auto decode = [&]() {
+    header.checksum = 0;
+    memcpy(packet.data(), &header, sizeof(header));
+    header.checksum = calculate_checksum(packet.data(), packet.size());
+    memcpy(packet.data(), &header, sizeof(header));
+    uint32_t size = packet.size();
+    bool ok = unpack_can_buffer(packet.data(), size, frames, &batch);
+    CHECK(!size);
+    return ok;
+  };
+  CHECK(decode());
+  CHECK(batch.cameras == 1 && batch.session == session && batch.serial == serial);
+  CHECK(frames.size() == 1 && frames[0].src == 2 && frames[0].address == 0x124);
+  CHECK(frames[0].dat == std::string(reinterpret_cast<char *>(payload), 8));
+  CHECK(decode() && batch.cameras == 2);
+  frames.clear();
+  header.returned = 1;
+  CHECK(!decode() && frames.empty());
+  header.returned = 0;
+  header.rejected = 1;
+  CHECK(!decode() && frames.empty());
+  header.rejected = 0;
+  header.reserved = 1;
+  CHECK(!decode() && frames.empty());
+  header.reserved = 0;
+  header.extended = 1;
+  CHECK(!decode() && frames.empty());
+  header.extended = 0;
+  header.addr = 0x123;
+  CHECK(!decode() && frames.empty());
+  header.addr = 0x124;
+  batch = {};
+  payload[0] ^= 1;
+  CHECK(decode() && !batch.serial && frames[0].dat.size() == 8);
+  payload[0] = 0x36;
+  payload[1] = 0x11;
+  CHECK(decode() && !batch.serial);
+
+  MessageBuilder raw;
+  auto frames_to_send = raw.initEvent().initSendcan(1);
+  frames_to_send[0].setSrc(7);
+  frames_to_send[0].setAddress(0x124);
+  frames_to_send[0].setDat(kj::arrayPtr(payload, 24));
+  pack_can_buffer(frames_to_send.asReader(), [](uint8_t *, size_t) { CHECK(false); });
+}
+
+void test_wrx_probe() {
+  MessageBuilder config;
+  auto cp = config.initEvent().initCarParams();
+  cp.setCarFingerprint("SUBARU_WRX_2024");
+  cp.setTransmissionType(cereal::CarParams::TransmissionType::MANUAL);
+  cp.setDashcamOnly(true);
+  cp.setPassive(true);
+  auto safety = cp.initSafetyConfigs(1)[0];
+  safety.setSafetyModel(cereal::CarParams::SafetyModel::NO_OUTPUT);
+  CHECK(WrxProbe::profile(cp.asReader()));
+  safety.setSafetyParam(1);
+  CHECK(!WrxProbe::profile(cp.asReader()));
+  safety.setSafetyParam(0);
+  cp.setPassive(false);
+  CHECK(!WrxProbe::profile(cp.asReader()));
+  cp.setPassive(true);
+  cp.setCarFingerprint("SUBARU_WRX_2026");
+  CHECK(!WrxProbe::profile(cp.asReader()));
+
+  uint64_t session = 0;
+  uint32_t opens = 0, closes = 0, checks = 0;
+  bool busy = false, bad_reply = false;
+  uint32_t age = 10000;
+  WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
+    CHECK(q.magic == WRX_OBS_MAGIC && q.session && !q.age_us && !q.reserved);
+    r = q;
+    if (q.kind == WRX_OBS_OPEN) {
+      CHECK(!q.serial);
+      session = q.session;
+      r.kind = WRX_OBS_OPENED;
+      ++opens;
+    } else if (q.kind == WRX_OBS_CHECK) {
+      CHECK(q.serial && q.session == session);
+      ++checks;
+      if (busy) return std::nullopt;
+      r.kind = age >= 20000 ? WRX_OBS_EXPIRED : WRX_OBS_FRESH;
+      r.age_us = age;
+      if (bad_reply) ++r.serial;
+    } else {
+      CHECK(q.kind == WRX_OBS_CLOSE && !q.serial && q.session == session);
+      r.kind = WRX_OBS_CLOSED;
+      ++closes;
+    }
+    return true;
+  });
+  health_t h = {};
+  h.safety_mode_pkt = static_cast<uint8_t>(cereal::CarParams::SafetyModel::ELM327);
+  probe.configure(true, true, h);  // OBD multiplexed
+  h.safety_param_pkt = 1;
+  probe.configure(false, true, h);
+  probe.configure(true, false, h);
+  CHECK(!opens);
+  probe.configure(true, true, h);
+  probe.configure(true, true, h);
+  CHECK(probe.active() && opens == 1);
+
+  auto answer = [&](uint64_t stamp) {
+    MessageBuilder msg;
+    auto event = msg.initEvent();
+    auto shadow = event.initCarStateSP().initWrxShadow();
+    shadow.setVersion(3);
+    shadow.setProbeBatchTime(stamp);
+    probe.observe(event.asReader());
+  };
+  probe.receive({1, session, 1}, 100, true);
+  answer(0);
+  answer(101);
+  CHECK(!checks);
+  probe.receive({}, 102, true);  // no new camera
+  answer(100);
+  answer(100);  // already consumed
+  CHECK(checks == 1);
+  probe.receive({1, session, 1}, 110, true);  // duplicate serial
+  answer(110);
+  probe.receive({1, session, 2}, 120, true);
+  probe.receive({1, 0, 0}, 121, true);  // plain camera revokes the token
+  answer(120);
+  probe.receive({2, session, 3}, 130, true);
+  answer(130);
+  probe.receive({1, session, 3}, 131, true);  // cannot recycle an ambiguous batch
+  answer(131);
+  probe.receive({1, session ^ 1, 4}, 140, true);
+  answer(140);
+  CHECK(checks == 1);
+  age = 20000;
+  probe.receive({1, session, 5}, 150, true);
+  answer(150);
+  busy = true;
+  probe.receive({1, session, 6}, 160, true);
+  answer(160);
+  busy = false;
+  answer(160);  // no retry after a busy SPI bus
+  CHECK(checks == 3 && probe.active());
+  bad_reply = true;
+  probe.receive({1, session, 7}, 170, true);
+  answer(170);
+  probe.configure(true, true, h);
+  CHECK(!probe.active() && opens == 1 && closes == 1);
+  MessageBuilder report;
+  auto state = report.initEvent().initPandaStates(1)[0];
+  probe.publish(state);
+  auto result = state.getWrxObservation();
+  CHECK(!result.getActive() && result.getChecks() == 2);
+  CHECK(result.getFresh() == 1 && result.getExpired() == 1 && result.getBusy() == 1);
+  CHECK(result.getMinFreshAgeUs() == 10000 && result.getMaxFreshAgeUs() == 10000);
+  CHECK(result.getErrors() == 1 && result.getMissed() == 1);
+
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  h.safety_mode_pkt = static_cast<uint8_t>(cereal::CarParams::SafetyModel::NO_OUTPUT);
+  h.safety_param_pkt = 0;
+  probe.configure(true, true, h);
+  CHECK(!probe.active() && closes == 2);
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  probe.receive({1, session, 1}, 200, false);
+  answer(200);
+  CHECK(!probe.active() && closes == 3 && checks == 4);
+
+  int attempts = 0;
+  WrxProbe unsupported([&](wrx_obs_wire_t, wrx_obs_wire_t &) -> std::optional<bool> {
+    ++attempts;
+    return false;
+  });
+  for (int i = 0; i < 10; ++i) unsupported.configure(true, true, h);
+  CHECK(!unsupported.active() && attempts == 1);
+}
+
 void test_can_protocol() {
+  PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
+  test_wrx_probe();
   for (auto hw_type : {cereal::PandaState::PandaType::DOS, cereal::PandaState::PandaType::RED_PANDA}) {
     for (int can_list_size : {1, 3, 5, 10, 30, 60, 100, 200}) {
       PandaTest send_test(can_list_size, hw_type);

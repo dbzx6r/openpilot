@@ -205,15 +205,17 @@ class TestWrxCan(unittest.TestCase):
     car.is_metric = True
     car.last_actuators_output = structs.CarControl.Actuators()
     car.wrx_shadow = MagicMock()
-    car.wrx_shadow.observe.return_value = custom.CarStateSP.WrxShadow.new_message(version=1, candidate=True)
+    car.wrx_shadow.observe.return_value = custom.CarStateSP.WrxShadow.new_message(version=3, candidate=True, probeBatchTime=100)
     can = can_list_to_can_capnp([(0x22c, bytes(8), 1)])
     with patch.object(card.messaging, 'drain_sock_raw', return_value=[can]):
       car.step()
       self.assertTrue(car.initialized_prev)
+      self.assertEqual(car.wrx_shadow.observe.call_args.kwargs["can_list"], can_capnp_to_list([can]))
       sent = dict(call.args for call in car.pm.send.call_args_list)
       self.assertEqual(set(sent), {'carState', 'carStateSP', 'carOutput'})
       with log.Event.from_bytes(sent['carStateSP'].to_bytes()) as e:
         self.assertTrue(e.valid and e.carStateSP.wrxShadow.candidate)
+        self.assertEqual(e.carStateSP.wrxShadow.probeBatchTime, 100)
       self.assertTrue(car.CP.passive and car.CP.dashcamOnly)
       car.pm.reset_mock()
       car.wrx_shadow.observe.side_effect = ValueError('missing sample')

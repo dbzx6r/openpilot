@@ -576,6 +576,25 @@ struct PandaState @0xa7649e2575e4591e {
   nmiReset @40 :Bool;
   hardfaultReset @41 :Bool;
 
+  # Passive WRX timing only. These counters never grant control.
+  wrxObservation @42 :WrxObservation;
+  struct WrxObservation {
+    active @0 :Bool;
+    cameras @1 :UInt32;
+    tagged @2 :UInt32;
+    checks @3 :UInt32;
+    fresh @4 :UInt32;
+    expired @5 :UInt32;
+    rejected @6 :UInt32;
+    missed @7 :UInt32;       # token invalidated before a check
+    unmatched @8 :UInt32;    # observer replied without a matching batch
+    busy @9 :UInt32;         # skipped because ordinary SPI traffic held the bus
+    errors @10 :UInt32;
+    lastAgeUs @11 :UInt32;
+    minFreshAgeUs @12 :UInt32;
+    maxFreshAgeUs @13 :UInt32;
+  }
+
   enum FaultStatus {
     none @0;
     faultTemp @1;

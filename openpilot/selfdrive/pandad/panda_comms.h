@@ -2,8 +2,11 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
+
+#include "panda/board/wrx_observation.h"
 
 
 #define TIMEOUT 0
@@ -21,6 +24,8 @@ public:
   int control_read(uint8_t request, uint16_t param1, uint16_t param2, unsigned char *data, uint16_t length, unsigned int timeout=TIMEOUT);
   int bulk_write(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout=TIMEOUT);
   int bulk_read(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout=TIMEOUT);
+  // nullopt skips a busy SPI bus, false indicates a failed transfer.
+  std::optional<bool> observe(wrx_obs_wire_t request, wrx_obs_wire_t &reply);
   void cleanup();
 
   static std::vector<std::string> list();

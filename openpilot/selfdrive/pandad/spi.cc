@@ -32,6 +32,7 @@ enum SpiError {
   NACK = -2,
   ACK_TIMEOUT = -3,
   SILENT = -4,
+  BUSY = -5,
 };
 
 const unsigned int SPI_MIN_TIMEOUT = 100; // milliseconds
@@ -40,15 +41,27 @@ const std::string SPI_DEVICE = "/dev/spidev0.0";
 
 class LockEx {
 public:
-  LockEx(int fd_, std::recursive_mutex &m_) : fd(fd_), m(m_) {
-    m.lock();
-    flock(fd, LOCK_EX);
+  LockEx(int fd_, std::recursive_mutex &m_, bool optional) : fd(fd_), m(m_) {
+    if (optional) {
+      if (!m.try_lock()) return;
+      if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        m.unlock();
+        return;
+      }
+    } else {
+      m.lock();
+      flock(fd, LOCK_EX);
+    }
+    locked = true;
   }
 
   ~LockEx() {
+    if (!locked) return;
     flock(fd, LOCK_UN);
     m.unlock();
   }
+
+  bool locked = false;
 
 private:
   int fd;
@@ -189,6 +202,15 @@ static uint32_t random_id() {
   return rng();
 }
 
+std::optional<bool> PandaSpiHandle::observe(wrx_obs_wire_t request, wrx_obs_wire_t &reply) {
+  // Never enter the CAN transmitter's indefinite NACK retry loop. Give a
+  // single metadata exchange at most one tenth of a pandad tick to poll.
+  const int ret = spi_transfer(WRX_OBS_ENDPOINT, random_id(), reinterpret_cast<uint8_t *>(&request), sizeof(request),
+                               reinterpret_cast<uint8_t *>(&reply), sizeof(reply), millis_since_boot() + 1.0);
+  if (ret == SpiError::BUSY) return std::nullopt;
+  return ret == static_cast<int>(sizeof(reply));
+}
+
 // standard CRC-32, same as zlib's crc32()
 static uint32_t crc32(const uint8_t *data, uint32_t len) {
   static const auto table = [] {
@@ -304,7 +326,8 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
     return p;
   }();
 
-  LockEx lock(spi_fd, hw_lock);
+  LockEx lock(spi_fd, hw_lock, endpoint == WRX_OBS_ENDPOINT);
+  if (!lock.locked) return SpiError::BUSY;
 
   // the response is always read in one transfer of rx_len
   const uint32_t rx_len = sizeof(spi_resp_header) + max_rx_len + SPI_CRC_SIZE;

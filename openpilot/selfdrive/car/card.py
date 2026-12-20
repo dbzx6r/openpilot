@@ -225,7 +225,7 @@ class Car:
     if self.wrx_shadow is not None and (switch := getattr(self.CI, "wrx_switch", None)) is not None:
       try:
         stamp = can_list[-1][0] if can_rcv_valid else 0
-        CS_SP.wrxShadow = self.wrx_shadow.observe(CS, switch.outcome, stamp, self.sm)
+        CS_SP.wrxShadow = self.wrx_shadow.observe(CS, switch.outcome, stamp, self.sm, can_list=can_list)
       except Exception:
         # Losing diagnostics must not interrupt carState or raw CAN logging.
         self.wrx_shadow = None

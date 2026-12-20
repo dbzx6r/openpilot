@@ -497,6 +497,8 @@ struct CarStateSP @0xb86e6369214c01c8 {
     monitoringMonoTime @35 :UInt64;  # driverMonitoringState.logMonoTime
     observedMonoTime @36 :UInt64;  # CLOCK_MONOTONIC for Python services
     observedBootTime @37 :UInt64;  # CLOCK_BOOTTIME for CAN and Panda
+    cameraBatchTime @38 :UInt64;  # exact CAN batch containing the idle camera frame
+    probeBatchTime @39 :UInt64;  # same batch on the next eligible tick, for timing only
 
     enum RequestedMode {
       off @0;

@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+from opendbc.can import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
@@ -30,6 +31,8 @@ class ShadowInputs:
 
 
 class TestWrxShadow(unittest.TestCase):
+  pack = CANPacker("subaru_global_2017_generated").make_can_msg
+
   def setUp(self):
     car = CAR.SUBARU_WRX_2024
     fw = [structs.CarParams.CarFw(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
@@ -262,3 +265,69 @@ class TestWrxShadow(unittest.TestCase):
     self.assertEqual(row.observedMonoTime, row.observedBootTime)
     legacy = custom.CarStateSP.WrxShadow.new_message(version=2, monitoringValid=True)
     self.assertEqual((legacy.monitoringMonoTime, legacy.observedMonoTime, legacy.observedBootTime), (0, 0, 0))
+    self.assertEqual((legacy.cameraBatchTime, legacy.probeBatchTime), (0, 0))
+
+  def camera(self, counter, request=False):
+    return self.pack("ES_LKAS_ANGLE", 2, {"COUNTER": counter, "LKAS_Request": request})
+
+  def observe_batches(self, now, *batches):
+    return self.shadow.observe(self.cs, Switch.NONE, batches[-1][0] if batches else 0, self.sm, now=now, can_list=batches)
+
+  def test_camera_timing_uses_original_batch_once(self):
+    self.cs.standstill = self.cs.parkingBrake = True
+    self.cs.vEgo = -0.002
+    self.cs.gearShifter = "neutral"
+    t = self.t
+    seed = self.observe_batches(t - 19_000_000, (t - 20_000_000, [self.camera(15)]))
+    self.assertFalse(seed.cameraBatchTime or seed.probeBatchTime)
+    unrelated = (0x124, bytes(8), 0)
+    row = self.observe_batches(t + 9_999_999, (t, [self.camera(0)]), (t + 2_000_000, [unrelated]))
+    self.assertEqual((row.cameraBatchTime, row.canMonoTime, row.probeBatchTime), (t, t + 2_000_000, 0))
+    boot = t + 10_000_000
+    with patch("time.monotonic_ns", return_value=boot - 50_000_000), patch("time.CLOCK_BOOTTIME", 7, create=True), \
+         patch("time.clock_gettime_ns", return_value=boot, create=True):
+      row = self.shadow.observe(self.cs, Switch.NONE, boot, self.sm, can_list=[(boot, [unrelated])])
+    self.assertEqual((row.cameraBatchTime, row.probeBatchTime), (0, t))
+    self.assertFalse(row.candidate or row.angleSample or row.projecting)
+    event = log.Event.new_message()
+    event.init("carStateSP").wrxShadow = row
+    with log.Event.from_bytes(event.to_bytes()) as recorded:
+      self.assertEqual(recorded.carStateSP.wrxShadow.probeBatchTime, t)
+    self.assertFalse(self.observe_batches(t + 15_000_000, (t + 15_000_000, [unrelated])).probeBatchTime)
+    self.cp.transmissionType = "unknown"
+    self.shadow = WrxShadow(self.cp, self.sm)
+    self.observe_batches(t, (t, [self.camera(0)]))
+    self.assertFalse(self.observe_batches(boot, (boot, [self.camera(1)])).cameraBatchTime)
+
+  def test_camera_input_rejections(self):
+    t = self.t
+    cam = self.camera(1)
+    damaged = (0x124, bytes([cam[1][0] ^ 1]) + cam[1][1:], 2)
+    for name, frames, gap, age in (
+        ("bad checksum", [damaged], 20, 1), ("truncated", [(0x124, cam[1][:7], 2)], 20, 1),
+        ("counter", [self.camera(3)], 20, 1), ("gap", [cam], 40, 1), ("stale", [cam], 20, 10),
+        ("request", [self.camera(1, True)], 20, 1), ("future", [cam], 20, -1), ("duplicate", [cam, cam], 20, 1)):
+      with self.subTest(name=name):
+        self.shadow = WrxShadow(self.cp, self.sm)
+        prev = t - gap * 1_000_000
+        self.observe_batches(prev, (prev, [self.camera(0)]))
+        row = self.observe_batches(t + age * 1_000_000, (t, frames))
+        self.assertFalse(row.cameraBatchTime or row.probeBatchTime)
+        self.assertFalse(self.observe_batches(t + 15_000_000, (t + 12_000_000, [])).probeBatchTime)
+
+  def test_camera_probe_cannot_be_deferred(self):
+    t = self.t
+    for name in ("early", "late", "missing", "new", "active", "invalid", "selected", "reordered"):
+      with self.subTest(name=name):
+        self.shadow = WrxShadow(self.cp, self.sm)
+        self.observe_batches(t - 20_000_000, (t - 20_000_000, [self.camera(0)]))
+        self.cs.vEgo = -0.002
+        self.assertEqual(self.observe_batches(t + 2, (t, [self.camera(1)]), (t + 1, [])).cameraBatchTime, t)
+        self.cs.canValid = name != "invalid"
+        self.cs.invalidLkasSetting = name == "selected"
+        frames = [self.camera(2, name == "active")] if name in ("new", "active") else []
+        now = t + {"early": 9_999_999, "late": 20_000_000}.get(name, 13_000_000)
+        batches = [] if name == "missing" else [(t + 1 if name == "reordered" else now, frames)]
+        self.assertFalse(self.observe_batches(now, *batches).probeBatchTime)
+        self.cs.canValid, self.cs.invalidLkasSetting = True, False
+        self.assertFalse(self.observe_batches(t + 19_999_999, (t + 19_999_999, [])).probeBatchTime)

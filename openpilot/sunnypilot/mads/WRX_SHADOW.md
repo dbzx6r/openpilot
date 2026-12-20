@@ -86,6 +86,7 @@ Only after a clean review, ordinary manual journeys can add moving input and obs
 |---|---|
 | `version`, `canMonoTime`, `modelMonoTime`, `paramsMonoTime` | Schema version and input timestamps in nanoseconds |
 | `monitoringMonoTime`, `observedMonoTime`, `observedBootTime` | Version 3 records the monitoring publication consumed and two sequential observer clock readings. Compare monitoring with MONOTONIC and CAN with BOOTTIME. These are observer samples, with no bus deadline implied |
+| `cameraBatchTime`, `probeBatchTime` | Optional version 3 timing pair. Both identify the same CAN batch by its `logMonoTime` in BOOTTIME nanoseconds. A zero field indicates no sample on this row, including in older logs |
 | `switchEvent`, `pending`, `pairedRelease` | Counter-matched switch outcome, including the paired cancel pulse that accompanies main-on |
 | `main`, `acc`, `brake`, `cameraSelected`, `cameraRequest`, `driverInput` | Decoded observations. Read the adjacent `carState` and raw CAN for clutch, gear, driver torque and fault details |
 | `candidate`, `reason` | Strict paired-edge comparison retained from version 1 |
@@ -94,6 +95,8 @@ Only after a clean review, ordinary manual journeys can add moving input and obs
 | `measuredDeg`, `targetDeg` | Measured wheel angle and projected standard-model target. Idle targets track the measured wheel |
 | `angleSample`, `projectedDeg`, `maxAngleDeg`, `maxDeltaDeg`, `limitsOk`, `conflictSinceStart` | Read the projected angle and numerical limits only when `angleSample` is true, nominally at 50 Hz |
 | `pandaFresh`, `pandaMonoTime`, `pandaMode`, `pandaNoOutput`, `pandaLateralAllowed` | Actual first Panda report, independent of the candidate. A passive device can report diagnostic mode |
+
+Timing can be measured while parked with cruise off. On a manual WRX, `cameraBatchTime` identifies the batch containing a single idle bus 2 `0x124` frame, even if `card` drains newer batches at the same time. The frame must follow a checksummed idle frame with the next counter in under 40 ms. Its age at `observedBootTime` must be under 10 ms. Only the next update can repeat that timestamp in `probeBatchTime`, at an age of at least 10 ms and under 20 ms, with no intervening camera frame. Invalid input or factory steering selection cancels the sample. These timestamps contain no steering command and confer no permission.
 
 The strict comparison requires a confirmed off-to-on transition and its matching release while ACC remains off. A late dashboard confirmation, main already on at boot, an ACC cancellation or a brake release cannot create a fresh switch press. This explains why a log can show `standby` with `candidate` false.
 

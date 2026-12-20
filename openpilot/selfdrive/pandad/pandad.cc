@@ -1,4 +1,5 @@
 #include "selfdrive/pandad/pandad.h"
+#include "selfdrive/pandad/wrx_probe.h"
 
 #include <array>
 #include <bitset>
@@ -52,7 +53,8 @@ Panda *connect(std::string serial) {
     return panda.release();
   }
 
-  if (!panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK")) {
+  panda->firmware_matched = panda->up_to_date();
+  if (!panda->firmware_matched && !getenv("BOARDD_SKIP_FW_CHECK")) {
     throw std::runtime_error("Panda firmware out of date. Run pandad.py to update.");
   }
 
@@ -86,15 +88,17 @@ void can_send_thread(Panda *panda, bool fake_send) {
   }
 }
 
-void can_recv(Panda *panda, PubMaster *pm) {
+void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe) {
   static std::vector<can_frame> raw_can_data;
   {
     raw_can_data.clear();
-    bool valid = panda->can_receive(raw_can_data);
+    WrxBatch batch;
+    bool valid = panda->can_receive(raw_can_data, &batch);
 
     MessageBuilder msg;
     auto evt = msg.initEvent();
     evt.setValid(valid);
+    probe.receive(batch, evt.getLogMonoTime(), valid);
     auto canData = evt.initCan(raw_can_data.size());
     for (size_t i = 0; i < raw_can_data.size(); ++i) {
       canData[i].setAddress(raw_can_data[i].address);
@@ -165,7 +169,8 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad) {
+std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad,
+                                     WrxProbe &probe, bool probe_eligible) {
   // build msg
   MessageBuilder msg;
   auto evt = msg.initEvent();
@@ -211,6 +216,8 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
 
   auto ps = pss[0];
   fill_panda_state(ps, panda->hw_type, health);
+  probe.configure(is_onroad, probe_eligible && ignition_local && !spoofing_started, health);
+  probe.publish(ps);
 
   auto cs = std::array{ps.initCanState0(), ps.initCanState1(), ps.initCanState2()};
   for (uint32_t j = 0; j < PANDA_CAN_CNT; j++) {
@@ -258,9 +265,11 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started, bool always_offroad) {
-  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad);
+void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started,
+                         bool always_offroad, WrxProbe &probe, bool probe_eligible) {
+  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad, probe, probe_eligible);
   if (!ignition_opt) {
+    probe.stop(true);
     LOGE("Failed to get ignition_opt");
     return;
   }
@@ -358,17 +367,20 @@ void pandad_run(Panda *panda) {
   std::thread send_thread(can_send_thread, panda, fake_send);
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState", "selfdriveStateSP"});
+  SubMaster sm({"selfdriveState", "deviceState", "selfdriveStateSP", "carParams"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
   bool engaged = false;
   bool engaged_mads = false;
   bool is_onroad = false;
   bool always_offroad = false;
+  WrxProbe probe([panda](wrx_obs_wire_t req, wrx_obs_wire_t &reply) { return panda->observe(req, reply); });
+  std::thread observation_thread;
+  bool passive_wrx = false;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
-    can_recv(panda, &pm);
+    can_recv(panda, &pm, probe);
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -384,8 +396,34 @@ void pandad_run(Panda *panda) {
       }
       engaged_mads = process_mads_heartbeat(&sm);
       always_offroad = panda_safety.getOffroadMode();
-      process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad);
+      if (!is_onroad) {
+        passive_wrx = false;
+      } else if (sm.updated("carParams")) {
+        passive_wrx = sm.valid("carParams") && sm["carParams"].isCarParams() && WrxProbe::profile(sm["carParams"].getCarParams());
+      }
+      const bool probe_eligible = passive_wrx && panda->firmware_matched && panda->hw_type == cereal::PandaState::PandaType::CUATRO &&
+                                  sm.allAliveAndValid({"deviceState", "carParams"}) && !engaged && !engaged_mads && !fake_send;
+      process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad, probe, probe_eligible);
       panda_safety.configureSafetyMode(is_onroad);
+      if (probe.active() && !observation_thread.joinable()) {
+        // Poll separately so a shadow reply need not wait for the next CAN
+        // read. SubMaster does nonblocking receives after its bounded poll.
+        observation_thread = std::thread([&probe]() {
+          util::set_thread_name("wrx_observe");
+          try {
+            SubMaster shadow({"carStateSP"});
+            while (!do_exit && probe.active()) {
+              shadow.update(10);
+              if (shadow.updated("carStateSP")) probe.observe(shadow["carStateSP"]);
+            }
+          } catch (const std::exception &e) {
+            probe.stop(true);
+            LOGE("WRX observation stopped: %s", e.what());
+          }
+        });
+      } else if (!probe.active() && observation_thread.joinable()) {
+        observation_thread.join();
+      }
     }
 
     // Send out peripheralState at 2Hz
@@ -406,6 +444,9 @@ void pandad_run(Panda *panda) {
 
     rk.keepTime();
   }
+
+  probe.stop();
+  if (observation_thread.joinable()) observation_thread.join();
 
   // Close relay on exit to prevent a fault
   if (is_onroad && !engaged) {

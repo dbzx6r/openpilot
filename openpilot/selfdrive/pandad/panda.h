@@ -42,6 +42,13 @@ struct can_frame {
   long src;
 };
 
+// One receive batch only. Transport metadata never enters cereal::CanData.
+struct WrxBatch {
+  uint32_t cameras = 0;
+  uint64_t session = 0;
+  uint64_t serial = 0;
+};
+
 
 class Panda {
 private:
@@ -51,6 +58,7 @@ public:
   Panda(std::string serial);
 
   cereal::PandaState::PandaType hw_type = cereal::PandaState::PandaType::UNKNOWN;
+  bool firmware_matched = false;
 
   std::string hw_serial();
 
@@ -74,7 +82,8 @@ public:
   void send_heartbeat(bool engaged, bool engaged_mads);
   void set_can_fd_auto(uint16_t bus, bool enabled);
   void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
-  bool can_receive(std::vector<can_frame>& out_vec);
+  bool can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch = nullptr);
+  std::optional<bool> observe(wrx_obs_wire_t request, wrx_obs_wire_t &reply) { return handle->observe(request, reply); }
   void can_reset_communications();
 
 protected:
@@ -85,6 +94,6 @@ protected:
   Panda() {}
   void pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data_list,
                          std::function<void(uint8_t *, size_t)> write_func);
-  bool unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec);
+  bool unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec, WrxBatch *batch = nullptr);
   uint8_t calculate_checksum(uint8_t *data, uint32_t len);
 };
