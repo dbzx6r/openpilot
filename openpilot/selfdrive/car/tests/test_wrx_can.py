@@ -35,7 +35,7 @@ class TestWrxCan(unittest.TestCase):
     daemon.CP = daemon.CI.CP
     daemon.initialized_prev = True
     daemon.sm, daemon.pm, daemon.wrx_monitor = MagicMock(), MagicMock(), MagicMock()
-    daemon.sm.updated = {"carControl": True}
+    daemon.sm.updated = {"carControl": True, "carControlSP": True}
     daemon.sm.all_alive.return_value = daemon.sm.all_checks.return_value = True
     daemon.wrx_monitor.all_checks.return_value = True
     daemon.wrx_monitor.__getitem__.return_value = log.DriverMonitoringState.new_message()
@@ -79,17 +79,21 @@ class TestWrxCan(unittest.TestCase):
     cs.cruiseState.available = True
     daemon.CI.CS.out = cs
     cc = structs.CarControl(latActive=True)
+    cc_sp = custom.CarControlSP.new_message()
+    cc_sp.mads.available = True
+    cc_sp.mads.state = "enabled"
+    cc_sp.mads.enabled = cc_sp.mads.active = True
     cc.actuators.steeringAngleDeg = 1.
     monitor = daemon.wrx_monitor
     dm = monitor["driverMonitoringState"]
     monitor.logMonoTime = {"driverMonitoringState": 304_673_548_657}
     offset = 2_000_000_000
 
-    def decide(now, publication):
-      daemon.sm.logMonoTime = {"carControl": publication}
+    def decide(now, publication, sp_stamp=None):
+      daemon.sm.logMonoTime = {"carControl": publication, "carControlSP": publication + 50_000 if sp_stamp is None else sp_stamp}
       with patch.object(card, "REPLAY", False), patch.object(card.time, "monotonic", return_value=now * 1e-9), \
            patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True), patch.object(card.time, "clock_gettime_ns", return_value=now + offset, create=True):
-        daemon.controls_update(cs, cc, structs.CarControlSP())
+        daemon.controls_update(cs, cc, cc_sp)
       monitor.update.assert_called_with(0)
       with log.Event.from_bytes(daemon.pm.send.call_args.args[1]) as e:
         return [bytes(m.dat) for m in e.sendcan]
@@ -132,14 +136,52 @@ class TestWrxCan(unittest.TestCase):
       self.assertTrue(daemon.wrx_monitor_blocked)
       cc.latActive = False
       daemon.CI.CS.wrx_camera = None
-      self.assertFalse(decide(304_770_000_000, 304_766_000_000))
+      # A fresh inactive latActive can be a blinker pause, a suspended
+      # MADS session or an override with the base machine still enabled.
+      for i, state in enumerate(("enabled", "paused", "disabled")):
+        cc_sp.mads.state = state
+        cc_sp.mads.enabled = state != "disabled"
+        cc_sp.mads.active = state == "enabled"
+        cc.enabled = state == "disabled"
+        now = 304_770_000_000 + i * 10_000_000
+        self.assertFalse(decide(now, now - 4_000_000))
+        self.assertTrue(daemon.wrx_monitor_blocked)
+      cc.enabled = False
+      self.assertFalse(decide(304_800_000_000, 304_796_000_000, sp_stamp=304_786_050_000))
+      self.assertTrue(daemon.wrx_monitor_blocked)
+      daemon.sm.updated["carControlSP"] = False
+      self.assertFalse(decide(304_810_000_000, 304_806_000_000))
+      self.assertTrue(daemon.wrx_monitor_blocked)
+      daemon.sm.updated["carControlSP"] = True
+      cc_sp.mads.available = False
+      self.assertFalse(decide(304_820_000_000, 304_816_000_000))
+      self.assertTrue(daemon.wrx_monitor_blocked)
+      cc_sp.mads.available = True
+      self.assertFalse(decide(304_825_000_000, 304_822_000_000))
       self.assertFalse(daemon.wrx_monitor_blocked)
       cc.latActive = True
-      daemon.CI.CS.wrx_camera = (304_778_000_000 + offset, 13)
-      self.assertFalse(decide(304_780_000_000, 304_776_000_000))
+      cc_sp.mads.enabled = cc_sp.mads.active = True
+      cc_sp.mads.state = "enabled"
+      daemon.CI.CS.wrx_camera = (304_828_000_000 + offset, 13)
+      self.assertFalse(decide(304_830_000_000, 304_826_000_000))
       self.assertTrue(daemon.CC_prev.latActive)
       daemon.CI.CS.wrx_camera = None
-      self.assertEqual(len(decide(304_790_000_000, 304_786_000_000)), 1)
+      self.assertEqual(len(decide(304_840_000_000, 304_836_000_000)), 1)
+
+  def test_candidate_monitoring_block_is_published(self):
+    daemon = self.candidate_daemon()
+    daemon.sm.frame = 1
+    daemon.rk = MagicMock(remaining=0.)
+    daemon.can_rcv_cum_timeout_counter = 0
+    daemon.last_actuators_output = structs.CarControl.Actuators()
+    cs = structs.CarState(canValid=True)
+    for veto, cancel in ((False, False), (True, False), (True, True), (False, True)):
+      daemon.wrx_monitor_blocked = veto
+      cs.blockPcmEnable = cancel
+      daemon.state_publish(cs, custom.CarStateSP.new_message(), None)
+      sent = dict(call.args for call in daemon.pm.send.call_args_list)
+      self.assertEqual(sent["carState"].carState.blockPcmEnable, veto or cancel)
+      self.assertEqual(cs.blockPcmEnable, cancel)
 
   def test_shadow_never_drives_controls(self):
     # Exercise the ordinary card publisher, even with downstream controls

@@ -47,8 +47,8 @@ class TestWrxCandidate(unittest.TestCase):
     self.panda.alternativeExperience = sd.CP.alternativeExperience
     self.ctrl = ControlsExt.__new__(ControlsExt)
     self.ctrl.CP = sd.CP
-    self.ctrl.blinker_pause_lateral = MagicMock()
-    self.ctrl.blinker_pause_lateral.update.return_value = False
+    self.blinker = self.ctrl.blinker_pause_lateral = MagicMock()
+    self.blinker.update.return_value = False
     sd.sm.logMonoTime = {"pandaStates": 0}
     self.awaiting = False
     self.lib = None
@@ -117,7 +117,7 @@ class TestWrxCandidate(unittest.TestCase):
             self.assertEqual(cc.latActive, cc.enabled or (failure is None and mads and i >= 30), i)
             self.assertEqual(cc.latActive, self.sd.mads.active if mads else self.sd.active)
 
-  def integrated_step(self, i, *, phase=0, signals=None, **inputs):
+  def integrated_step(self, i, *, phase=0, signals=None, extra=None, blocked=False, **inputs):
     # Packed CAN at 50 Hz, application at 100 Hz, health sampled at 10 Hz.
     # Both the Python parser and registered C hooks consume these bytes.
     stamp = (100 + i) * 10_000_000
@@ -162,7 +162,8 @@ class TestWrxCandidate(unittest.TestCase):
       self.panda.safetyRxChecksInvalid = not lib.safety_config_valid()
       self.panda.controlsAllowed = self.panda.controlsAllowedLongitudinal = lib.get_controls_allowed()
       self.panda.controlsAllowedLateral = self.panda.controlsAllowed or lib.get_controls_allowed_lateral()
-    cc = self.application(cs, stamp, report)
+    cs.blockPcmEnable |= blocked
+    cc = self.application(cs, stamp, report, extra)
     self.assertFalse(cc.longActive)
     _, sends = self.ci.apply(cc, structs.CarControlSP(), stamp)
     self.assertEqual(len(sends), int(cc.latActive and self.awaiting), (i, cc.latActive))
@@ -273,6 +274,35 @@ class TestWrxCandidate(unittest.TestCase):
             self.assertTrue(self.sd.mads.enabled if mads else self.sd.enabled, i)
           if i >= 54:
             self.assertFalse(self.sd.mads.enabled or self.sd.enabled, i)
+
+  def test_monitoring_veto_ends_session(self):
+    # The app can see lockout directly or only through card's next
+    # carState. Neither a brief blinker pause nor a gear change can
+    # restart steering when the veto clears and permission stays high.
+    for mads, acc, shift in ((False, True, False), (True, True, False), (True, False, False), (True, False, True)):
+      for direct in (True, False):
+        with self.subTest(mads=mads, acc=acc, shift=shift, direct=direct):
+          self.start(mads=mads)
+          sd = self.sd
+          sd.AM = AlertManager()
+          sd.personality = log.LongitudinalPersonality.standard
+          sd.is_metric = True
+          for i in range(71):
+            sd.sm.frame = i
+            self.blinker.update.return_value = i == 41
+            signals = {"Cruise_Status": {"Clutch_Depressed": shift and 38 <= i < 46, "WRX_Gear_Indicator": 0 if shift and 38 <= i < 46 else 3}}
+            cc = self.integrated_step(i, main=i >= 12, cancel=i in (12, 14), acc=acc and i >= 24, brake=False, signals=signals,
+                                      extra=Event.tooDistracted if direct and i == 40 else None, blocked=not direct and i == 40)
+            SelfdriveD.update_alerts(cast(SelfdriveD, sd), sd.CS_prev)
+            if i == 36:
+              self.assertTrue(cc.latActive)
+            if i == 39 and shift:
+              self.assertTrue(sd.mads.enabled and not sd.mads.active)
+            if i >= 40:
+              self.assertFalse(cc.enabled or cc.latActive or sd.mads.enabled or sd.mads.active or sd.mads.wrx_pending, i)
+              self.assertIsNone(self.staged, i)
+              self.assertEqual(sd.AM.current_alert.alert_type, "manualSteeringRequired/userDisable", i)
+              self.assertEqual(sd.AM.current_alert.alert_text_1 == "Factory Cruise Still Active", acc, i)
 
   def test_retained_cruise_alert(self):
     self.start(mads=False)

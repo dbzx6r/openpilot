@@ -264,7 +264,8 @@ class SelfdriveD:
         self.params.remove("DriverTooDistracted")
         self.dm_lockout_set = False
       # No entry conditions
-      if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
+      dm = self.sm['driverMonitoringState']
+      if dm.lockout or dm.alwaysOnLockout or (self.mads.wrx_candidate and dm.noResponseForceDecel):
         self.events.add(EventName.tooDistracted)
       # Alerts
       if self.sm.updated['driverMonitoringState'] and self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleep.warning and \
@@ -653,6 +654,10 @@ class SelfdriveD:
       if warning is not None and warning.active(self.sm.frame):
         for event in (EventName.pedalPressed, EventName.pcmDisable, EventName.steerDisengage):
           self.AM.alerts.pop(f"{self.events.get_event_name(event)}/{ET.USER_DISABLE}", None)
+        if self.mads.wrx_candidate:
+          # A preceding shift or handoff can leave a blank pause alert
+          # at a higher priority than the steering takeover warning.
+          self.AM.alerts.pop(f"silentLkasDisable/{ET.USER_DISABLE}", None)
 
     self.AM.process_alerts(self.sm.frame, clear_event_types)
     # WRX speed control can outlast a steering takeover. Use the current

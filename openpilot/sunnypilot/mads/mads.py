@@ -323,8 +323,9 @@ class ModularAssistiveDrivingSystem:
     # Steering alone needs its own grant on main entry, on loss of ACC
     # and throughout standby. The brake preference does not grant it.
     prev = self.selfdrive.CS_prev
-    if self.wrx_candidate and CS.steeringDisengage and self.wrx_panda_valid():
-      return False  # Matched takeover. Both machines consume the driver disable.
+    if (self.wrx_candidate and (CS.steeringDisengage or (self.selfdrive.enabled_prev and CS.cruiseState.enabled and
+        self.events.has(EventName.tooDistracted))) and self.wrx_panda_valid()):
+      return False  # Deliberate disengagement. A retained base grant is not a standby mismatch.
     if (self.enabled and self.selfdrive.enabled and CS.cruiseState.enabled and not prev.cruiseState.enabled and
         not (CS.brakePressed or CS.blockPcmEnable or self.events.has(EventName.buttonCancel))):
       # Leaving standby changes the source of permission. A cached
@@ -452,6 +453,15 @@ class ModularAssistiveDrivingSystem:
       elif CS.stockLkas or CS.invalidLkasSetting:
         self.events_sp.add(EventNameSP.manualSteeringRequired)
 
+    # tooDistracted normally prevents entry only. A monitoring veto
+    # (including one reported by card) must also end ongoing or paused
+    # steering and its heartbeat, even with factory ACC still running.
+    if self.wrx_candidate and (self.selfdrive.enabled or self.enabled) and (CS.blockPcmEnable or self.events.has(EventName.tooDistracted)):
+      if self.selfdrive.enabled and not self.events.has(EventName.pcmDisable):
+        self.events.add(EventName.pcmDisable)
+      if not self.events_sp.has(EventNameSP.manualSteeringRequired):
+        self.events_sp.add(EventNameSP.manualSteeringRequired)
+
   def update_events(self, CS: structs.CarState):
     main_request = self.main_enabled_toggle and CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available
     if self.wrx_angle_limits is not None:
@@ -481,7 +491,8 @@ class ModularAssistiveDrivingSystem:
         # A camera request or selection does not confirm EyeSight has
         # taken over. Show the steering warning even when ACC is off.
         takeover = self.selfdrive.enabled or CS.stockLkas or CS.invalidLkasSetting or (self.wrx_candidate and CS.cruiseState.enabled)
-        self.events_sp.add(EventNameSP.manualSteeringRequired if takeover else EventNameSP.lkasDisable)
+        if not (self.wrx_candidate and self.events_sp.has(EventNameSP.manualSteeringRequired)):
+          self.events_sp.add(EventNameSP.manualSteeringRequired if takeover else EventNameSP.lkasDisable)
       return
 
     if self.wrx_candidate and self.enabled and CS.gearShifter in (GearShifter.neutral, GearShifter.unknown):

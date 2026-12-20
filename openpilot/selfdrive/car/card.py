@@ -19,6 +19,7 @@ from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS, WRX_INPUT_TIMEOUT_NS, is_wrx_angle_candidate
+from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -269,6 +270,10 @@ class Car:
     cs_send = messaging.new_message('carState')
     cs_send.valid = CS.canValid
     cs_send.carState = CS
+    if self.wrx_monitor is not None and self.wrx_monitor_blocked:
+      # A veto seen between the selfdrived and card samples must end
+      # the session too. Preserve the decoder's original cancel bits.
+      cs_send.carState.blockPcmEnable = True
     cs_send.carState.canErrorCounter = self.can_rcv_cum_timeout_counter
     cs_send.carState.cumLagMs = -self.rk.remaining * 1000.
     self.pm.send('carState', cs_send)
@@ -325,10 +330,14 @@ class Car:
         if not monitoring_ok:
           self.wrx_monitor_blocked = True
         if self.wrx_monitor_blocked:
-          # Lockout clearance is not lateral re-engagement. Wait for a
-          # real inactive publication after the clear, never the empty
-          # request substituted by this guard or a continuing active bit.
-          if valid and control_ns > dm_ns and not CC.latActive:
+          # A blinker or shift pause can drop latActive without ending
+          # the session. controlsd publishes carControlSP after carControl.
+          # Require both fresh disabled states after monitoring recovers.
+          sp_ns = self.sm.logMonoTime['carControlSP']
+          if (valid and self.sm.updated['carControlSP'] and self.sm.all_checks(['carControlSP']) and
+              dm_ns < control_ns <= sp_ns <= now_nanos and sp_ns - control_ns < int(DT_CTRL * 1e9) and
+              CC_SP.mads.available == bool(self.CP.alternativeExperience & AE.ENABLE_MADS) and
+              not (CC.enabled or CC.latActive or CC_SP.mads.enabled or CC_SP.mads.active) and CC_SP.mads.state == "disabled"):
             self.wrx_monitor_blocked = False
           valid = False
         # The camera is timestamped by pandad on CLOCK_BOOTTIME, which
