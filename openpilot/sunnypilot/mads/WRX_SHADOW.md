@@ -28,13 +28,24 @@ Four different results matter when reviewing a replay.
 
 ## Testing the host candidate
 
-Run `python3 -m unittest -v openpilot.sunnypilot.mads.tests.test_wrx_candidate` from a configured sunnypilot checkout with the paired opendbc revision and a host C compiler. The delayed-report fault test injects health data. The integrated tests obtain grants from the C RX hooks, sample the comma four health flags at 10 Hz, run both engagement machines and the lateral intent selector at 100 Hz, and submit controller frames to the C TX hook. The fixtures supply a fixed angle target and synthetic CAN. They do not run perception, physical driver monitoring or a vehicle network.
+Run `python3 -m unittest -v openpilot.sunnypilot.mads.tests.test_wrx_candidate` from a configured sunnypilot checkout with the paired opendbc revision and a host C compiler. The delayed-report fault test injects health data. The integrated tests obtain grants from the C RX hooks, sample the comma four health flags at 10 Hz, run both engagement machines and the lateral intent selector at 100 Hz, and submit controller proposals to both C safety copies for staging. The normal TX hook must reject immediate steering. The fixtures supply a fixed angle target and synthetic CAN. They do not run perception, physical driver monitoring or a vehicle network.
 
 The candidate uses normal PCM engagement when MADS is off. With MADS enabled, `MadsMainCruiseAllowed` permits the paired main release to request steering, and `MadsUnifiedEngagementMode` permits an accepted SET to start steering. A confirmed ACC fall can retain an existing MADS session while main stays on. An ambiguous cancel, early unmatched pulse, main off, steering takeover or fault ends the session. Clearing those inputs cannot initiate a new request.
 
 SET and a transfer to standby use the first new health report within the existing 150 ms WRX input timeout. An unchanged pre-transition report can keep the request pending. During that wait steering is inactive. Entry into combined mode requires a base grant. Independent operation requires lateral permission with both base and longitudinal flags clear because comma four reports the union of base and independent lateral permissions. A denial, invalid report or timeout consumes the request.
 
 The candidate honors the native Disengage, Pause and Remain Active settings. Remain Active can retain continuous independently permitted steering through braking. If an ACC transfer interrupts output, it cannot start again during the brake hold. An eligible pause requires a fresh grant on brake release. A bounded manual shift retains the session with no steering frames until forward gear is confirmed again. Driver input above the existing Subaru steering-pressed threshold is a conservative takeover veto in these tests. The threshold still needs physical validation.
+
+## Host camera arbitration
+
+The paired branches include PC-only Panda transport tests. The main firmware excludes the replacement path. The controller still emits no WRX packets in the normal vehicle profile. The application active flag describes steering intent. The health report describes permission. Neither reports an EPS acknowledgment.
+
+1. A host proposal names the next 0x124 counter and can be staged once while the current camera sample is under one 50 Hz period old. Staging leaves the previous angle and rate window unchanged. No frame enters a TX queue.
+2. The normal forwarding hook retains the factory route. At the actual camera arrival, checked RX runs on the original payload. An unexpected factory request revokes host steering before packet selection. Without an eligible replacement the original frame follows the normal path. A gap of two camera periods expires the pending proposal.
+3. Only a valid idle slot with a matching counter, current permission and available transport capacity can select the host packet. The two safety copies recheck the angle and rate limits and must agree on all eight payload bytes. The transport chooses one packet for the destination ring. No message is replayed to catch up.
+4. An ACC transition invalidates the staged command even when MADS retains its session. If application intent disappears between camera samples, the controller sends a matching zero-body withdrawal to the host transport. The transport consumes it locally. A late notice cannot recall an earlier selection.
+
+Run the paired Panda PC test library and the USB protocol tests in a Linux checkout with the matching opendbc. Tests exercise split transfers, unsolicited requests, idle substitution, withdrawals, busy hardware, queue overflow and mode changes. They stop at the software ring. No hardware timing or rack acceptance is inferred. A full ring can lose factory traffic even when host substitution has been aborted.
 
 ## Reproducing the main-only comparison
 

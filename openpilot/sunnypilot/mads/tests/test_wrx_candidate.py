@@ -51,6 +51,10 @@ class TestWrxCandidate(unittest.TestCase):
     self.ctrl.blinker_pause_lateral.update.return_value = False
     sd.sm.logMonoTime = {"pandaStates": 0}
     self.lib = None
+    self.staged: bytes | None = None
+    self.camera: bytes | None = None
+    self.forwarded: bytes | None = None
+    self.replaced = False
 
   def application(self, cs, stamp, report, extra=None):
     # Same order as SelfdriveD.step. The existing passive fixture steps
@@ -126,10 +130,29 @@ class TestWrxCandidate(unittest.TestCase):
       pack = self.samples.pack
       with patch.object(self.samples, "pack", side_effect=lambda name, bus, data: pack(name, bus, data | (signals or {}).get(name, {}))):
         frames = self.samples.wrx_sample(i, **inputs)[1]
+    self.camera = self.forwarded = None
+    self.replaced = False
     for addr, data, bus in frames:
-      if bus == 2:
-        lib.safety_fwd_hook(bus, addr)
-      self.assertTrue(lib.safety_rx_hook(ls.make_CANPacket(addr, bus, data)), (i, hex(addr), bus))
+      packet = ls.make_CANPacket(addr, bus, data)
+      dest = lib.safety_fwd_hook(bus, addr)
+      valid = lib.safety_rx_hook(packet)
+      if (bus, addr) == (2, 0x124):
+        # Resolve the previous proposal against this actual camera packet,
+        # before processing any later messages in the same carState batch.
+        out = ls.ffi.new("CANPacket_t *")
+        self.replaced = dest == 0 and valid and lib.safety_wrx_dispatch(packet, out)
+        self.assertEqual(dest, 0, i)
+        self.camera = data
+        if self.replaced:
+          self.assertEqual((out.bus, out.addr, out.data_len_code), (0, 0x124, 8), i)
+          self.forwarded = bytes(out.data[0:8])
+          self.assertEqual(self.forwarded, self.staged, i)
+          self.assertEqual(self.forwarded[1] & 15, data[1] & 15, i)
+        else:
+          self.forwarded = bytes(packet.data[0:8])
+          self.assertEqual(self.forwarded, data, i)
+        self.staged = None
+      self.assertTrue(valid, (i, hex(addr), bus))
     cs, _ = self.ci.update([(stamp, frames)])
     self.assertTrue(cs.canValid, i)
     report = None
@@ -144,7 +167,11 @@ class TestWrxCandidate(unittest.TestCase):
     self.assertEqual(len(sends), int(cc.latActive and i % 2 == 0), (i, cc.latActive))
     for addr, data, bus in sends:
       self.assertEqual((addr, bus), (0x124, 0))
-      self.assertTrue(lib.safety_tx_hook(ls.make_CANPacket(addr, bus, data)), i)
+      packet = ls.make_CANPacket(addr, bus, data)
+      self.assertFalse(lib.safety_tx_hook(packet), i)
+      self.assertIsNone(self.staged, i)
+      self.assertTrue(lib.safety_wrx_stage(packet), i)
+      self.staged = data
     return cc
 
   def test_controller_health_handoffs(self):
@@ -163,6 +190,28 @@ class TestWrxCandidate(unittest.TestCase):
             self.assertEqual(cc.enabled, combined <= i < 52, i)
             self.assertEqual(cc.latActive, cc.enabled or (mads and (main <= i < 32 or standby <= i < 72)), i)
             self.assertEqual(self.sd.mads.active, mads and cc.latActive, i)
+            if i == 44 or (mads and i in (28, 66)):
+              self.assertTrue(self.replaced, i)
+
+  def test_first_camera_request_preempts_staged_angle(self):
+    self.start()
+    for i in range(61):
+      due = self.staged
+      # At the 15 -> 0 counter wrap the first request arrives with no
+      # earlier dashboard cue. The camera packet must win in that slot.
+      signals = {"ES_LKAS_ANGLE": {"LKAS_Request": 1, "LKAS_Output": -3.25, "SET_3": 3}} if i == 32 else None
+      cc = self.integrated_step(i, signals=signals, main=i >= 12, cancel=i in (12, 14), brake=False)
+      self.assertEqual(cc.latActive, 20 <= i < 32, i)
+      if i % 2 == 0:
+        self.assertEqual(self.replaced, 22 <= i < 32, i)
+      if i == 32:
+        self.assertIsNotNone(due)
+        self.assertNotEqual(due, self.camera)
+        self.assertEqual(self.forwarded, self.camera)
+        self.assertTrue(self.sd.CS_prev.stockLkas)
+      if i >= 32:
+        self.assertIsNone(self.staged, i)
+        self.assertFalse(self.sd.mads.enabled or self.sd.mads.active, i)
 
   def test_controller_brake_and_takeover(self):
     for mode in (Mode.REMAIN_ACTIVE, Mode.PAUSE, Mode.DISENGAGE):
