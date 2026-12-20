@@ -593,6 +593,10 @@ struct PandaState @0xa7649e2575e4591e {
     lastAgeUs @11 :UInt32;
     minFreshAgeUs @12 :UInt32;
     maxFreshAgeUs @13 :UInt32;
+    # Returned on a subsequent timed check, independent of that check's result.
+    slotInTime @14 :UInt32;
+    slotExpired @15 :UInt32;
+    slotInvalid @16 :UInt32;
   }
 
   enum FaultStatus {

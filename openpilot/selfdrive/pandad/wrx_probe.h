@@ -102,15 +102,21 @@ public:
       ++counts_.unmatched;
       return;
     }
+    // Use the clock sampled at observation, not SPI submission. Bound
+    // the full-width difference before narrowing it to the wire type.
+    const uint64_t observed = shadow.getObservedBootTime();
+    const uint64_t age_us = observed >= stamp ? (observed - stamp) / 1000U : 0U;
+    if (age_us < 10000U || age_us >= 20000U) {
+      invalidate();
+      return;
+    }
     batch_time_ = 0;  // consume before attempting SPI, including busy/error
-    auto reply = request(WRX_OBS_CHECK, serial_);
+    auto reply = request(WRX_OBS_TIMED_CHECK, serial_, static_cast<uint32_t>(age_us));
     if (!reply) {
       if (!busy_) close();
       return;
     }
-    ++counts_.checks;
-    counts_.last_age = reply->age_us;
-    if (reply->kind == WRX_OBS_FRESH && reply->age_us >= 10000U && reply->age_us < 20000U) {
+    if (reply->kind == WRX_OBS_FRESH && reply->age_us >= age_us && reply->age_us < 20000U) {
       ++counts_.fresh;
       counts_.min_age = counts_.min_age ? std::min(counts_.min_age, reply->age_us) : reply->age_us;
       counts_.max_age = std::max(counts_.max_age, reply->age_us);
@@ -121,7 +127,15 @@ public:
     } else {
       ++counts_.errors;
       close();
+      return;
     }
+    ++counts_.checks;
+    counts_.last_age = reply->age_us;
+    // Slot status describes the previous observation, independently
+    // of this check's outcome. The final slot may have no later reply.
+    if (reply->reserved == WRX_OBS_SLOT_IN_TIME) ++counts_.slot_in_time;
+    if (reply->reserved == WRX_OBS_SLOT_EXPIRED) ++counts_.slot_expired;
+    if (reply->reserved == WRX_OBS_SLOT_INVALID) ++counts_.slot_invalid;
   }
 
   void publish(cereal::PandaState::Builder ps) {
@@ -142,6 +156,9 @@ public:
     out.setLastAgeUs(counts_.last_age);
     out.setMinFreshAgeUs(counts_.min_age);
     out.setMaxFreshAgeUs(counts_.max_age);
+    out.setSlotInTime(counts_.slot_in_time);
+    out.setSlotExpired(counts_.slot_expired);
+    out.setSlotInvalid(counts_.slot_invalid);
   }
 
 private:
@@ -159,13 +176,14 @@ private:
     }
   }
 
-  std::optional<wrx_obs_wire_t> request(uint32_t kind, uint64_t serial) {
+  std::optional<wrx_obs_wire_t> request(uint32_t kind, uint64_t serial, uint32_t age_us = 0) {
     wrx_obs_wire_t reply = {};
-    auto ok = exchange_({WRX_OBS_MAGIC, kind, session_, serial, 0, 0}, reply);
+    auto ok = exchange_({WRX_OBS_MAGIC, kind, session_, serial, age_us, 0}, reply);
+    const uint32_t max_slot = kind == WRX_OBS_TIMED_CHECK ? WRX_OBS_SLOT_INVALID : WRX_OBS_SLOT_NONE;
     busy_ = !ok.has_value();
     if (busy_) {
       ++counts_.busy;
-    } else if (!*ok || reply.magic != WRX_OBS_MAGIC || reply.session != session_ || reply.serial != serial || reply.reserved) {
+    } else if (!*ok || reply.magic != WRX_OBS_MAGIC || reply.session != session_ || reply.serial != serial || reply.reserved > max_slot) {
       ++counts_.errors;
     } else {
       return reply;
@@ -181,5 +199,6 @@ private:
   struct {
     uint32_t cameras, tagged, checks, fresh, expired, rejected, missed, unmatched, busy, errors;
     uint32_t last_age, min_age, max_age;
+    uint32_t slot_in_time, slot_expired, slot_invalid;
   } counts_ = {};
 };

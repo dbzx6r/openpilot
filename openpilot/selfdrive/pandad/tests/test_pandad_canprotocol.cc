@@ -180,24 +180,25 @@ void test_wrx_probe() {
   uint64_t session = 0;
   uint32_t opens = 0, closes = 0, checks = 0;
   bool busy = false, bad_reply = false;
-  uint32_t age = 10000;
+  uint32_t age = 10000, expected_age = 10000, slot = WRX_OBS_SLOT_NONE;
   WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
-    CHECK(q.magic == WRX_OBS_MAGIC && q.session && !q.age_us && !q.reserved);
+    CHECK(q.magic == WRX_OBS_MAGIC && q.session && !q.reserved);
     r = q;
     if (q.kind == WRX_OBS_OPEN) {
-      CHECK(!q.serial);
+      CHECK(!q.serial && !q.age_us);
       session = q.session;
       r.kind = WRX_OBS_OPENED;
       ++opens;
-    } else if (q.kind == WRX_OBS_CHECK) {
-      CHECK(q.serial && q.session == session);
+    } else if (q.kind == WRX_OBS_TIMED_CHECK) {
+      CHECK(q.serial && q.session == session && q.age_us == expected_age);
       ++checks;
       if (busy) return std::nullopt;
       r.kind = age >= 20000 ? WRX_OBS_EXPIRED : WRX_OBS_FRESH;
       r.age_us = age;
+      r.reserved = slot;
       if (bad_reply) ++r.serial;
     } else {
-      CHECK(q.kind == WRX_OBS_CLOSE && !q.serial && q.session == session);
+      CHECK(q.kind == WRX_OBS_CLOSE && !q.serial && !q.age_us && q.session == session);
       r.kind = WRX_OBS_CLOSED;
       ++closes;
     }
@@ -214,12 +215,13 @@ void test_wrx_probe() {
   probe.configure(true, true, h);
   CHECK(probe.active() && opens == 1);
 
-  auto answer = [&](uint64_t stamp) {
+  auto answer = [&](uint64_t stamp, std::optional<uint64_t> observed = std::nullopt) {
     MessageBuilder msg;
     auto event = msg.initEvent();
     auto shadow = event.initCarStateSP().initWrxShadow();
     shadow.setVersion(3);
     shadow.setProbeBatchTime(stamp);
+    shadow.setObservedBootTime(observed.value_or(stamp + 10000000ULL));
     probe.observe(event.asReader());
   };
   probe.receive({1, session, 1}, 100, true);
@@ -243,6 +245,7 @@ void test_wrx_probe() {
   answer(140);
   CHECK(checks == 1);
   age = 20000;
+  slot = WRX_OBS_SLOT_IN_TIME;  // previous slot, even when the current check expires
   probe.receive({1, session, 5}, 150, true);
   answer(150);
   busy = true;
@@ -264,6 +267,7 @@ void test_wrx_probe() {
   CHECK(result.getFresh() == 1 && result.getExpired() == 1 && result.getBusy() == 1);
   CHECK(result.getMinFreshAgeUs() == 10000 && result.getMaxFreshAgeUs() == 10000);
   CHECK(result.getErrors() == 1 && result.getMissed() == 1);
+  CHECK(result.getSlotInTime() == 1 && !result.getSlotExpired() && !result.getSlotInvalid());
 
   probe.configure(false, false, h);
   probe.configure(true, true, h);
@@ -276,6 +280,42 @@ void test_wrx_probe() {
   probe.receive({1, session, 1}, 200, false);
   answer(200);
   CHECK(!probe.active() && closes == 3 && checks == 4);
+
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  bad_reply = false;
+  // Missing, backwards, too early, too late and a value that would
+  // alias 10000 us if narrowed to 32 bits before the range check.
+  uint64_t serial = 0;
+  for (uint64_t offset : {0ULL, 1ULL, 9999999ULL, 20000000ULL, (1ULL << 32) * 1000 + 10000000ULL}) {
+    const uint64_t stamp = 300 + ++serial;
+    probe.receive({1, session, serial}, stamp, true);
+    answer(stamp, offset < 2 ? offset : stamp + offset);
+    answer(stamp);  // invalid age consumed the tag
+    CHECK(checks == 4);
+  }
+  expected_age = age = 19999;
+  for (auto completed : {WRX_OBS_SLOT_NONE, WRX_OBS_SLOT_EXPIRED, WRX_OBS_SLOT_INVALID, WRX_OBS_SLOT_INVALID + 1U}) {
+    slot = completed;
+    const uint64_t stamp = 300 + ++serial;
+    probe.receive({1, session, serial}, stamp, true);
+    answer(stamp, stamp + 19999999ULL);
+  }
+  CHECK(!probe.active() && closes == 4 && checks == 8);
+  probe.publish(state);
+  auto timed = state.getWrxObservation();
+  CHECK(timed.getChecks() == 3 && timed.getFresh() == 3 && timed.getErrors() == 1);
+  CHECK(timed.getMissed() == 5 && !timed.getSlotInTime() && timed.getSlotExpired() == 1 && timed.getSlotInvalid() == 1);
+
+  // A purported fresh receipt earlier than the supplied age is malformed.
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  slot = WRX_OBS_SLOT_NONE;
+  age = 19998;
+  probe.receive({1, session, 1}, 500, true);
+  answer(500, 500 + 19999000ULL);
+  probe.publish(state);
+  CHECK(!probe.active() && !state.getWrxObservation().getFresh() && state.getWrxObservation().getErrors() == 1);
 
   int attempts = 0;
   WrxProbe unsupported([&](wrx_obs_wire_t, wrx_obs_wire_t &) -> std::optional<bool> {
