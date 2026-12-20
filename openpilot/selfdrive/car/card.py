@@ -18,7 +18,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
-from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -182,6 +182,15 @@ class Car:
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
 
+    # A private, read-only observer. No subscriptions or imports on other cars.
+    self.wrx_shadow = None
+    if self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024 and self.CP.passive and self.CP.dashcamOnly:
+      try:
+        from openpilot.sunnypilot.mads.wrx_shadow import WrxShadow
+        self.wrx_shadow = WrxShadow(self.CP, messaging.SubMaster(WrxShadow.SERVICES))
+      except Exception:
+        cloudlog.exception("WRX shadow initialization failed")
+
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
@@ -205,6 +214,15 @@ class Car:
     self.sm.update(0)
 
     can_rcv_valid = len(can_list) > 0
+
+    if self.wrx_shadow is not None:
+      try:
+        stamp = can_list[-1][0] if can_rcv_valid else 0
+        CS_SP.wrxShadow = self.wrx_shadow.observe(CS, self.CI.wrx_switch.outcome, stamp, self.sm)
+      except Exception:
+        # Losing diagnostics must not interrupt carState or raw CAN logging.
+        self.wrx_shadow = None
+        cloudlog.exception("WRX shadow disabled for this drive")
 
     # Check for CAN timeout
     if not can_rcv_valid:

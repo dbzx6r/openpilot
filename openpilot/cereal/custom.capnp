@@ -453,6 +453,43 @@ struct BackupManagerSP @0xf98d843bfd7004a3 {
 
 struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
+  wrxShadow @1 :WrxShadow;
+
+  # Optional receive-only diagnostics. Never consumed by controls or the Panda heartbeat.
+  struct WrxShadow {
+    version @0 :UInt8;
+    canMonoTime @1 :UInt64;
+    modelMonoTime @2 :UInt64;
+    paramsMonoTime @3 :UInt64;
+    switchEvent @4 :Text;  # CruiseOutcome name, derived from synchronized CAN counters
+    reason @5 :Text;
+    pending @6 :Bool;
+    candidate @7 :Bool;  # hypothetical main-only session before Panda permission
+    main @8 :Bool;
+    acc @9 :Bool;
+    brake @10 :Bool;
+    driverInput @11 :Bool;
+    cameraSelected @12 :Bool;
+    cameraRequest @13 :Bool;
+    modelValid @14 :Bool;
+    measuredDeg @15 :Float32;
+    targetDeg @16 :Float32;
+    angleSample @17 :Bool;  # projected angle and bounds are valid only on these 50 Hz ticks
+    projectedDeg @18 :Float32;
+    maxAngleDeg @19 :Float32;
+    maxDeltaDeg @20 :Float32;
+    limitsOk @21 :Bool;  # numerical envelope only
+    conflictSinceStart @22 :Bool;
+    pandaFresh @23 :Bool;
+    pandaNoOutput @24 :Bool;
+    pandaLateralAllowed @25 :Bool;
+    calibrated @26 :Bool;
+    monitoringValid @27 :Bool;
+    monitoringLockout @28 :Bool;
+    pandaMode @29 :Text;
+    pandaMonoTime @30 :UInt64;
+    pairedRelease @31 :Bool;
+  }
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {
