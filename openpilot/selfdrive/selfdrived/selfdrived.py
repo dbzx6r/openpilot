@@ -306,7 +306,8 @@ class SelfdriveD:
       # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
       if not self.startup_cruise_checked:
         self.startup_cruise_checked = True
-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
+        # The manual WRX never sends a powertrain cancellation.
+        if self.CP.carFingerprint not in WRX_CARS and CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
           self.events.add(EventName.startupCruiseCanceled)
 
     # Create events for temperature, disk space, and memory
@@ -608,6 +609,17 @@ class SelfdriveD:
     return CS
 
   def update_alerts(self, CS):
+    # This WRX cannot send a cruise cancel. If both state machines are
+    # off after takeover or a refused SET, keep reporting EyeSight ACC
+    # until it actually drops. Do not alarm during a pending handoff.
+    if (self.CP.carFingerprint in WRX_CARS and self.mads.wrx_candidate and CS.canValid and not CS.canTimeout and CS.cruiseState.enabled and
+        not self.enabled and not self.mads.enabled and not self.mads.wrx_pending):
+      takeover = custom.OnroadEventSP.EventName.manualSteeringRequired
+      if not self.events_sp.has(takeover):
+        self.events_sp.add(takeover)
+      if ET.USER_DISABLE not in self.state_machine.current_alert_types:
+        self.state_machine.current_alert_types.append(ET.USER_DISABLE)
+
     clear_event_types = set()
     if ET.WARNING not in self.state_machine.current_alert_types:
       clear_event_types.add(ET.WARNING)
@@ -639,7 +651,7 @@ class SelfdriveD:
       # also survive a brake or ACC drop that follows the camera transition.
       warning = self.AM.alerts.get(takeover_key)
       if warning is not None and warning.active(self.sm.frame):
-        for event in (EventName.pedalPressed, EventName.pcmDisable):
+        for event in (EventName.pedalPressed, EventName.pcmDisable, EventName.steerDisengage):
           self.AM.alerts.pop(f"{self.events.get_event_name(event)}/{ET.USER_DISABLE}", None)
 
     self.AM.process_alerts(self.sm.frame, clear_event_types)

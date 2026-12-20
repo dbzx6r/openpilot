@@ -4,12 +4,49 @@ from unittest.mock import MagicMock, patch
 from opendbc.car import structs
 from opendbc.car.subaru.values import CAR
 from opendbc.car.subaru.wrx_cruise import CruiseOutcome
+from opendbc.safety.tests.test_wrx_candidate import candidate_interface
 from openpilot.cereal import custom, log
 from openpilot.selfdrive.car import card
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 
 
 class TestWrxCan(unittest.TestCase):
+  def test_candidate_startup_respects_system_toggle(self):
+    for enabled in (True, False):
+      ci = candidate_interface()
+      params = MagicMock()
+      params.get_bool.side_effect = lambda k, on=enabled: k == "Mads" or (on and k == "OpenpilotEnabledToggle")
+      params.get.side_effect = lambda k, **kw: 0 if k == "MadsSteeringMode" else None
+      with patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "PubMaster"), patch.object(card.messaging, "SubMaster"), \
+           patch.object(card, "Params", return_value=params), patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper"):
+        daemon = card.Car(ci, MagicMock())
+      self.assertEqual(daemon.CP.passive, not enabled)
+      self.assertFalse(daemon.CP.openpilotLongitudinalControl)
+      self.assertEqual(str(daemon.CP.safetyConfigs[0].safetyModel), "subaru" if enabled else "noOutput")
+      self.assertIsNone(daemon.wrx_shadow)
+
+  def test_candidate_command_clock_and_expiry(self):
+    daemon = card.Car.__new__(card.Car)
+    daemon.CP = candidate_interface().CP
+    daemon.initialized_prev = True
+    daemon.CI, daemon.sm, daemon.pm = MagicMock(), MagicMock(), MagicMock()
+    daemon.sm.all_alive.return_value = daemon.sm.all_checks.return_value = True
+    daemon.CI.apply.return_value = structs.CarControl.Actuators(), []
+    daemon.can_log_mono_time = 42_000_000_000
+    cc = structs.CarControl(latActive=True)
+    with patch.object(card.time, "monotonic", return_value=1.), patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True), \
+         patch.object(card.time, "clock_gettime_ns", return_value=3_000_000_000, create=True):
+      for replay, valid, stamp, expected in ((False, True, 990_000_000, True), (False, False, 990_000_000, False),
+                                             (False, True, 800_000_000, False), (False, True, 1_000_000_001, False),
+                                             (True, True, 42_000_000_000, True)):
+        with patch.object(card, "REPLAY", replay):
+          daemon.sm.logMonoTime = {"carControl": stamp}
+          daemon.controls_update(structs.CarState(canValid=valid), cc, structs.CarControlSP())
+          request, _, now = daemon.CI.apply.call_args.args
+          self.assertEqual(now, daemon.can_log_mono_time if replay else 3_000_000_000)
+          self.assertEqual(request.latActive, expected)
+          self.assertTrue(cc.latActive)
+
   def test_shadow_never_drives_controls(self):
     # Exercise the ordinary card publisher, even with downstream controls
     # initialized and the observer reporting a positive candidate.

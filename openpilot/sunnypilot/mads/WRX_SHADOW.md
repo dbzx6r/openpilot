@@ -19,13 +19,22 @@ The WRX has separate cruise-main and ACC messages. The main switch also produces
 
 On the device, Python timestamps `carState` using the monotonic clock. The C++ publisher timestamps `pandaStates` using the boot clock, which includes suspend time on Linux. The WRX comparison converts the original car-state timestamp to the boot clock and checks report age at both publication and delivery. A queued report cannot become current by arriving late. Replay retains the recorded timestamps.
 
-Three different results matter when reviewing a replay.
+Four different results matter when reviewing a replay.
 
 1. The ordinary WRX interface reports the switch and the shadow computes a proposed trajectory. The passive profile cannot engage. Stock openpilot logs reserve the field used for sunnypilot's lateral permission, so its value in a stock log cannot establish a grant or a denial.
 2. The host tests in `opendbc/safety/tests/test_wrx.py` feed decoded inputs into an isolated copy of the PCM and MADS state machines. The angle check requires a real grant in that copy. Brake, takeover, invalid reception, angle and rate limits still apply. A passing fixture does not imply a packet was transmitted.
-3. The registered WRX safety profile checks the integrity of incoming messages. It does not feed the WRX switch into the live permission state machine or admit steering transmissions. The factory camera path remains intact. The Subaru controller produces no WRX commands.
+3. The standard WRX profile checks incoming messages and leaves the factory camera path intact. Normal identification still selects dashcam operation. The controller produces no WRX commands and the effective brake setting remains Disengage.
+4. The separate 2024 manual host candidate feeds packed CAN through the actual Subaru controller and the C safety hooks compiled into `libsafety`. Its active profile exists only in the test harness. Neither those frames nor a successful TX hook establish what a physical Panda, harness, EyeSight or steering rack would do.
 
-SET is a separate transition. A cached report cannot prove a current base grant. When the base report arrives after SET, the current application rejects the transition. The observer can still report `combined`. The WRX brake setting remains Disengage. A recorded mode change alone cannot verify continuous steering, driver override or an EyeSight handoff.
+## Testing the host candidate
+
+Run `python3 -m unittest -v openpilot.sunnypilot.mads.tests.test_wrx_candidate` from a configured sunnypilot checkout with the paired opendbc revision and a host C compiler. The delayed-report fault test injects health data. The integrated tests obtain grants from the C RX hooks, sample the comma four health flags at 10 Hz, run both engagement machines and the lateral intent selector at 100 Hz, and submit controller frames to the C TX hook. The fixtures supply a fixed angle target and synthetic CAN. They do not run perception, physical driver monitoring or a vehicle network.
+
+The candidate uses normal PCM engagement when MADS is off. With MADS enabled, `MadsMainCruiseAllowed` permits the paired main release to request steering, and `MadsUnifiedEngagementMode` permits an accepted SET to start steering. A confirmed ACC fall can retain an existing MADS session while main stays on. An ambiguous cancel, early unmatched pulse, main off, steering takeover or fault ends the session. Clearing those inputs cannot initiate a new request.
+
+SET and a transfer to standby use the first new health report within the existing 150 ms WRX input timeout. An unchanged pre-transition report can keep the request pending. During that wait steering is inactive. Entry into combined mode requires a base grant. Independent operation requires lateral permission with both base and longitudinal flags clear because comma four reports the union of base and independent lateral permissions. A denial, invalid report or timeout consumes the request.
+
+The candidate honors the native Disengage, Pause and Remain Active settings. Remain Active can retain continuous independently permitted steering through braking. If an ACC transfer interrupts output, it cannot start again during the brake hold. An eligible pause requires a fresh grant on brake release. A bounded manual shift retains the session with no steering frames until forward gear is confirmed again. Driver input above the existing Subaru steering-pressed threshold is a conservative takeover veto in these tests. The threshold still needs physical validation.
 
 ## Reproducing the main-only comparison
 

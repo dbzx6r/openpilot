@@ -11,7 +11,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
-from opendbc.car.subaru.values import CAR, WRX_CARS, WRX_INPUT_TIMEOUT_NS
+from opendbc.car.subaru.values import CAR, WRX_CARS, WRX_INPUT_TIMEOUT_NS, is_wrx_angle_candidate
 from opendbc.car.subaru.wrx_angle import WrxAngleLimits
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import ET
@@ -37,6 +37,10 @@ class ModularAssistiveDrivingSystem:
     self.wrx_main_request_ns = 0
     self.wrx_main_pulse_ns = 0
     self.wrx_release_report_ns = 0
+    self.wrx_candidate = is_wrx_angle_candidate(self.CP)
+    self.wrx_pending: tuple[int, bool] | None = None
+    self.wrx_confirmed_ns = 0
+    self.wrx_last_report_ns = 0
     self.params = selfdrive.params
 
     self.enabled = False
@@ -134,6 +138,10 @@ class ModularAssistiveDrivingSystem:
   def wrx_steering_entry_conflict(self, CS: structs.CarState) -> bool:
     if self.wrx_angle_limits is None:
       return False
+    # The candidate yields for the full duration of driver input, even
+    # when carControl still reflects a previous active request.
+    if self.wrx_candidate and (CS.steeringPressed or CS.steerFaultTemporary or CS.stockAeb or CS.espActive or CS.espDisabled):
+      return True
     # controlsd can suspend output independently of MADS, e.g. on an EPS
     # warning. An idle request follows the wheel, so recheck on recovery.
     prev = self.selfdrive.CS_prev
@@ -161,14 +169,74 @@ class ModularAssistiveDrivingSystem:
       return False
     ps = pandas[0]
     config = self.CP.safetyConfigs[0]
+    if self.wrx_candidate and (ps.heartbeatLost or len(ps.faults) or ps.controlsAllowed != ps.controlsAllowedLongitudinal or
+                               (ps.controlsAllowed and not ps.controlsAllowedLateral)):
+      return False
     return (ps.safetyModel == config.safetyModel == SafetyModel.subaru and ps.safetyParam == config.safetyParam and
             ps.alternativeExperience == self.CP.alternativeExperience and not ps.safetyRxChecksInvalid)
+
+  def wrx_sync_acc(self, CS: structs.CarState) -> None:
+    # The base state machine consumes pcmEnable once. Preserve only that
+    # real edge (or a transfer from an existing MADS session) until the
+    # first matching health report. Never carry steering across the wait.
+    sm = self.selfdrive.sm
+    stamp = self.selfdrive.wrx_car_state_ns
+    previous = self.wrx_last_report_ns
+    report = sm.logMonoTime["pandaStates"] if self.wrx_panda_valid() else 0
+    fresh = sm.updated["pandaStates"]
+    self.wrx_last_report_ns = report if fresh or report == previous else 0
+    self.wrx_confirmed_ns = 0
+    pending, self.wrx_pending = self.wrx_pending, None
+    rising = self.events.has(EventName.pcmEnable)
+    base = CS.cruiseState.enabled and not CS.brakePressed
+    remain = self.steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+    leaving = self.enabled and self.selfdrive.enabled and not base and (not CS.brakePressed or remain)
+    resume = self.enabled and not self.active and not base and not CS.brakePressed and self.selfdrive.CS_prev.brakePressed
+    if not (pending or rising or leaving or resume):
+      return
+
+    start, target = pending or (stamp, rising)
+    # pcmDisable is continuous throughout standby. A brake may transfer
+    # an existing Remain Active session, but can never start one.
+    ignored = {EventName.pcmDisable} if not target else set()
+    if not target and CS.brakePressed and remain and self.enabled:
+      ignored.add(EventName.pedalPressed)
+    mapping = self.events.get_events_mapping()
+    vetoes = (ET.USER_DISABLE, ET.NO_ENTRY, ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE)
+    blocked = any(t in mapping.get(e, {}) for e in self.events.names if e not in ignored for t in vetoes)
+    if (target != base or (pending and rising) or not CS.canValid or CS.canTimeout or CS.vehicleSensorsInvalid or
+        CS.standstill or CS.carNotReady or CS.gearShifter != GearShifter.drive or CS.blockPcmEnable or self.selfdrive.CS_prev.blockPcmEnable or
+        not CS.cruiseState.available or CS.stockLkas or CS.invalidLkasSetting or self.wrx_steering_entry_conflict(CS) or
+        blocked or any(self.events_sp.contains(t) for t in vetoes)):
+      self.events.remove(EventName.pcmEnable)
+      if self.enabled or CS.cruiseState.enabled:
+        self.events_sp.add(EventNameSP.manualSteeringRequired)
+      return
+
+    in_time = (start > 0 and 0 <= stamp - start <= WRX_INPUT_TIMEOUT_NS and
+               (not self.selfdrive.wrx_panda_now_ns or 0 <= self.selfdrive.wrx_panda_now_ns - start <= WRX_INPUT_TIMEOUT_NS))
+    if in_time and fresh and start <= report <= start + WRX_INPUT_TIMEOUT_NS and report > previous:
+      ps = sm["pandaStates"][0]
+      if ps.controlsAllowed == target and ps.controlsAllowedLateral:
+        self.wrx_confirmed_ns = start
+        if target and pending:
+          self.events.add(EventName.pcmEnable)
+        return
+    elif in_time and not fresh and 0 < report == previous < start and stamp - report <= WRX_INPUT_TIMEOUT_NS:
+      # Only an unchanged, previously observed report may bridge the
+      # socket gap. A new denial, invalid report or timeout consumes it.
+      self.events.remove(EventName.pcmEnable)
+      self.wrx_pending = start, target
+      return
+
+    if not self.events.has(EventName.controlsMismatch):
+      self.events.add(EventName.controlsMismatch)
 
   def wrx_main_request(self, CS: structs.CarState, rising: bool) -> bool:
     # carState runs at 100 Hz, pandaStates at 10 Hz. An all-clear status
     # from before a valid main edge is neither a grant nor a new denial.
-    # Stay disabled until the first report for this request. Never defer
-    # an ACC transfer, a cancel, or a previously denied start.
+    # Stay disabled until the first report for this request. An ACC
+    # transfer is separate. Never defer a cancel or a denied start.
     pending = self.wrx_main_request_ns
     pulse = self.wrx_main_pulse_ns
     release_report = self.wrx_release_report_ns
@@ -214,6 +282,16 @@ class ModularAssistiveDrivingSystem:
           report = sm.logMonoTime["pandaStates"]
           if sm.updated["pandaStates"] and pulse < report < stamp:
             self.wrx_release_report_ns = report
+          elif self.wrx_candidate and sm.updated["pandaStates"] and report >= stamp:
+            # A report can also arrive *after* publication in this same
+            # tick. Consume a denial now. A grant is still contingent on
+            # the next clean update and the original request deadline.
+            ps = sm["pandaStates"][0]
+            if ps.controlsAllowed or not ps.controlsAllowedLateral:
+              self.wrx_main_pulse_ns = 0
+              self.events_sp.add(EventNameSP.controlsMismatchLateral)
+            else:
+              self.wrx_release_report_ns = report
         return False
     if CS.blockPcmEnable or prev.blockPcmEnable:
       return False
@@ -227,11 +305,11 @@ class ModularAssistiveDrivingSystem:
 
     sm = self.selfdrive.sm
     report = sm.logMonoTime["pandaStates"]
-    if sm.updated["pandaStates"] and start <= report <= start + WRX_INPUT_TIMEOUT_NS:
+    if (sm.updated["pandaStates"] or (self.wrx_candidate and report == release_report)) and start <= report <= start + WRX_INPUT_TIMEOUT_NS:
       return True  # wrx_lateral_permission_lost checks this report below.
     ps = sm["pandaStates"][0]
-    # A report already observed in the release cycle cannot authorize
-    # steering. Stay off until a new post-release report or timeout.
+    # A pre-release report cannot authorize steering. Stay off until a
+    # new post-release report or timeout.
     waiting = report == release_report and not sm.updated["pandaStates"]
     if (0 < report < start and stamp - report <= WRX_INPUT_TIMEOUT_NS and not ps.controlsAllowed and
         not ps.controlsAllowedLongitudinal and (not ps.controlsAllowedLateral or waiting)):
@@ -245,12 +323,14 @@ class ModularAssistiveDrivingSystem:
     # Steering alone needs its own grant on main entry, on loss of ACC
     # and throughout standby. The brake preference does not grant it.
     prev = self.selfdrive.CS_prev
+    if self.wrx_candidate and CS.steeringDisengage and self.wrx_panda_valid():
+      return False  # Matched takeover. Both machines consume the driver disable.
     if (self.enabled and self.selfdrive.enabled and CS.cruiseState.enabled and not prev.cruiseState.enabled and
         not (CS.brakePressed or CS.blockPcmEnable or self.events.has(EventName.buttonCancel))):
       # Leaving standby changes the source of permission. A cached
       # lateral-only grant or a queued pre-ACC report cannot cover it.
       sm = self.selfdrive.sm
-      stamp = self.selfdrive.wrx_car_state_ns
+      stamp = self.wrx_confirmed_ns or self.selfdrive.wrx_car_state_ns
       return not (stamp and self.wrx_panda_valid() and sm.updated["pandaStates"] and sm["pandaStates"][0].controlsAllowed and
                   0 <= sm.logMonoTime["pandaStates"] - stamp <= WRX_INPUT_TIMEOUT_NS)
     if ((self.selfdrive.enabled and CS.cruiseState.enabled) or
@@ -275,7 +355,7 @@ class ModularAssistiveDrivingSystem:
     # Main entry uses its original request time above. A transfer or
     # resume must not inherit a queued report from the previous state.
     if prev.cruiseState.enabled or (pause_mode and (prev.brakePressed or prev.regenBraking)):
-      stamp = self.selfdrive.wrx_car_state_ns
+      stamp = self.wrx_confirmed_ns or self.selfdrive.wrx_car_state_ns
       return not (stamp and sm.updated["pandaStates"] and 0 <= sm.logMonoTime["pandaStates"] - stamp <= WRX_INPUT_TIMEOUT_NS)
     return False
 
@@ -289,7 +369,7 @@ class ModularAssistiveDrivingSystem:
     if self.CP.carFingerprint != CAR.SUBARU_WRX_2024:
       return sm.updated["pandaStates"] and not sm["pandaStates"][0].controlsAllowed
     if self.events.has(EventName.pcmEnable):
-      stamp = self.selfdrive.wrx_car_state_ns
+      stamp = self.wrx_confirmed_ns or self.selfdrive.wrx_car_state_ns
       if not stamp or not sm.updated["pandaStates"] or not 0 <= sm.logMonoTime["pandaStates"] - stamp <= WRX_INPUT_TIMEOUT_NS:
         return True
     return not sm["pandaStates"][0].controlsAllowed
@@ -299,6 +379,8 @@ class ModularAssistiveDrivingSystem:
 
   def wrx_entry_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
+    if self.wrx_candidate and self.events_sp.has(EventNameSP.manualSteeringRequired):
+      return True
     # Reverse and immediate faults must end a gear or brake pause, even
     # when both events arrive together. Clearing them is not a new request.
     if CS.steeringDisengage or CS.gearShifter == GearShifter.reverse or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE):
@@ -330,14 +412,27 @@ class ModularAssistiveDrivingSystem:
   def update_base_events(self, CS: structs.CarState):
     # CarEvents reports the rising edge. Keep an explicit takeover in
     # effect across a later ACC start while the signal is still asserted.
-    if self.CP.carFingerprint in WRX_CARS and CS.steeringDisengage and not self.events.has(EventName.steerDisengage):
+    if (self.CP.carFingerprint in WRX_CARS and (CS.steeringDisengage or (self.wrx_candidate and CS.steeringPressed)) and
+        not self.events.has(EventName.steerDisengage)):
       self.events.add(EventName.steerDisengage)
+
+    if self.wrx_candidate:
+      self.wrx_sync_acc(CS)
+      # The WRX interface bounds a previously confirmed forward shift,
+      # including double-clutch neutral. A timeout sets blockPcmEnable.
+      # Preserve the session only. controlsd vetoes output out of gear.
+      if ((self.selfdrive.enabled or self.enabled) and CS.canValid and not CS.canTimeout and not CS.vehicleSensorsInvalid and
+          not CS.blockPcmEnable and CS.gearShifter in (GearShifter.neutral, GearShifter.unknown)):
+        self.events.remove(EventName.wrongGear)
 
     # The base machine hasn't consumed pcmEnable yet. Check for a fresh
     # denial on that same tick as well as throughout the ACC session.
-    # ACC loss and braking follow their own disengagement paths.
+    # ACC loss, braking and a matched takeover follow their own disable
+    # paths. A malformed health packet still reports a mismatch.
     if (self.CP.carFingerprint in WRX_CARS and (self.selfdrive.enabled or self.events.has(EventName.pcmEnable)) and
-        CS.cruiseState.enabled and not CS.brakePressed and not CS.blockPcmEnable and self.wrx_base_permission_lost()):
+        not self.events.has(EventName.controlsMismatch) and
+        CS.cruiseState.enabled and not CS.brakePressed and not CS.blockPcmEnable and self.wrx_base_permission_lost() and
+        not (self.wrx_candidate and CS.steeringDisengage and self.wrx_panda_valid())):
       self.events.add(EventName.controlsMismatch)
 
     # The base state machine runs before MADS. Reject a conflicting
@@ -361,6 +456,16 @@ class ModularAssistiveDrivingSystem:
     main_request = self.main_enabled_toggle and CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available
     if self.wrx_angle_limits is not None:
       main_request = self.wrx_main_request(CS, main_request)
+    if self.lateral_mismatch_counter >= 200:
+      self.wrx_pending = None
+    if self.wrx_pending:
+      # No enable event, no latActive and no engagement chime before
+      # confirmation. Recheck every veto, including DM, on each tick.
+      if self.enabled:
+        self.transition_paused_state()
+        self.events.remove(EventName.pcmDisable)
+        self.events.remove(EventName.pedalPressed)
+      return
     # Evaluate before any WRX pause or early return can mask the fault.
     if self.lateral_mismatch_counter >= 200 or (self.wrx_angle_limits is not None and self.wrx_lateral_permission_lost(CS, main_request)):
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
@@ -375,8 +480,21 @@ class ModularAssistiveDrivingSystem:
           self.state_machine.add_current_alert_types(ET.IMMEDIATE_DISABLE)
         # A camera request or selection does not confirm EyeSight has
         # taken over. Show the steering warning even when ACC is off.
-        takeover = self.selfdrive.enabled or CS.stockLkas or CS.invalidLkasSetting
+        takeover = self.selfdrive.enabled or CS.stockLkas or CS.invalidLkasSetting or (self.wrx_candidate and CS.cruiseState.enabled)
         self.events_sp.add(EventNameSP.manualSteeringRequired if takeover else EventNameSP.lkasDisable)
+      return
+
+    if self.wrx_candidate and self.enabled and CS.gearShifter in (GearShifter.neutral, GearShifter.unknown):
+      self.replace_event(EventName.wrongGear, EventNameSP.silentWrongGear)
+      self.transition_paused_state()
+
+    if (self.wrx_candidate and self.enabled and CS.brakePressed and self.steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE and
+        (CS.cruiseState.enabled or not self.active)):
+      # Remain Active retains continuous steering only. A transfer that
+      # interrupted output cannot restart steering with the brake held.
+      self.transition_paused_state()
+      self.events.remove(EventName.pcmDisable)
+      self.events.remove(EventName.pedalPressed)
       return
 
     if not self.selfdrive.enabled and self.enabled:

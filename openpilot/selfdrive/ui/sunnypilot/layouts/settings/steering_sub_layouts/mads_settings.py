@@ -7,7 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 from collections.abc import Callable
 import raylib_nb as rl
 
-from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.values import WRX_CARS, is_wrx_angle_candidate
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
@@ -90,7 +90,7 @@ class MadsSettingsLayout(Widget):
       bundle = ui_state.params.get("CarPlatformBundle")
       if bundle and bundle.get("platform"):
         return bundle["platform"] in WRX_CARS
-    return ui_state.CP is not None and ui_state.CP.carFingerprint in WRX_CARS
+    return ui_state.CP is not None and ui_state.CP.carFingerprint in WRX_CARS and not is_wrx_angle_candidate(ui_state.CP)
 
   @staticmethod
   def _mads_limited_settings() -> bool:

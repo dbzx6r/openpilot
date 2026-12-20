@@ -10,7 +10,8 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
-from opendbc.car.subaru.values import CAR as SUBARU
+from opendbc.car.subaru.values import CAR as SUBARU, is_wrx_angle_candidate
+from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
@@ -70,7 +71,23 @@ class ControlsExt(ModelStateBase):
       if (not CS.canValid or CS.canTimeout or CS.vehicleSensorsInvalid or
           CS.steeringDisengage or CS.gearShifter == structs.CarState.GearShifter.reverse):
         return False
-      if CS.blockPcmEnable or CS.invalidLkasSetting or CS.stockLkas or CS.brakePressed or not CS.cruiseState.available:
+      if CS.blockPcmEnable or CS.invalidLkasSetting or CS.stockLkas or not CS.cruiseState.available:
+        return False
+      if is_wrx_angle_candidate(self.CP):
+        if (CS.steeringPressed or CS.carNotReady or CS.gearShifter != structs.CarState.GearShifter.drive or
+            CS.accFaulted or CS.stockAeb or CS.espActive or CS.espDisabled):
+          return False
+        # A new carState may precede both engagement messages. Wait for
+        # the base state to agree with the new source of permission.
+        if not sm.all_checks(['selfdriveState', 'selfdriveStateSP', 'carState']):
+          return False
+        if bool(sm['selfdriveState'].enabled) != (CS.cruiseState.enabled and not CS.brakePressed):
+          return False
+        if CS.brakePressed:
+          modes = AE.ENABLE_MADS | AE.MADS_PAUSE_LATERAL_ON_BRAKE | AE.MADS_DISENGAGE_LATERAL_ON_BRAKE
+          if not sm['selfdriveStateSP'].mads.available or (self.CP.alternativeExperience & modes) != AE.ENABLE_MADS:
+            return False
+      elif CS.brakePressed:
         return False
 
     ss_sp = sm['selfdriveStateSP']

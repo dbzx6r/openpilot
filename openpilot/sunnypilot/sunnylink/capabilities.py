@@ -9,7 +9,7 @@ import json
 from openpilot.cereal import custom, messaging
 from opendbc.car.structs import car
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDINAL_CAR
-from opendbc.car.subaru.values import CAR as SUBARU_CAR, WRX_CARS, SubaruFlags
+from opendbc.car.subaru.values import CAR as SUBARU_CAR, WRX_CARS, SubaruFlags, is_wrx_angle_candidate
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
@@ -140,7 +140,7 @@ def _resolve_brand_capabilities(caps: dict, bundle_platform: str, CP) -> None:
       except KeyError:
         cloudlog.exception(f"capabilities: unknown subaru platform {bundle_platform!r}")
     elif CP is not None:
-      caps["subaru_mads_disengage_only"] = CP.carFingerprint in WRX_CARS
+      caps["subaru_mads_disengage_only"] = CP.carFingerprint in WRX_CARS and not is_wrx_angle_candidate(CP)
       caps["subaru_has_sng"] = not bool(CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
       caps["has_stop_and_go"] = caps["subaru_has_sng"]
 

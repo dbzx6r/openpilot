@@ -18,7 +18,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
-from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS
+from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS, WRX_INPUT_TIMEOUT_NS, is_wrx_angle_candidate
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
@@ -215,10 +215,10 @@ class Car:
 
     can_rcv_valid = len(can_list) > 0
 
-    if self.wrx_shadow is not None:
+    if self.wrx_shadow is not None and (switch := getattr(self.CI, "wrx_switch", None)) is not None:
       try:
         stamp = can_list[-1][0] if can_rcv_valid else 0
-        CS_SP.wrxShadow = self.wrx_shadow.observe(CS, self.CI.wrx_switch.outcome, stamp, self.sm)
+        CS_SP.wrxShadow = self.wrx_shadow.observe(CS, switch.outcome, stamp, self.sm)
       except Exception:
         # Losing diagnostics must not interrupt carState or raw CAN logging.
         self.wrx_shadow = None
@@ -229,7 +229,7 @@ class Car:
       self.can_rcv_cum_timeout_counter += 1
 
     if can_rcv_valid and REPLAY:
-      self.can_log_mono_time = can_list[0][0]
+      self.can_log_mono_time = can_list[-1 if is_wrx_angle_candidate(self.CP) else 0][0]
 
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, self.sm['longitudinalPlanSP'])
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric)
@@ -299,6 +299,18 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+      if is_wrx_angle_candidate(self.CP):
+        # Python publishes carControl on the monotonic clock. The WRX
+        # controller instead measures camera age against pandad's boot
+        # clock, which includes suspend. Keep replay in recorded time.
+        valid = CS.canValid and not CS.canTimeout and self.sm.all_checks(['carControl'])
+        if not REPLAY:
+          valid &= 0 <= now_nanos - self.sm.logMonoTime['carControl'] <= WRX_INPUT_TIMEOUT_NS
+          if hasattr(time, 'CLOCK_BOOTTIME'):
+            now_nanos = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        if not valid:
+          # Clear controller history too, so the next frame is an entry.
+          CC = car.CarControl.new_message()
       self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
