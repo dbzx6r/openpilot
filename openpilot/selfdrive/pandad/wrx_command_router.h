@@ -156,8 +156,12 @@ private:
   }
 
   void close_locked(State next) {
-    if (client_) client_->close();
-    client_.reset();
+    if (client_) {
+      // A failed withdrawal may already have attempted CLOSE. Only an
+      // unconfirmed CLOSE is eligible for one final disarm-only exchange.
+      if (!client_->close()) client_->finish_close();
+      client_.reset();
+    }
     health_ns_ = 0;
     state_ = next;
   }

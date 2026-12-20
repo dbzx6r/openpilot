@@ -638,10 +638,19 @@ void test_wrx_router() {
   uint64_t now = 1000000000, session = 0, stamp = 0;
   std::vector<uint32_t> requests;
   uint32_t reject = UINT32_MAX;
+  unsigned dropped = 0;
   Router router([&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
     if (req.kind == WRX_CMD_OPEN) session = req.session;
     CHECK(session && req.session == session && now < expires);
     requests.push_back(req.kind);
+    if (dropped) {
+      --dropped;
+      CHECK(req.kind == WRX_CMD_WITHDRAW || req.kind == WRX_CMD_CLOSE);
+      return false;
+    }
+    if (req.kind == WRX_CMD_CLOSE && requests.size() >= 2 && requests[requests.size() - 2] == WRX_CMD_CLOSE) {
+      CHECK(expires == stamp + 20000000);
+    }
     reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
                             req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED : WRX_CMD_ACCEPTED, session, req.serial, {}};
     return req.kind != reject;
@@ -717,6 +726,19 @@ void test_wrx_router() {
   fault();
   start();
   CHECK(send(&proposal, true) && send(nullptr, false));  // invalid without withdrawal
+  fault();
+  start();
+  CHECK(send(&proposal, true));
+  now += 2000000;
+  dropped = 2;  // lost WITHDRAW and first CLOSE
+  CHECK(send(&withdrawal, false));
+  CHECK((requests == std::vector<uint32_t>{WRX_CMD_OPEN, 11000, WRX_CMD_WITHDRAW, WRX_CMD_CLOSE, WRX_CMD_CLOSE}));
+  fault();
+  start();
+  CHECK(send(&proposal, true));
+  dropped = 3;  // even the final disarm fails, no further requests
+  CHECK(send(&withdrawal, false));
+  CHECK(dropped == 0 && requests.size() == 5);
   fault();
   start();
   reject = 11000;

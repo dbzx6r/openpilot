@@ -40,7 +40,7 @@ private:
   int spi_fd = -1;
   uint8_t tx_buf[SPI_BUF_SIZE];
   uint8_t rx_buf[SPI_BUF_SIZE];
-  inline static std::recursive_mutex hw_lock;
+  inline static std::recursive_timed_mutex hw_lock;
 
   struct __attribute__((packed)) spi_header {
     uint8_t endpoint;

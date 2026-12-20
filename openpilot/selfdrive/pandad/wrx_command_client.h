@@ -41,6 +41,21 @@ public:
     return close_locked();
   }
 
+  // The router invokes this once while retiring the client, with the
+  // session still exclusively owned. Never retry a proposal or reopen.
+  // A missing or malformed ACK may follow a successful disarm.
+  bool finish_close() {
+    std::lock_guard lock(mutex_);
+    if (!closing_id_) return false;
+    const auto id = std::exchange(closing_id_, 0);
+    // A late veto cannot extend the slot. Only this final disarm may
+    // wait for the lock until the original camera cutoff. After expiry,
+    // a normal short CLOSE still retires transport state on the board.
+    const auto now = clock_();
+    const auto cutoff = armed_until_ > now && armed_until_ - now <= PERIOD_NS / 2 ? armed_until_ : UINT64_MAX;
+    return exchange_checked(WRX_CMD_CLOSE, WRX_CMD_CLOSED, id, 0, {}, cutoff);
+  }
+
   // Bind only a single, validated bus-7 camera from Panda::unpack_can_buffer
   // to the exact CAN event publication timestamp. No read-latest API.
   bool receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
@@ -57,6 +72,7 @@ public:
     if (batch.session == session_) serial_ = std::max(serial_, batch.serial);
     batch_stamp_ = eligible ? stamp : 0;
     staged_ = false;
+    armed_until_ = 0;
     // A factory request is intentionally untagged and takes priority.
     // A decorated camera from another session or replay is a fault.
     return eligible || (!batch.session && !batch.serial);
@@ -73,7 +89,8 @@ public:
     // decision closer to the next camera or extend its lifetime.
     const uint64_t age_us = (decision - stamp) / 1000U;
     if (age_us < 10000U || age_us >= 20000U) return false;
-    if (!request(static_cast<uint32_t>(age_us), WRX_CMD_ACCEPTED, serial_, data, stamp + PERIOD_NS)) {
+    armed_until_ = stamp + PERIOD_NS;  // an ambiguous ACK can leave a proposal on Panda
+    if (!request(static_cast<uint32_t>(age_us), WRX_CMD_ACCEPTED, serial_, data, armed_until_)) {
       close_locked();
       return false;
     }
@@ -93,7 +110,10 @@ public:
     if (!staged_) return false;
     staged_ = false;
     if (stamp == std::exchange(batch_stamp_, 0) && valid_payload(data, false) && (data[1] & 15U) == counter_ &&
-        request(WRX_CMD_WITHDRAW, WRX_CMD_ACCEPTED, serial_, data)) return true;
+        request(WRX_CMD_WITHDRAW, WRX_CMD_ACCEPTED, serial_, data)) {
+      armed_until_ = 0;
+      return true;
+    }
     close_locked();
     return false;
   }
@@ -109,10 +129,14 @@ private:
   }
 
   bool request(uint32_t kind, uint32_t expected, uint64_t serial, const Data &data, uint64_t expires = UINT64_MAX) {
-    wrx_cmd_wire_t req = {WRX_CMD_MAGIC, kind, session_, serial, {}}, reply = {};
+    return exchange_checked(kind, expected, session_, serial, data, expires);
+  }
+
+  bool exchange_checked(uint32_t kind, uint32_t expected, uint64_t id, uint64_t serial, const Data &data, uint64_t expires) {
+    wrx_cmd_wire_t req = {WRX_CMD_MAGIC, kind, id, serial, {}}, reply = {};
     std::copy(data.begin(), data.end(), req.data);
     if (!exchange_(req, reply, expires) || reply.magic != WRX_CMD_MAGIC || reply.kind != expected ||
-        reply.session != session_ || reply.serial != serial || clock_() >= expires) return false;
+        reply.session != id || reply.serial != serial || clock_() >= expires) return false;
     for (uint8_t b : reply.data) if (b) return false;
     return true;
   }
@@ -120,7 +144,9 @@ private:
   bool close_locked() {
     batch_stamp_ = 0;
     staged_ = false;
-    const bool ok = session_ && request(WRX_CMD_CLOSE, WRX_CMD_CLOSED, 0, {});
+    if (!session_) return false;
+    const bool ok = request(WRX_CMD_CLOSE, WRX_CMD_CLOSED, 0, {});
+    if (!ok) closing_id_ = session_;
     session_ = 0;
     return ok;
   }
@@ -130,5 +156,6 @@ private:
   std::mutex mutex_;
   bool attempted_ = false, staged_ = false;
   uint8_t counter_ = 0;
-  uint64_t session_ = 0, serial_ = 0, last_stamp_ = 0, batch_stamp_ = 0;
+  uint64_t armed_until_ = 0;
+  uint64_t session_ = 0, closing_id_ = 0, serial_ = 0, last_stamp_ = 0, batch_stamp_ = 0;
 };

@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cassert>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iomanip>
@@ -42,12 +44,23 @@ const std::string SPI_DEVICE = "/dev/spidev0.0";
 
 class LockEx {
 public:
-  LockEx(int fd_, std::recursive_mutex &m_, bool optional) : fd(fd_), m(m_) {
+  LockEx(int fd_, std::recursive_timed_mutex &m_, bool optional, double deadline, bool wait_file) : fd(fd_), m(m_) {
     if (optional) {
-      if (!m.try_lock()) return;
-      if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        m.unlock();
-        return;
+      // A short read in the other thread must not discard both a withdrawal
+      // and its emergency CLOSE. Spend only the existing transfer budget
+      // acquiring the locks, before submitting any bytes to the device.
+      if (!m.try_lock()) {
+        const double left = deadline - millis_since_boot();
+        if (left <= 0 || !m.try_lock_for(std::chrono::duration<double, std::milli>(left))) return;
+      }
+      while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (!wait_file || (errno != EWOULDBLOCK && errno != EINTR) || millis_since_boot() >= deadline) {
+          m.unlock();
+          return;
+        }
+        // A different process holds the file lock. Yield the CPU between
+        // nonblocking probes. spi_transfer checks the deadline before TX.
+        std::this_thread::sleep_for(std::chrono::microseconds(1));
       }
     } else {
       m.lock();
@@ -66,7 +79,7 @@ public:
 
 private:
   int fd;
-  std::recursive_mutex &m;
+  std::recursive_timed_mutex &m;
 };
 
 #define SPILOG(fn, fmt, ...) do {  \
@@ -227,7 +240,12 @@ bool PandaSpiHandle::control_write_once(uint8_t request, uint16_t param1, uint16
 bool PandaSpiHandle::command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns) {
   // No bulk-write retries. A delayed request must not get a new ID or
   // a longer deadline, even if the SPI lock or the peer is unavailable.
-  const double deadline = std::min(millis_since_boot() + 1.0, expires_ns * 1e-6);
+  const double now = millis_since_boot();
+  const double cutoff = expires_ns * 1e-6;
+  // Only a final CLOSE after an unconfirmed disarm may use the remainder
+  // of this camera slot to acquire the bus. No request gains extra TX time.
+  const bool disarm = request.kind == WRX_CMD_CLOSE && expires_ns != UINT64_MAX;
+  const double deadline = std::min(now + (disarm ? 10.0 : 1.0), cutoff);
   const int ret = spi_transfer(WRX_CMD_ENDPOINT, random_id(), reinterpret_cast<uint8_t *>(&request), sizeof(request),
                                reinterpret_cast<uint8_t *>(&reply), sizeof(reply), deadline);
   return ret == static_cast<int>(sizeof(reply));
@@ -352,8 +370,9 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
 
   const bool command = once || endpoint == WRX_CMD_ENDPOINT;
   const bool exact = command || endpoint == WRX_OBS_ENDPOINT;
-  LockEx lock(spi_fd, hw_lock, exact);
+  LockEx lock(spi_fd, hw_lock, exact, command ? deadline : 0., command && endpoint != 0);
   if (!lock.locked) return SpiError::BUSY;
+  if (command) deadline = std::min(deadline, millis_since_boot() + 1.0);
 
   // the response is always read in one transfer of rx_len
   const uint32_t rx_len = sizeof(spi_resp_header) + max_rx_len + SPI_CRC_SIZE;
