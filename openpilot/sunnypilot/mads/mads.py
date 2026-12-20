@@ -140,28 +140,49 @@ class ModularAssistiveDrivingSystem:
       return False
     return self.wrx_angle_limits.entry_conflict(CS.vEgo, CS.steeringAngleDeg, prev.steeringAngleDeg)
 
+  def wrx_panda_valid(self) -> bool:
+    pandas = self.selfdrive.sm["pandaStates"]
+    if not self.wrx_message_fresh("pandaStates") or not len(pandas) or not len(self.CP.safetyConfigs):
+      return False
+    ps = pandas[0]
+    config = self.CP.safetyConfigs[0]
+    return (ps.safetyModel == config.safetyModel == SafetyModel.subaru and ps.safetyParam == config.safetyParam and
+            ps.alternativeExperience == self.CP.alternativeExperience and not ps.safetyRxChecksInvalid)
+
   def wrx_lateral_permission_lost(self, CS: structs.CarState) -> bool:
-    # A transfer from ACC to steering alone needs independent lateral
-    # permission. Check the whole session, including a manual shift pause.
+    # Steering alone needs its own grant on main entry, on loss of ACC
+    # and throughout standby. The brake preference does not grant it.
     prev = self.selfdrive.CS_prev
     main_edge = self.main_enabled_toggle and not prev.cruiseState.available
-    if (self.selfdrive.enabled or self.steering_mode_on_brake != MadsSteeringModeOnBrake.REMAIN_ACTIVE or
+    if ((self.selfdrive.enabled and CS.cruiseState.enabled) or
         not (self.enabled or main_edge) or not CS.cruiseState.available or
         CS.blockPcmEnable or prev.blockPcmEnable or self.events.has(EventName.buttonCancel)):
       return False
-    pandas = self.selfdrive.sm["pandaStates"]
-    return not (self.wrx_message_fresh("pandaStates") and len(pandas) > 0 and pandas[0].safetyModel == SafetyModel.subaru and
-                not pandas[0].safetyRxChecksInvalid and pandas[0].controlsAllowedLateral)
+    if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE and CS.brakePressed:
+      return False  # wrx_engagement_blocked ends the session on this pedal press.
+    if not self.wrx_panda_valid():
+      return True
+
+    pause_mode = self.steering_mode_on_brake == MadsSteeringModeOnBrake.PAUSE
+    if pause_mode and (CS.brakePressed or CS.regenBraking):
+      return False  # Pause deliberately withdraws steering while braking.
+
+    # The C4 health packet reports base OR independent permission in
+    # controlsAllowedLateral. A base grant cannot prove stand-alone steering.
+    sm = self.selfdrive.sm
+    ps = sm["pandaStates"][0]
+    if ps.controlsAllowed or ps.controlsAllowedLongitudinal or not ps.controlsAllowedLateral:
+      return True
+    # Only reuse a report within the same uninterrupted standby interval.
+    # A late grant alone must never create a new engagement event.
+    entering = main_edge or prev.cruiseState.enabled or (pause_mode and (prev.brakePressed or prev.regenBraking))
+    return entering and not sm.updated["pandaStates"]
 
   def wrx_base_permission_lost(self) -> bool:
     # A cached negative report can predate the ACC rising edge. Evaluate
     # the base grant on new reports, while expiring stale data every cycle.
     sm = self.selfdrive.sm
-    pandas = sm["pandaStates"]
-    if not self.wrx_message_fresh("pandaStates") or not len(pandas):
-      return True
-    ps = pandas[0]
-    return ps.safetyModel != SafetyModel.subaru or ps.safetyRxChecksInvalid or (sm.updated["pandaStates"] and not ps.controlsAllowed)
+    return not self.wrx_panda_valid() or (sm.updated["pandaStates"] and not sm["pandaStates"][0].controlsAllowed)
 
   def wrx_engagement_blocked(self, CS: structs.CarState) -> bool:
     prev = self.selfdrive.CS_prev
