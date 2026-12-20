@@ -189,13 +189,15 @@ void test_wrx_probe() {
       session = q.session;
       r.kind = WRX_OBS_OPENED;
       ++opens;
-    } else if (q.kind == WRX_OBS_TIMED_CHECK) {
+    } else if (q.kind == WRX_OBS_INTERVAL_CHECK) {
       CHECK(q.serial && q.session == session && q.age_us == expected_age);
       ++checks;
       if (busy) return std::nullopt;
       r.kind = age >= 20000 ? WRX_OBS_EXPIRED : WRX_OBS_FRESH;
       r.age_us = age;
       r.reserved = slot;
+      if (slot == WRX_OBS_SLOT_IN_TIME) r.reserved |= 20000U << 16;
+      if (slot == WRX_OBS_SLOT_EXPIRED) r.reserved |= 30000U << 16;
       if (bad_reply) ++r.serial;
     } else {
       CHECK(q.kind == WRX_OBS_CLOSE && !q.serial && !q.age_us && q.session == session);
@@ -267,6 +269,8 @@ void test_wrx_probe() {
   CHECK(result.getFresh() == 1 && result.getExpired() == 1 && result.getBusy() == 1);
   CHECK(result.getMinFreshAgeUs() == 10000 && result.getMaxFreshAgeUs() == 10000);
   CHECK(result.getErrors() == 1 && result.getMissed() == 1);
+  CHECK(result.getMinCameraIntervalUs() == 20000 && result.getMaxCameraIntervalUs() == 20000);
+  CHECK(result.getMaxDecisionAgeUs() == 10000 && result.getMaxReceiptDelayUs() == 0);
   CHECK(result.getSlotInTime() == 1 && !result.getSlotExpired() && !result.getSlotInvalid());
 
   probe.configure(false, false, h);
@@ -304,6 +308,8 @@ void test_wrx_probe() {
   CHECK(!probe.active() && closes == 4 && checks == 8);
   probe.publish(state);
   auto timed = state.getWrxObservation();
+  CHECK(timed.getMinCameraIntervalUs() == 30000 && timed.getMaxCameraIntervalUs() == 30000);
+  CHECK(timed.getMaxDecisionAgeUs() == 10001);
   CHECK(timed.getChecks() == 3 && timed.getFresh() == 3 && timed.getErrors() == 1);
   CHECK(timed.getMissed() == 5 && !timed.getSlotInTime() && timed.getSlotExpired() == 1 && timed.getSlotInvalid() == 1);
 
@@ -318,17 +324,112 @@ void test_wrx_probe() {
   CHECK(!probe.active() && !state.getWrxObservation().getFresh() && state.getWrxObservation().getErrors() == 1);
 
   int attempts = 0;
-  WrxProbe unsupported([&](wrx_obs_wire_t, wrx_obs_wire_t &) -> std::optional<bool> {
+  WrxProbe unsupported([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
+    CHECK(q.kind == WRX_OBS_OPEN);
     ++attempts;
-    return false;
+    r = q;
+    r.kind = WRX_OBS_REJECTED;
+    return true;
   });
   for (int i = 0; i < 10; ++i) unsupported.configure(true, true, h);
   CHECK(!unsupported.active() && attempts == 1);
 }
 
+void test_wrx_probe_cleanup() {
+  health_t h = {};
+  h.safety_mode_pkt = static_cast<uint8_t>(cereal::CarParams::SafetyModel::NO_OUTPUT);
+  h.uptime_pkt = 20;
+  h.car_harness_status_pkt = 1;
+  unsigned opens = 0, closes = 0, checks = 0;
+  uint64_t board_session = 0;
+  bool drop = false;
+  WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
+    r = q;
+    if (q.kind == WRX_OBS_OPEN) {
+      CHECK(!board_session && q.session);
+      board_session = q.session;
+      if (++opens == 1) return false;  // board opened, host lost the response
+      r.kind = WRX_OBS_OPENED;
+    } else if (q.kind == WRX_OBS_CLOSE) {
+      CHECK(q.session == board_session);
+      if (++closes == 1) return std::nullopt;  // SPI busy, no request reached the board
+      board_session = 0;
+      r.kind = WRX_OBS_CLOSED;
+    } else {
+      CHECK(q.kind == WRX_OBS_INTERVAL_CHECK && q.session == board_session);
+      ++checks;
+      if (drop) return false;
+      r.kind = WRX_OBS_FRESH;
+      r.reserved = WRX_OBS_SLOT_IN_TIME;  // impossible completion on a first check
+    }
+    return true;
+  });
+  probe.configure(true, true, h);
+  CHECK(!probe.active() && opens == 1 && closes == 1 && board_session);
+  probe.receive({1, board_session, 1}, 500, true);
+  MessageBuilder msg;
+  auto event = msg.initEvent();
+  auto shadow = event.initCarStateSP().initWrxShadow();
+  shadow.setVersion(3);
+  shadow.setProbeBatchTime(500);
+  shadow.setObservedBootTime(10000500);
+  probe.observe(event.asReader());
+  probe.configure(true, true, h);
+  probe.configure(true, true, h);
+  CHECK(!probe.active() && !board_session && opens == 1 && closes == 2 && !checks);
+
+  probe.configure(false, false, h);
+  for (uint16_t flag : std::array<uint16_t, 3>{HEALTH_FLAG_HEARTBEAT_DISABLED, HEALTH_FLAG_NMI_RESET, HEALTH_FLAG_HARDFAULT_RESET}) {
+    h.flags_pkt = flag;
+    probe.configure(true, true, h);
+  }
+  h.flags_pkt = 0;
+  h.fault_status_pkt = 1;
+  probe.configure(true, true, h);
+  CHECK(!probe.active() && opens == 1);
+  h.fault_status_pkt = 0;
+
+  for (int reset = 0; reset < 2; ++reset) {
+    probe.configure(false, false, h);
+    probe.configure(true, true, h);
+    CHECK(probe.active());
+    health_t changed = h;
+    if (reset == 0) changed.uptime_pkt = 1;
+    else changed.car_harness_status_pkt = 2;
+    probe.configure(true, true, changed);
+    CHECK(!probe.active() && !board_session);
+  }
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  probe.receive({1, board_session, 1}, 500, true);
+  probe.observe(event.asReader());
+  CHECK(!probe.active() && !board_session && checks == 1);
+  MessageBuilder report;
+  auto ps = report.initEvent().initPandaStates(1)[0];
+  probe.publish(ps);
+  auto result = ps.getWrxObservation();
+  CHECK(result.getErrors() == 1 && !result.getFresh() && !result.getChecks() && !result.getSlotInTime());
+
+  drop = true;
+  for (bool health_loss : {false, true}) {
+    probe.configure(false, false, h);
+    probe.configure(true, true, h);
+    probe.receive({1, board_session, 1}, 500, true);
+    const unsigned before = checks;
+    if (health_loss) probe.stop(true);  // failed Panda health read
+    probe.observe(event.asReader());  // otherwise fail the timed exchange
+    probe.observe(event.asReader());
+    probe.configure(true, true, h);
+    CHECK(!probe.active() && !board_session && checks == before + (health_loss ? 0 : 1));
+    probe.publish(ps);
+    CHECK(ps.getWrxObservation().getErrors() == 1 && !ps.getWrxObservation().getChecks());
+  }
+}
+
 void test_can_protocol() {
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
   test_wrx_probe();
+  test_wrx_probe_cleanup();
   for (auto hw_type : {cereal::PandaState::PandaType::DOS, cereal::PandaState::PandaType::RED_PANDA}) {
     for (int can_list_size : {1, 3, 5, 10, 30, 60, 100, 200}) {
       PandaTest send_test(can_list_size, hw_type);

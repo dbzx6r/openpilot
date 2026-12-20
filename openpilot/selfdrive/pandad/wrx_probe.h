@@ -32,9 +32,16 @@ public:
     const auto mode = static_cast<cereal::CarParams::SafetyModel>(health.safety_mode_pkt);
     const bool passive = (mode == cereal::CarParams::SafetyModel::NO_OUTPUT && health.safety_param_pkt == 0) ||
                          (mode == cereal::CarParams::SafetyModel::ELM327 && health.safety_param_pkt == 1);
-    if (!onroad || !eligible || !passive || health.faults_pkt || health.controls_allowed_sp_pkt ||
-        (health.flags_pkt & (HEALTH_FLAG_CONTROLS_ALLOWED | HEALTH_FLAG_HEARTBEAT_LOST | HEALTH_FLAG_SAFETY_RX_CHECKS_INVALID)) ||
-        (session_ && mode != mode_)) {
+    // A busy CLOSE never reached the board. Retry only at the health
+    // cadence. A change of safety mode already reset the board observer.
+    if (closing_id_ && (!passive || mode != mode_)) closing_id_ = 0;
+    const bool board_reset = session_ && (health.uptime_pkt < uptime_ || health.car_harness_status_pkt != harness_);
+    uptime_ = health.uptime_pkt;
+    harness_ = health.car_harness_status_pkt;
+    if (closing_id_ || !onroad || !eligible || !passive || health.faults_pkt || health.fault_status_pkt || health.controls_allowed_sp_pkt ||
+        (health.flags_pkt & (HEALTH_FLAG_CONTROLS_ALLOWED | HEALTH_FLAG_HEARTBEAT_LOST | HEALTH_FLAG_SAFETY_RX_CHECKS_INVALID |
+                             HEALTH_FLAG_HEARTBEAT_DISABLED | HEALTH_FLAG_NMI_RESET | HEALTH_FLAG_HARDFAULT_RESET)) ||
+        (session_ && mode != mode_) || board_reset) {
       close();
       if (!onroad) attempted_ = false;
       return;
@@ -42,6 +49,7 @@ public:
     if (attempted_) return;
     attempted_ = true;
     counts_ = {};
+    slot_pending_ = false;
     mode_ = mode;
     serial_ = last_camera_time_ = 0;
     uint64_t id = 0;
@@ -53,7 +61,13 @@ public:
     auto reply = request(WRX_OBS_OPEN, 0);
     if (!reply || reply->kind != WRX_OBS_OPENED || reply->age_us != 0) {
       if (reply) ++counts_.errors;
-      session_ = 0;
+      // A lost or corrupt response can follow a successful board OPEN.
+      // Close with the same ID unless the request was skipped or refused.
+      if (busy_ || (reply && reply->kind == WRX_OBS_REJECTED)) {
+        session_ = 0;
+      } else {
+        close();
+      }
     }
   }
 
@@ -111,13 +125,30 @@ public:
       return;
     }
     batch_time_ = 0;  // consume before attempting SPI, including busy/error
-    auto reply = request(WRX_OBS_TIMED_CHECK, serial_, static_cast<uint32_t>(age_us));
+    auto reply = request(WRX_OBS_INTERVAL_CHECK, serial_, static_cast<uint32_t>(age_us));
     if (!reply) {
       if (!busy_) close();
       return;
     }
+    // A previous completion can be reported once and only after a
+    // fresh check. A skipped SPI exchange leaves it outstanding.
+    const uint32_t slot = reply->reserved & 0xffffU;
+    const uint32_t interval = reply->reserved >> 16;
+    const bool measured = slot == WRX_OBS_SLOT_IN_TIME || slot == WRX_OBS_SLOT_EXPIRED;
+    // Never combine a previous completion with the current request's age.
+    // A missing, out-of-order or contradictory result invalidates the session.
+    if (((slot != WRX_OBS_SLOT_NONE) != slot_pending_) ||
+        (measured && (interval < counts_.last_age || interval >= 40000U ||
+                      ((interval <= previous_offset_us_ + 10000U) != (slot == WRX_OBS_SLOT_IN_TIME)))) ||
+        (!measured && interval)) {
+      ++counts_.errors;
+      close();
+      return;
+    }
     if (reply->kind == WRX_OBS_FRESH && reply->age_us >= age_us && reply->age_us < 20000U) {
       ++counts_.fresh;
+      const uint32_t delay = reply->age_us - static_cast<uint32_t>(age_us);
+      counts_.max_receipt_delay = std::max(counts_.max_receipt_delay, delay);
       counts_.min_age = counts_.min_age ? std::min(counts_.min_age, reply->age_us) : reply->age_us;
       counts_.max_age = std::max(counts_.max_age, reply->age_us);
     } else if (reply->kind == WRX_OBS_EXPIRED) {
@@ -130,12 +161,19 @@ public:
       return;
     }
     ++counts_.checks;
+    slot_pending_ = reply->kind == WRX_OBS_FRESH;
     counts_.last_age = reply->age_us;
     // Slot status describes the previous observation, independently
     // of this check's outcome. The final slot may have no later reply.
-    if (reply->reserved == WRX_OBS_SLOT_IN_TIME) ++counts_.slot_in_time;
-    if (reply->reserved == WRX_OBS_SLOT_EXPIRED) ++counts_.slot_expired;
-    if (reply->reserved == WRX_OBS_SLOT_INVALID) ++counts_.slot_invalid;
+    if (measured) {
+      counts_.min_interval = counts_.min_interval ? std::min(counts_.min_interval, interval) : interval;
+      counts_.max_interval = std::max(counts_.max_interval, interval);
+      counts_.max_decision_age = std::max(counts_.max_decision_age, interval - previous_offset_us_);
+    }
+    if (slot == WRX_OBS_SLOT_IN_TIME) ++counts_.slot_in_time;
+    if (slot == WRX_OBS_SLOT_EXPIRED) ++counts_.slot_expired;
+    if (slot == WRX_OBS_SLOT_INVALID) ++counts_.slot_invalid;
+    previous_offset_us_ = static_cast<uint32_t>(age_us);
   }
 
   void publish(cereal::PandaState::Builder ps) {
@@ -159,6 +197,10 @@ public:
     out.setSlotInTime(counts_.slot_in_time);
     out.setSlotExpired(counts_.slot_expired);
     out.setSlotInvalid(counts_.slot_invalid);
+    out.setMinCameraIntervalUs(counts_.min_interval);
+    out.setMaxCameraIntervalUs(counts_.max_interval);
+    out.setMaxDecisionAgeUs(counts_.max_decision_age);
+    out.setMaxReceiptDelayUs(counts_.max_receipt_delay);
   }
 
 private:
@@ -169,21 +211,24 @@ private:
 
   void close() {
     invalidate();
-    if (session_) {
+    if (session_) closing_id_ = std::exchange(session_, 0);
+    if (closing_id_) {
       auto reply = request(WRX_OBS_CLOSE, 0);
       if (reply && (reply->kind != WRX_OBS_CLOSED || reply->age_us)) ++counts_.errors;
-      session_ = 0;
+      if (!busy_) closing_id_ = 0;
     }
   }
 
   std::optional<wrx_obs_wire_t> request(uint32_t kind, uint64_t serial, uint32_t age_us = 0) {
     wrx_obs_wire_t reply = {};
-    auto ok = exchange_({WRX_OBS_MAGIC, kind, session_, serial, age_us, 0}, reply);
-    const uint32_t max_slot = kind == WRX_OBS_TIMED_CHECK ? WRX_OBS_SLOT_INVALID : WRX_OBS_SLOT_NONE;
+    const uint64_t id = kind == WRX_OBS_CLOSE ? closing_id_ : session_;
+    auto ok = exchange_({WRX_OBS_MAGIC, kind, id, serial, age_us, 0}, reply);
+    const bool invalid_detail = kind == WRX_OBS_INTERVAL_CHECK ? (reply.reserved & 0xffffU) > WRX_OBS_SLOT_INVALID
+                                                               : reply.reserved != 0;
     busy_ = !ok.has_value();
     if (busy_) {
       ++counts_.busy;
-    } else if (!*ok || reply.magic != WRX_OBS_MAGIC || reply.session != session_ || reply.serial != serial || reply.reserved > max_slot) {
+    } else if (!*ok || reply.magic != WRX_OBS_MAGIC || reply.session != id || reply.serial != serial || invalid_detail) {
       ++counts_.errors;
     } else {
       return reply;
@@ -194,11 +239,14 @@ private:
   Exchange exchange_;
   std::mutex mutex_;
   cereal::CarParams::SafetyModel mode_ = cereal::CarParams::SafetyModel::NO_OUTPUT;
-  bool attempted_ = false, busy_ = false;
-  uint64_t session_ = 0, serial_ = 0, batch_time_ = 0, last_camera_time_ = 0;
+  bool attempted_ = false, busy_ = false, slot_pending_ = false;
+  uint32_t uptime_ = 0, previous_offset_us_ = 0;
+  uint8_t harness_ = 0;
+  uint64_t session_ = 0, closing_id_ = 0, serial_ = 0, batch_time_ = 0, last_camera_time_ = 0;
   struct {
     uint32_t cameras, tagged, checks, fresh, expired, rejected, missed, unmatched, busy, errors;
     uint32_t last_age, min_age, max_age;
     uint32_t slot_in_time, slot_expired, slot_invalid;
+    uint32_t min_interval, max_interval, max_decision_age, max_receipt_delay;
   } counts_ = {};
 };

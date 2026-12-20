@@ -280,7 +280,9 @@ int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint1
   }
 
   if (ret < 0) {
-    SPILOG(LOGE, "SPI: transfer failed with %d", ret);
+    // spi_transfer released hw_lock. Another thread may already have
+    // overwritten header, xfer_count and tx_buf.
+    LOGE("SPI: endpoint 0x%x transfer failed with %d", endpoint, ret);
   }
   return ret;
 }

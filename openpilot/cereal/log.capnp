@@ -597,6 +597,12 @@ struct PandaState @0xa7649e2575e4591e {
     slotInTime @14 :UInt32;
     slotExpired @15 :UInt32;
     slotInvalid @16 :UInt32;
+    # Board RX handler to RX handler. No inferred packet-bus timestamp.
+    minCameraIntervalUs @17 :UInt32;
+    maxCameraIntervalUs @18 :UInt32;
+    maxDecisionAgeUs @19 :UInt32;
+    # Includes CAN delivery, both clock rates and SPI scheduling.
+    maxReceiptDelayUs @20 :UInt32;
   }
 
   enum FaultStatus {
