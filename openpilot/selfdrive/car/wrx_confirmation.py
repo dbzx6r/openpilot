@@ -174,10 +174,14 @@ class WrxConfirmation:
 
       if self.cc.receive(non_blocking=True) is not None or self.dm.receive(non_blocking=True) is not None:
         return None
-      if interrupted or self.poller.poll(0):
-        if read_can is None:
+      # An empty msgq poll(0) can yield to the scheduler. Drain the
+      # same CAN socket nonblocking instead. card keeps every raw packet
+      # for the usual state update, including a late or invalid batch.
+      packets = read_can() if read_can is not None else None
+      if interrupted or (packets if packets is not None else self.poller.poll(0)):
+        if not packets:
           return None
-        result = _interrupted_vote(cmd, confirm, read_can())
+        result = _interrupted_vote(cmd, confirm, packets)
         if result is None:
           return None
       else:
@@ -194,7 +198,7 @@ class WrxConfirmation:
         self.provisional = (payload, control.logMonoTime, dm_ns, age)
       return payload
 
-  def commit(self) -> bytes | None:
+  def commit(self, read_can: Callable[[], list[bytes]] | None = None) -> bytes | None:
     # Consume the provisional decision before touching IPC. Never retry.
     saved, self.provisional = self.provisional, None
     if saved is None:
@@ -217,7 +221,7 @@ class WrxConfirmation:
       now = time.monotonic_ns()
       if (not 0 <= now - control_ns <= WRX_INPUT_TIMEOUT_NS or not 0 <= now - dm_ns <= WRX_INPUT_TIMEOUT_NS or
           self.cc.receive(non_blocking=True) is not None or self.dm.receive(non_blocking=True) is not None or
-          self.poller.poll(0)):
+          (read_can() if read_can is not None else self.poller.poll(0))):
         return None
       stamp = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
       if not published <= stamp < cutoff or stamp <= received:

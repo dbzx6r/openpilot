@@ -421,7 +421,8 @@ class TestWrxCan(unittest.TestCase):
     # A 5 ms lag makes a K+19 ms vote impossible. The board witness,
     # not the scheduled wakeup, establishes the final millisecond.
     k = 42_000_000_000
-    for fault in ("clean", "missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage", "lost_confirm", "repeated", "wrong_camera",
+    for fault in ("clean", "drain", "drain_veto", "missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage", "lost_confirm", "repeated",
+                  "wrong_camera",
                   "wrong_decision", "early_board", "expired_board", "future_reply", "reversed", "duplicate", "other_confirm", "control", "dm", "can", "late"):
       with self.subTest(fault=fault):
         daemon, cs, cc = self.camera_session(k)
@@ -455,15 +456,21 @@ class TestWrxCan(unittest.TestCase):
         with (patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True),
               patch.object(card.time, "clock_gettime_ns", side_effect=[k + 12_000_000, confirm, confirm + 20_000, commit], create=True),
               patch.object(card.time, "monotonic_ns", return_value=k + 14_100_000)):
-          first = gate.check(stage, k + 11_000_000, k + 8_000_000, False)
+          # Production drains without a zero-duration poll. Also retain
+          # the polling path for callers without a raw CAN buffer.
+          read_can = MagicMock(side_effect=[[], [b"veto"] if fault == "drain_veto" else []]) if fault.startswith("drain") else None
+          first = gate.check(stage, k + 11_000_000, k + 8_000_000, False, read_can)
           if fault in ("missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage"):
             self.assertIsNone(first)
           else:
             self.assertIsNotNone(first)
             gate.poller.poll.assert_any_call(2)
-          final = gate.commit()
-          self.assertIsNone(gate.commit())
-        if fault != "clean":
+          final = gate.commit(read_can)
+          self.assertIsNone(gate.commit(read_can))
+          if read_can is not None:
+            self.assertEqual(read_can.call_count, 2)
+            gate.poller.poll.assert_called_once_with(2)
+        if fault not in ("clean", "drain"):
           self.assertIsNone(final)
         else:
           with log.Event.from_bytes(first) as provisional, log.Event.from_bytes(final) as vote:
@@ -473,6 +480,34 @@ class TestWrxCan(unittest.TestCase):
             self.assertEqual(vote.wrxCommand.confirmMonoTime, confirm)
             self.assertEqual(vote.wrxCommand.commitMonoTime, commit)
             self.assertEqual(vote.wrxCommand.data, provisional.wrxCommand.data)
+
+  def test_commit_veto_preserves_can_batch(self):
+    daemon = self.candidate_daemon()
+    daemon.can_sock = MagicMock()
+    daemon.can_log_mono_time = 42_000_000_000
+    daemon.CC_prev = structs.CarControl()
+    gate = daemon.wrx_confirmation = MagicMock()
+    gate.pending = b"stage"
+    gate.check.return_value = b"preliminary"
+    gate.provisional = object()
+    packets = [b"first", b"second"]
+
+    def veto(read_can):
+      self.assertEqual(read_can(), packets)
+      return None
+
+    gate.commit.side_effect = veto
+    # Stop at the regular decoder. The veto must retire the proposal,
+    # preserving all received bytes in order without waiting or rereading.
+    with (patch.object(card.messaging, "drain_sock_raw", return_value=packets) as drain,
+          patch.object(card, "can_capnp_to_list", side_effect=StopIteration) as decode,
+          patch.object(daemon, "_retire_wrx") as retire, self.assertRaises(StopIteration)):
+      daemon.state_update()
+    drain.assert_called_once_with(daemon.can_sock)
+    decode.assert_called_once_with(packets, skip_invalid=True)
+    gate.poller.poll.assert_not_called()
+    retire.assert_called_once_with()
+    daemon.pm.send.assert_called_once_with("sendcan", b"preliminary")
 
   def test_candidate_withdrawal_preserves_origin_even_on_invalid_input(self):
     origin = 42_000_000_000

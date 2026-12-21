@@ -275,7 +275,7 @@ class Car:
         if gate.provisional is not None:
           # CONFIRM is inert even if its reply disappears. Only card
           # can issue a final vote after another check of all vetoes.
-          commit = gate.commit()
+          commit = gate.commit(read_can)
           if commit is None:
             self._retire_wrx()
           else:
