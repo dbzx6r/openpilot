@@ -162,7 +162,7 @@ class WrxTestDrive:
                            wrx_controls_enabled(self.params))
       return
 
-    if not new_start and (not ignition_prev or self.acc_pending):
+    if not new_start and (not ignition_prev or self.acc_pending or self.pending is not None):
       request = self.params.get("WrxTestRequested")
     if not ignition_prev:
       pending = None
@@ -177,19 +177,25 @@ class WrxTestDrive:
       self.pending = pending
       self.acc_pending = acc
       self.board = (ps.uptime, board)
-    if self.acc_pending and (ps.wrxObservation.errors or ps.wrxObservation.slotInvalid or
-                             not (_no_output(ps) or (ps.safetyModel == "elm327" and ps.safetyParam == 1)) or
-                             request or self.params.get("WrxTestAccepted") or
-                             not wrx_controls_enabled(self.params)):
-      self.acc_pending = False
+    # Both modes can see the diagnostic safety profile when startup and
+    # ignition arrive together. A fault cancels this ignition's selection.
+    if self.pending is not None or self.acc_pending:
+      startup_profile = _no_output(ps) or (ps.safetyModel == "elm327" and ps.safetyParam == 1)
+      if ps.wrxObservation.errors or ps.wrxObservation.slotInvalid or not startup_profile or self.params.get("WrxTestAccepted"):
+        self.pending = None
+        self.acc_pending = False
+      elif self.pending is not None:
+        if request != self.pending[0] or not wrx_test_enabled(self.params):
+          self.pending = None
+      elif request or not wrx_controls_enabled(self.params):
+        self.acc_pending = False
     if not device.started:
       if started_prev or not _no_output(ps):
         self._clear()
       return
 
     if not started_prev:
-      if (new_start and self.pending is not None and request == self.pending[0] and
-          0 < self.pending[1] < epoch and wrx_test_enabled(self.params)):
+      if new_start and self.pending is not None and 0 < self.pending[1] < epoch:
         # Runs before ensure_running starts card. pandad consumes this once
         # and independently compares it with hardwared's current start.
         self.params.put("WrxTestSession", str(epoch), block=True)

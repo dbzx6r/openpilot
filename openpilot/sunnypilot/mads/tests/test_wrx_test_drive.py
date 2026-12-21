@@ -144,6 +144,46 @@ class TestWrxTestDrive(unittest.TestCase):
         d.tick(True, True)
         self.assertFalse(d.session_writes)
 
+  def test_startup_board_checks_apply_to_both_modes(self):
+    for mads in (False, True):
+      for phase in ("immediate", "ignition", "waiting", "start"):
+        for obj, key, value in (("obs", "errors", 1), ("obs", "slotInvalid", 1),
+                                ("ps", "safetyModel", "subaru"), ("ps", "safetyParam", 25)):
+          with self.subTest(mads=mads, phase=phase, fault=key):
+            d = Drive()
+            d.park(mads)
+            if phase in ("waiting", "start"):
+              d.tick(False, True)
+            target = getattr(d, obj)
+            original = getattr(target, key)
+            setattr(target, key, value)
+            d.tick(phase in ("immediate", "start"), True)
+            setattr(target, key, original)
+            d.tick(True, True)
+            self.assertFalse(d.session_writes)
+
+  def test_startup_diagnostic_mode_at_start(self):
+    for mads in (False, True):
+      for param in (0, 1):
+        d = Drive()
+        d.park(mads)
+        d.ps.safetyModel, d.ps.safetyParam = "elm327", param
+        epoch = d.tick(True, True)
+        expected = str(epoch) if mads else f"acc:{epoch}"
+        self.assertEqual(d.session_writes, [expected] if param == 1 else [])
+
+  def test_interrupted_pending_request_stays_cancelled(self):
+    for key in ("OpenpilotEnabledToggle", "Mads", "MadsMainCruiseAllowed", "WrxTestRequested"):
+      with self.subTest(key=key):
+        d = Drive()
+        d.park(True)
+        d.tick(False, True)
+        original = d.data.pop(key)
+        d.tick(False, True)
+        d.data[key] = original
+        d.tick(True, True)
+        self.assertFalse(d.session_writes)
+
   def test_failed_mads_attempt_stays_passive_until_new_ignition(self):
     d = Drive()
     d.tick(False, False)
