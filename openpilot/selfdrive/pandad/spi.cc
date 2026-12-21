@@ -327,7 +327,7 @@ int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint1
   return ret;
 }
 
-int PandaSpiHandle::lltransfer(spi_ioc_transfer &t) {
+int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once) {
   static const double err_prob = std::stod(util::getenv("SPI_ERR_PROB", "-1"));
   auto chance = [](double p) { return (static_cast<double>(rand()) / RAND_MAX) < p; };
   auto corrupt = [&](uint64_t buf) {
@@ -345,7 +345,9 @@ int PandaSpiHandle::lltransfer(spi_ioc_transfer &t) {
     corrupt(t.tx_buf);
   }
 
-  int ret = util::safe_ioctl(spi_fd, SPI_IOC_MESSAGE(1), &t);
+  // An interrupted timed request or reply may already have been clocked.
+  // The normal EINTR retry cannot prove that a second transfer is safe.
+  int ret = once ? ::ioctl(spi_fd, SPI_IOC_MESSAGE(1), &t) : util::safe_ioctl(spi_fd, SPI_IOC_MESSAGE(1), &t);
   if (err_prob > 0 && chance(err_prob)) {
     printf("ioctl error\n");
     ret = -1;
@@ -390,7 +392,7 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
 
   auto xfer = [&](const uint8_t *tx, uint32_t len) {
     spi_ioc_transfer t = {.tx_buf = (uint64_t)tx, .rx_buf = (uint64_t)rx_buf, .len = len};
-    int ret = lltransfer(t);
+    int ret = lltransfer(t, command);
     if (ret < 0) {
       SPILOG(LOGE, "SPI: transfer failed");
     }
@@ -417,6 +419,9 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
       alive = millis_since_boot();
       // read until the response. if the panda is ready again, it never got the request
       do {
+        // Poll completion can release an accepted COMMIT. Never begin
+        // that poll after a stalled request has spent the host budget.
+        if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
         const int received = xfer(poll.data(), rx_len);
         if (exact && received != static_cast<int>(rx_len)) return SpiError::INCOMPLETE;
         if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
