@@ -2,6 +2,7 @@
 #include <sys/ioctl.h>
 #include <linux/spi/spidev.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cerrno>
@@ -23,6 +24,7 @@
 #define SPI_SLAVE_READY 0x3CU
 #define SPI_ACK 0xC3U
 #define SPI_NACK 0x5AU
+#define SPI_IDLE 0x00U  // underrun filler while waiting for the first response
 #define SPI_POLL 0xFFU  // filler while reading the response, never a valid request
 
 #define SPI_CRC_SIZE 4U
@@ -188,11 +190,12 @@ int PandaSpiHandle::bulk_write(unsigned char endpoint, unsigned char* data, int 
   return length;
 }
 
-int PandaSpiHandle::bulk_read(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout) {
+int PandaSpiHandle::bulk_read(unsigned char endpoint, unsigned char* data, int length, unsigned int timeout, bool *retried) {
+  if (retried) *retried = false;
   int pos = 0;
   while (pos < length) {
     int to_read = std::min(pos == 0 ? (int)SPI_FIRST_READ_SIZE : SPI_XFER_SIZE, length - pos);
-    int ret = spi_transfer_retry(endpoint, NULL, 0, data + pos, to_read, timeout);
+    int ret = spi_transfer_retry(endpoint, NULL, 0, data + pos, to_read, timeout, retried);
     if (ret < 0) {
       return ret;
     }
@@ -284,7 +287,7 @@ static bool check_crc(const uint8_t *data, uint32_t len) {
 }
 
 
-int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, unsigned int timeout) {
+int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, unsigned int timeout, bool *retried) {
   // timeout of 0 means forever
   const double deadline = (timeout == 0) ? INFINITY : millis_since_boot() + std::max(timeout, SPI_MIN_TIMEOUT);
 
@@ -293,11 +296,14 @@ int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint1
   int ret;
   int nack_count = 0;
   while (true) {
-    ret = spi_transfer(endpoint, id, tx_data, tx_len, rx_data, max_rx_len, deadline);
+    ret = spi_transfer(endpoint, id, tx_data, tx_len, rx_data, max_rx_len, deadline, false, retried);
     if (ret >= 0) {
       break;
     }
 
+    // A repeated ID may return a cached packet with the original
+    // dequeue age. Preserve this flag across every chunk of a bulk read.
+    if (retried) *retried = true;
     if (ret == SpiError::NACK) {
       // the panda NACKs while its CAN TX buffers are full. that's not a comms
       // failure, so keep trying regardless of the timeout, without busy waiting.
@@ -327,7 +333,7 @@ int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint1
   return ret;
 }
 
-int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once) {
+int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once, bool *retried) {
   static const double err_prob = std::stod(util::getenv("SPI_ERR_PROB", "-1"));
   auto chance = [](double p) { return (static_cast<double>(rand()) / RAND_MAX) < p; };
   auto corrupt = [&](uint64_t buf) {
@@ -347,7 +353,11 @@ int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once) {
 
   // An interrupted timed request or reply may already have been clocked.
   // The normal EINTR retry cannot prove that a second transfer is safe.
-  int ret = once ? ::ioctl(spi_fd, SPI_IOC_MESSAGE(1), &t) : util::safe_ioctl(spi_fd, SPI_IOC_MESSAGE(1), &t);
+  int ret;
+  do {
+    ret = ::ioctl(spi_fd, SPI_IOC_MESSAGE(1), &t);
+    if (ret == -1 && retried) *retried = true;
+  } while (!once && ret == -1 && errno == EINTR);
   if (err_prob > 0 && chance(err_prob)) {
     printf("ioctl error\n");
     ret = -1;
@@ -363,7 +373,7 @@ int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once) {
 // One request and its response. Resends until the panda got the request and we got its response,
 // or the deadline. Every transfer either sees all of what the panda queued from its first byte, or
 // nothing it can mistake for a response. Returns the response length, or a negative SpiError
-int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once) {
+int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once, bool *retried) {
   static const auto poll = [] {
     std::array<uint8_t, SPI_BUF_SIZE> p;
     p.fill(SPI_POLL);
@@ -392,7 +402,8 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
 
   auto xfer = [&](const uint8_t *tx, uint32_t len) {
     spi_ioc_transfer t = {.tx_buf = (uint64_t)tx, .rx_buf = (uint64_t)rx_buf, .len = len};
-    int ret = lltransfer(t, command);
+    int ret = lltransfer(t, command, retried);
+    if (retried && ret != static_cast<int>(len)) *retried = true;
     if (ret < 0) {
       SPILOG(LOGE, "SPI: transfer failed");
     }
@@ -453,9 +464,16 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
           alive = millis_since_boot();
           break;
         }
+        // All-idle polls are an ordinary wait for this same response.
+        // Discard timing after a damaged reply, even if a later poll succeeds.
+        if (retried && !*retried && !std::all_of(rx_buf, rx_buf + rx_len, [](uint8_t b) { return b == SPI_IDLE; })) {
+          *retried = true;
+        }
       } while (millis_since_boot() < std::min(deadline, alive + SPI_SILENT_TIMEOUT));
     }
 
+    // Another submission of this ID may retrieve a cached reply.
+    if (retried) *retried = true;
     // A command can poll for its own response but never resubmit.
     if (command) return SpiError::ACK_TIMEOUT;
     if (millis_since_boot() > deadline) {

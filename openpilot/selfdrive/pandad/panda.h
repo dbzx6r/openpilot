@@ -50,6 +50,7 @@ struct WrxBatch {
   uint64_t selected_serial = 0;
   uint64_t skipped_serial = 0;
   uint32_t skipped_us = 0;
+  std::optional<uint32_t> camera_age_us = std::nullopt;
 };
 
 

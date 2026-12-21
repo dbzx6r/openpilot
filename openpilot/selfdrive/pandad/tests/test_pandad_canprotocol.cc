@@ -1,5 +1,6 @@
 #include <array>
 #include <climits>
+#include <tuple>
 
 #include "common/tests/native_test.h"
 #include "openpilot/cereal/messaging/messaging.h"
@@ -14,6 +15,7 @@ struct PandaTest : public Panda {
   void test_can_recv(uint32_t chunk_size = 0);
   void test_chunked_can_recv();
   void test_wrx_receive();
+  void test_wrx_timing();
 
   std::map<int, std::string> test_data;
   int can_list_size = 0;
@@ -181,6 +183,84 @@ void PandaTest::test_wrx_receive() {
   frames_to_send[0].setAddress(0x124);
   frames_to_send[0].setDat(kj::arrayPtr(payload, 24));
   pack_can_buffer(frames_to_send.asReader(), [](uint8_t *, size_t) { CHECK(false); });
+}
+
+void PandaTest::test_wrx_timing() {
+  std::array<uint8_t, sizeof(can_header) + 64> packet = {};
+  can_header header = {};
+  header.addr = 0x124;
+  header.bus = 7;
+  header.data_len_code = 15;
+  auto *payload = packet.data() + sizeof(header);
+  payload[0] = 0x26;
+  payload[1] = 1;
+  const uint64_t session = 0xaabbccdd11223344ULL, serial = 0x1111111122222222ULL;
+  memcpy(payload + 8, &session, 8);
+  memcpy(payload + 16, &serial, 8);
+  auto seal = [&]() {
+    header.checksum = 0;
+    memcpy(packet.data(), &header, sizeof(header));
+    header.checksum = calculate_checksum(packet.data(), packet.size());
+    memcpy(packet.data(), &header, sizeof(header));
+  };
+  auto reject = [&]() {
+    seal();  // valid outer checksum, invalid inner record
+    std::vector<can_frame> frames;
+    WrxBatch batch;
+    uint32_t size = packet.size();
+    CHECK(!unpack_can_buffer(packet.data(), size, frames, &batch));
+    CHECK(!size && frames.empty() && !batch.camera_age_us && !batch.serial);
+    size = packet.size();
+    CHECK(!unpack_can_buffer(packet.data(), size, frames) && !size && frames.empty());
+  };
+  reject();  // unversioned DLC 15
+  memcpy(payload + 24, "WRT1", 4);
+  const std::string original(reinterpret_cast<char *>(payload), 8);
+  for (uint32_t age : {0U, 1U, 9999U}) {
+    memcpy(payload + 28, &age, 4);
+    seal();
+    for (uint32_t split = 1; split < packet.size(); ++split) {
+      WrxBatch batch;
+      std::vector<can_frame> frames;
+      uint32_t size = split;
+      CHECK(unpack_can_buffer(packet.data(), size, frames, &batch));
+      CHECK(size == split && frames.empty() && !batch.camera_age_us);
+      size = packet.size();
+      CHECK(unpack_can_buffer(packet.data(), size, frames, &batch));
+      CHECK(!size && batch.cameras == 1 && batch.session == session && batch.serial == serial);
+      CHECK(batch.camera_age_us == age && !batch.selected_serial && !batch.skipped_serial && !batch.skipped_us);
+      CHECK(frames.size() == 1 && frames[0].src == 2 && frames[0].address == 0x124 && frames[0].dat == original);
+      size = packet.size();
+      CHECK(unpack_can_buffer(packet.data(), size, frames, &batch));
+      CHECK(batch.cameras == 2 && !batch.camera_age_us);
+    }
+  }
+  for (uint32_t age : {10000U, UINT32_MAX}) {
+    memcpy(payload + 28, &age, 4);
+    reject();
+  }
+  memset(payload + 28, 0, 4);
+  for (int i = 24; i < 64; ++i) {
+    if (i >= 28 && i < 32) continue;
+    payload[i] ^= 1;
+    reject();
+    payload[i] ^= 1;
+  }
+  for (int offset : {8, 16}) {
+    for (int fill : {0, 255}) {
+      memset(payload + offset, fill, 8);
+      reject();
+    }
+    memcpy(payload + offset, offset == 8 ? &session : &serial, 8);
+  }
+  header.reserved = 1;
+  reject();
+  header.reserved = 0;
+  payload[0] ^= 1;
+  reject();
+  payload[0] = 0x36;
+  payload[1] = 0x11;
+  reject();  // active camera with correct Subaru checksum
 }
 
 void test_wrx_probe() {
@@ -1065,6 +1145,54 @@ void test_wrx_router() {
     CHECK(std::count(requests.begin(), requests.end(), WRX_CMD_SKIP) == ((i == 0 || i == 11 || i == 19) ? 1 : 0));
   }
 
+  // Timing can only adapt unarmed polling. The established session,
+  // grants and proposal/receipt identities are unchanged.
+  for (bool granted : {false, true}) {
+    start(granted);
+    WrxCanSchedule schedule;
+    for (uint64_t serial = 6; serial <= 7; ++serial) {
+      now += 20000000;
+      CHECK(!router.receive({1, session, serial, 0, 0, 0, 5500}, now, true, nullptr, &schedule, now - 500000));
+      const auto start_ns = now - 500000;
+      const auto due = schedule.deadline(start_ns, now);
+      CHECK(due == ((serial == 7 && !granted) ? start_ns + 9000000 : 0));
+      CHECK(router.state() == State::READY && requests.size() == 1);
+    }
+    router.receive({1, session, 7, 0, 0, 0, 5500}, ++now, true, nullptr, &schedule);
+    fault();
+    CHECK(!schedule.deadline(now, now));
+  }
+
+  // A grant or fault between the second sample and the sleep cancels
+  // the adjustment. Removing a grant cannot restart calibration.
+  for (bool grant : {false, true}) {
+    start(false);
+    WrxCanSchedule schedule;
+    for (uint64_t serial = 6; serial <= 7; ++serial) {
+      now += 20000000;
+      CHECK(!router.receive({1, session, serial, 0, 0, 0, 5500}, now, true, nullptr, &schedule, now - 500000));
+    }
+    CHECK(schedule.active());
+    if (grant) {
+      h.controls_allowed_sp_pkt = 1;
+      CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+    } else {
+      router.stop();
+    }
+    CHECK(!router.poll_deadline(schedule, now - 500000));
+    CHECK(!schedule.active());
+    if (grant) {
+      now += 10000000;
+      h.controls_allowed_sp_pkt = 0;
+      CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+      for (uint64_t serial = 8; serial <= 9; ++serial) {
+        now += 20000000;
+        CHECK(!router.receive({1, session, serial, 0, 0, 0, 5500}, now, true, nullptr, &schedule, now - 500000));
+        CHECK(!router.poll_deadline(schedule, now - 500000));
+      }
+    }
+  }
+
   // Each error retires the session. Only an offroad reset permits a new OPEN.
   start(false);
   CHECK(send(&proposal, true) && requests.size() == 2);
@@ -1130,10 +1258,64 @@ void test_wrx_router() {
   fault();
 }
 
+void test_wrx_can_schedule() {
+  WrxCanSchedule s;
+  uint64_t t = 5000000000ULL;
+  // One hint, a skipped serial, an ordinary receipt, a stale age, and
+  // an overlong bulk read must never move the next poll.
+  for (auto [serial, age, read] : std::array<std::tuple<uint64_t, std::optional<uint32_t>, uint64_t>, 8>{{
+       {1, 6500, 500000}, {3, 6500, 500000}, {4, {}, 500000}, {5, 6500, 500000},
+       {6, 10000, 500000}, {7, 6500, 10000000}, {8, 2499, 500000}, {9, 6500, 500000}}}) {
+    s.observe(42, serial, age, read);
+    CHECK(!s.deadline(t, t + 600000));
+    t += 20000000;
+  }
+  s.observe(42, 10, 6500, 500000);
+  CHECK(s.deadline(t, t + 600000) == t + 9000000);
+  t += 9000000;
+  CHECK(s.deadline(t, t + 600000) == t + 10000000);
+  t += 10000000;
+  s.observe(42, 11, 2800, 500000);
+  CHECK(s.deadline(t, t + 600000) == t + 9700000);
+  t += 9700000;
+  s.observe(42, 12, 2800, 500000);
+  s.freeze();
+  CHECK(s.deadline(t, t + 600000) == t + 10000000);
+  t += 10000000;
+  s.observe(42, 13, 9800, 500000);
+  CHECK(s.deadline(t, t + 600000) == t + 10000000);
+  t += 10000000;
+  // An overrun cannot result in multiple catch-up reads.
+  CHECK(s.deadline(t, t + 35000000) == t + 35000000);
+  t += 35000000;
+  CHECK(s.deadline(t, t + 100000) == t + 10000000);
+  CHECK(!s.deadline(t, t - 1));
+  CHECK(!s.deadline(UINT64_MAX, UINT64_MAX));
+
+  // Repeated large values cannot move the long-term phase by a full
+  // 100 Hz tick. Jitter shorter than a tick does not accumulate.
+  t = 5000000000ULL;
+  for (uint64_t serial = 1; serial <= 12; ++serial) {
+    s.observe(7, serial, 9000, 500000);
+    const auto due = s.deadline(t, t + 600000);
+    CHECK(due == (serial == 1 ? 0 : t + (serial <= 6 ? 9000000 : 10000000)));
+    t = due ? due : t + 10000000;
+    CHECK(s.deadline(t, t + 600000) == (serial == 1 ? 0 : t + 10000000));
+    t += 10000000;
+  }
+  s.freeze();
+  for (uint64_t i = 0; i < 100; ++i) {
+    CHECK(s.deadline(t + 1200000, t + 1800000) == t + 10000000);
+    t += 10000000;
+  }
+}
+
 void test_can_protocol() {
+  test_wrx_can_schedule();
   test_wrx_router();
   test_wrx_command();
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
+  PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_timing();
   test_wrx_probe();
   test_wrx_probe_cleanup();
   test_wrx_probe_metadata();

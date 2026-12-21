@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cassert>
 #include <stdexcept>
 #include <vector>
@@ -192,7 +193,9 @@ bool Panda::can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch) {
   // Check if enough space left in buffer to store RECV_SIZE data
   assert(receive_buffer_size + RECV_SIZE <= sizeof(receive_buffer));
 
-  int recv = handle->bulk_read(0x81, &receive_buffer[receive_buffer_size], RECV_SIZE);
+  const bool partial = receive_buffer_size != 0;
+  bool retried = false;
+  int recv = handle->bulk_read(0x81, &receive_buffer[receive_buffer_size], RECV_SIZE, TIMEOUT, &retried);
 
   if (PANDAD_MAXOUT && recv >= 0) {
     static uint8_t junk[RECV_SIZE];
@@ -203,12 +206,52 @@ bool Panda::can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch) {
   if (recv > 0) {
     receive_buffer_size += recv;
     ret = unpack_can_buffer(receive_buffer, receive_buffer_size, out_vec, batch);
+    // Preserve the original frame and all receipt validation. Do not
+    // estimate camera phase from previously buffered or retried data.
+    if (batch && (partial || receive_buffer_size || retried)) batch->camera_age_us.reset();
   }
   return ret;
 }
 
 void Panda::can_reset_communications() {
   handle->control_write(0xc0, 0, 0);
+}
+
+// Bus 7 is private to SPI. Decode the entire tag before exposing any
+// metadata, even if the caller only wants the original CAN frames.
+static bool unpack_wrx_tag(const uint8_t *payload, uint8_t len, WrxBatch &tag) {
+  if (len != 24 && len != 32 && len != 48 && len != 64) return false;
+  uint8_t sum = 0x24 + 1;
+  for (int i = 1; i < 8; ++i) sum += payload[i];
+  if (sum != payload[0] || (payload[1] & 0x10)) {
+    // Preserve the original legacy frame without a usable receipt.
+    return len == 24;
+  }
+  memcpy(&tag.session, payload + 8, sizeof(tag.session));
+  memcpy(&tag.serial, payload + 16, sizeof(tag.serial));
+  if (!tag.session || tag.session == UINT64_MAX || !tag.serial || tag.serial == UINT64_MAX) return false;
+  if (len == 32) {
+    memcpy(&tag.selected_serial, payload + 24, sizeof(tag.selected_serial));
+    return tag.selected_serial && tag.selected_serial < tag.serial;
+  }
+  if (len == 48) {
+    memcpy(&tag.skipped_serial, payload + 24, sizeof(tag.skipped_serial));
+    memcpy(&tag.skipped_us, payload + 32, sizeof(tag.skipped_us));
+    return tag.skipped_serial && tag.skipped_serial < tag.serial && tag.serial - tag.skipped_serial == 1 &&
+           tag.skipped_us >= 18000U && tag.skipped_us < 19000U &&
+           std::all_of(payload + 36, payload + 48, [](uint8_t b) { return b == 0; });
+  }
+  if (len == 64) {
+    // A dequeue age is only a scheduling observation. It can never
+    // stand in for selection or a skipped-camera acknowledgement.
+    uint32_t magic, age;
+    memcpy(&magic, payload + 24, sizeof(magic));
+    memcpy(&age, payload + 28, sizeof(age));
+    if (magic != WRX_TIMING_MAGIC || age >= 10000U ||
+        !std::all_of(payload + 32, payload + 64, [](uint8_t b) { return b == 0; })) return false;
+    tag.camera_age_us = age;
+  }
+  return true;
 }
 
 bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec, WrxBatch *batch) {
@@ -228,6 +271,7 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
     if (calculate_checksum(&data[pos], sizeof(can_header) + data_len) != 0) {
       LOGE("Panda CAN checksum failed");
       size = 0;
+      if (batch) batch->camera_age_us.reset();
       can_reset_communications();
       return false;
     }
@@ -235,38 +279,21 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
     const bool decorated = header.bus == 7;
     const uint8_t *payload = &data[pos + sizeof(can_header)];
     if (decorated) {
-      // Bus 7 is private to SPI. Even on session teardown, unwrap a complete
-      // record and never publish its trailing session or serial on CAN.
-      if (header.addr != 0x124 || (data_len != 24 && data_len != 32 && data_len != 48) ||
-          header.reserved || header.rejected || header.returned || header.extended) {
+      WrxBatch tag;
+      if (header.addr != 0x124 || header.reserved || header.rejected || header.returned || header.extended ||
+          !unpack_wrx_tag(payload, data_len, tag)) {
         valid = false;
         pos += sizeof(can_header) + data_len;
         continue;
       }
       header.bus = 2;
+      if (batch && tag.session) {
+        tag.cameras = batch->cameras;
+        *batch = tag;
+      }
     }
     if (batch && header.bus == 2 && header.addr == 0x124) {
       ++batch->cameras;
-      if (decorated) {
-        uint8_t sum = 0x24 + 1;
-        for (int i = 1; i < 8; ++i) sum += payload[i];
-        if (sum == payload[0] && !(payload[1] & 0x10)) {
-          memcpy(&batch->session, payload + 8, sizeof(batch->session));
-          memcpy(&batch->serial, payload + 16, sizeof(batch->serial));
-          if (data_len == 32) {
-            memcpy(&batch->selected_serial, payload + 24, sizeof(batch->selected_serial));
-            if (!batch->selected_serial || batch->selected_serial >= batch->serial) valid = false;
-          } else if (data_len == 48) {
-            memcpy(&batch->skipped_serial, payload + 24, sizeof(batch->skipped_serial));
-            memcpy(&batch->skipped_us, payload + 32, sizeof(batch->skipped_us));
-            if (!batch->skipped_serial || batch->serial <= batch->skipped_serial || batch->serial - batch->skipped_serial != 1 ||
-                batch->skipped_us < 18000U || batch->skipped_us >= 19000U) valid = false;
-            for (int i = 36; i < 48; ++i) if (payload[i]) valid = false;
-          }
-        } else if (data_len == 48) {
-          valid = false;
-        }
-      }
     }
 
     can_frame &canData = out_vec.emplace_back();
@@ -288,6 +315,7 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
   memmove(data, &data[pos], size - pos);
   size -= pos;
 
+  if (batch && (!valid || batch->cameras != 1)) batch->camera_age_us.reset();
   return valid;
 }
 

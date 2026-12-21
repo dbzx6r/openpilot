@@ -7,6 +7,7 @@
 #include <bitset>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <memory>
 #include <system_error>
 #include <thread>
@@ -110,7 +111,8 @@ void can_send_thread(Panda *panda, bool fake_send, WrxCommandRouter &commands) {
   }
 }
 
-void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &commands) {
+void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &commands,
+              WrxCanSchedule *schedule = nullptr, uint64_t read_start = 0) {
   static std::vector<can_frame> raw_can_data;
   {
     raw_can_data.clear();
@@ -122,7 +124,7 @@ void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
     evt.setValid(valid);
     probe.receive(batch, evt.getLogMonoTime(), valid);
     uint64_t skipped = 0;
-    const auto selected = commands.receive(batch, evt.getLogMonoTime(), valid, &skipped);
+    const auto selected = commands.receive(batch, evt.getLogMonoTime(), valid, &skipped, schedule, read_start);
     if (selected) evt.setWrxSelectedCameraMonoTime(selected);
     if (skipped) evt.setWrxSkippedCameraMonoTime(skipped);
     auto canData = evt.initCan(raw_can_data.size());
@@ -415,6 +417,7 @@ void pandad_run(Panda *panda) {
   std::thread send_thread(can_send_thread, panda, fake_send, std::ref(commands));
 
   RateKeeper rk("pandad", 100);
+  WrxCanSchedule schedule;
   SubMaster sm({"selfdriveState", "deviceState", "selfdriveStateSP", "carParams"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
@@ -449,7 +452,8 @@ void pandad_run(Panda *panda) {
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
-    can_recv(panda, &pm, probe, commands);
+    const uint64_t read_start = nanos_since_boot();
+    can_recv(panda, &pm, probe, commands, &schedule, read_start);
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -514,7 +518,17 @@ void pandad_run(Panda *panda) {
       }
     }
 
-    rk.keepTime();
+    // Keep every CAN, peripheral and health update on the same frame.
+    // Only a calibrated, matched WRX session replaces the integer-ms
+    // sleep. Neither a timestamp nor a safety deadline is adjusted.
+    const uint64_t next = commands.poll_deadline(schedule, read_start);
+    if (next) {
+      rk.monitorTime();
+      const auto now = nanos_since_boot();
+      if (now < next) std::this_thread::sleep_for(std::chrono::nanoseconds(next - now));
+    } else {
+      rk.keepTime();
+    }
   }
 
   commands.stop();

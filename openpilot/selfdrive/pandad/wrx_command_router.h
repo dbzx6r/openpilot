@@ -4,6 +4,7 @@
 #include <mutex>
 #include <utility>
 
+#include "selfdrive/pandad/wrx_can_schedule.h"
 #include "selfdrive/pandad/wrx_command_client.h"
 
 // Serializes the 100 Hz receive loop, the health monitor and the sendcan
@@ -96,15 +97,44 @@ public:
     return state_;
   }
 
-  uint64_t receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t *skipped = nullptr) {
+  uint64_t receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t *skipped = nullptr,
+                   WrxCanSchedule *schedule = nullptr, uint64_t read_start = 0) {
     std::lock_guard lock(mutex_);
     if (skipped) *skipped = 0;
     uint64_t selected = 0;
     if (client_ && (!fresh(health_ns_, clock_()) || !client_->receive(batch, stamp, valid, &selected, skipped))) {
       close_locked(State::FAULT);
-      return 0;
     }
-    return selected;
+    if (schedule) {
+      if (!client_) {
+        *schedule = {};
+      } else if (last_.controls_allowed_sp_pkt || selected || client_->pending()) {
+        schedule->freeze();
+      } else if (batch.cameras == 1 && batch.session && read_start && read_start < stamp) {
+        // The client checked session, serial and publication order above.
+        // An ordinary receipt interrupts calibration without supplying an age.
+        schedule->observe(batch.session, batch.serial, batch.camera_age_us, stamp - read_start);
+      }
+    }
+    return client_ ? selected : 0;
+  }
+
+  // The 10 Hz health poll can report a grant or close the session
+  // after receive() in this same iteration. Recheck before spending a
+  // pending adjustment. Never block CAN on a simultaneous host exchange.
+  uint64_t poll_deadline(WrxCanSchedule &schedule, uint64_t start) {
+    if (!schedule.active()) return 0;
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    const auto now = clock_();
+    if (!lock.owns_lock()) {
+      schedule.freeze();
+    } else if (!client_ || !fresh(health_ns_, now)) {
+      schedule = {};
+      return 0;
+    } else if (last_.controls_allowed_sp_pkt || client_->pending()) {
+      schedule.freeze();
+    }
+    return schedule.deadline(start, now);
   }
 
   // True consumes the entire event. Private metadata is never forwarded
