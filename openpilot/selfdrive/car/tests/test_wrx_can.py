@@ -16,7 +16,7 @@ class TestWrxCan(unittest.TestCase):
   @staticmethod
   def construct_daemon(ci, enabled=True, release="", session=None):
     params = MagicMock()
-    params.get_bool.side_effect = lambda k: k in ("Mads", release) or (enabled and k == "OpenpilotEnabledToggle")
+    params.get_bool.side_effect = lambda k: k in ("Mads", "MadsMainCruiseAllowed", release) or (enabled and k == "OpenpilotEnabledToggle")
     params.get.side_effect = lambda k, **kw: {"MadsSteeringMode": 0, "WrxTestSession": session}.get(k)
     with (patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "Poller"), patch.object(card.messaging, "PubMaster"),
           patch.object(card.messaging, "SubMaster"), patch.object(card, "Params", return_value=params),
@@ -46,7 +46,11 @@ class TestWrxCan(unittest.TestCase):
     for key in ("FAKESEND", "STARTED", "BOARDD_LOOPBACK", "PANDAD_MAXOUT", "BOARDD_SKIP_FW_CHECK"):
       cases.append((False, "mici", True, "", key, False))
     cases = [(*case, None if case[0] else "123456") for case in cases]
-    for invalid in (None, "", "0", "01", "-1", "1 ", "18446744073709551616", b"1", True):
+    cases.extend([(False, "mici", True, "", "", True, "acc:123456"),
+                  (False, "mici", False, "", "", False, "acc:123456"),
+                  (False, "mici", True, "IsReleaseBranch", "", False, "acc:123456")])
+    for invalid in ("acc:", "acc:0", "acc:01", "acc:1 ", "acc:acc:1", "acc:18446744073709551616",
+                    None, "", "0", "01", "-1", "1 ", "18446744073709551616", b"1", True):
       cases.append((False, "mici", True, "", "", False, invalid))
     for replay, model, enabled, release, override, selected, session in cases:
       with (self.subTest(replay=replay, model=model, enabled=enabled, release=release, override=override, session=session),
@@ -68,7 +72,7 @@ class TestWrxCan(unittest.TestCase):
           self.assertIsNotNone(daemon.CI.CC.wrx)
           self.assertEqual(daemon.CP.safetyConfigs[0].safetyParam, 25)
           self.assertEqual(daemon.CP_SP.safetyParam, 6)
-          self.assertEqual(daemon.CP.alternativeExperience, card.AE.ENABLE_MADS)
+          self.assertEqual(daemon.CP.alternativeExperience, 0 if session == "acc:123456" else card.AE.ENABLE_MADS)
           self.assertIsNone(daemon.wrx_shadow)
         if model == "mici" and not replay and session is None:
           self.assertTrue(card.is_wrx_diagnostic(daemon.CP))

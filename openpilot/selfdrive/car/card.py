@@ -25,7 +25,7 @@ from opendbc.car.subaru.wrx_controller import CAMERA_NS, CONTROL_NS, WrxControll
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
-from openpilot.sunnypilot.mads.wrx_test_drive import is_wrx_diagnostic, valid_session_id
+from openpilot.sunnypilot.mads.wrx_test_drive import is_acc_session, is_wrx_diagnostic, wrx_session_enabled
 from openpilot.selfdrive.car.wrx_confirmation import WrxConfirmation, reconcile_wrx_selection, reset_wrx_reference
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
@@ -69,7 +69,7 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
   return can_recv, can_send
 
 
-def _wrx_integration_platform(params: Params) -> bool:
+def _wrx_integration_platform(params: Params, session: str | None) -> bool:
   # Replay can identify the car on a PC, but cannot open a command session.
   # The integration branch supports only the comma four in normal operation.
   if REPLAY:
@@ -79,7 +79,7 @@ def _wrx_integration_platform(params: Params) -> bool:
   )):
     return False
   try:
-    return HARDWARE.get_device_type() == "mici" and valid_session_id(params.get("WrxTestSession"))
+    return HARDWARE.get_device_type() == "mici" and wrx_session_enabled(params, session)
   except OSError:
     return False
 
@@ -152,6 +152,7 @@ class Car:
     is_release = False  # self.params.get_bool("IsReleaseBranch")
     is_release_sp = self.params.get_bool("IsReleaseSpBranch")
 
+    wrx_session = None
     if CI is None:
       # wait for one pandaState and one CAN packet
       print("Waiting for CAN messages...")
@@ -172,7 +173,9 @@ class Car:
       init_params_list_sp = sunnypilot_interfaces.initialize_params(self.params)
       # Request identification only. opendbc checks the exact manual firmware
       # and pandad separately requires the matched Cuatro and both safety profiles.
-      if not is_release_sp and not self.params.get_bool("IsReleaseBranch") and _wrx_integration_platform(self.params):
+      if COMMA_HARDWARE and not REPLAY:
+        wrx_session = self.params.get("WrxTestSession")
+      if not is_release_sp and not self.params.get_bool("IsReleaseBranch") and _wrx_integration_platform(self.params, wrx_session):
         init_params_list_sp.append({"WrxAngleIntegration": "1"})
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
@@ -190,15 +193,19 @@ class Car:
       self.RI = RI
 
     self.CP.alternativeExperience = 0
-    # mads
-    set_alternative_experience(self.CP, self.CP_SP, self.params)
+    # A saved global Mads preference cannot upgrade an ACC-only WRX start.
+    if not (is_wrx_angle_candidate(self.CP) and is_acc_session(wrx_session)):
+      set_alternative_experience(self.CP, self.CP_SP, self.params)
     set_car_specific_params(self.CP, self.CP_SP, self.params)
 
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
     controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
     self.CP.passive = not controller_available or self.CP.dashcamOnly
-    if is_wrx_angle_candidate(self.CP) and _wrx_controller(self.CI) is None:
-      self.CP.passive = True
+    if is_wrx_angle_candidate(self.CP):
+      session_changed = wrx_session is not None and (self.params.get("WrxTestSession") != wrx_session or
+                                                     not wrx_session_enabled(self.params, wrx_session))
+      if _wrx_controller(self.CI) is None or session_changed:
+        self.CP.passive = True
     if self.CP.passive:
       safety_config = structs.CarParams.SafetyConfig()
       safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput

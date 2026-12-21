@@ -64,6 +64,8 @@ class Drive:
     return ds.startedMonoTime
 
   def diagnostics(self):
+    # A request before Ready selects one passive run even with assistance on.
+    self.data["WrxTestRequested"] = "notReady"
     self.tick(False, False)
     self.tick(True, True, 10)
     self.tick(True, True, 20)
@@ -92,11 +94,87 @@ class TestWrxTestDrive(unittest.TestCase):
         self.assertFalse(d.data.get("WrxTestRequested"))
         self.assertFalse(d.data.get("WrxTestAccepted"))
         self.assertFalse(d.data.get("WrxTestReady"))
-        self.assertEqual(d.data.pop("WrxTestSession", None), str(epoch) if request else None)
+        expected = str(epoch) if request else f"acc:{epoch}"
+        self.assertEqual(d.data.pop("WrxTestSession", None), expected)
         d.tick(True, True)
+        self.assertEqual(d.session_writes, [expected])
         d.tick(False, False)
+        next_epoch = d.tick(True, True)
+        self.assertEqual(d.session_writes, [expected, f"acc:{next_epoch}"])
+
+  def test_cruise_needs_no_mads_settings_or_previous_request(self):
+    for mads in (False, True):
+      for main in (False, True):
+        d = Drive()
+        d.data.update(Mads=mads, MadsMainCruiseAllowed=main)
+        d.tick(False, False)
+        d.tick(False, True)
+        epoch = d.tick(True, True)
+        self.assertEqual(d.session_writes, [f"acc:{epoch}"])
+        d.data.update(Mads=True, MadsMainCruiseAllowed=True, WrxTestRequested=str(time.monotonic_ns()))
         d.tick(True, True)
-        self.assertEqual(d.session_writes, [str(epoch)] if request else [])
+        self.assertEqual(d.session_writes, [f"acc:{epoch}"])
+
+  def test_conventional_start_requires_healthy_parked_transition(self):
+    for failure in ("already_on", "lost", "stale", "reset", "overflow", "observer", "heartbeat", "grant", "wrong_model",
+                    "disabled", "debug", "release", "late_request", "lost_request", "interrupted"):
+      with self.subTest(failure=failure):
+        d = Drive()
+        if failure != "already_on":
+          if failure == "lost_request":
+            d.data["WrxTestRequested"] = "notReady"
+          d.tick(False, False)
+          d.data.pop("WrxTestRequested", None)
+        d.tick(False, True)
+        d.sm.valid["pandaStates"] = failure != "lost"
+        d.delay = WRX_INPUT_TIMEOUT_NS + 1 if failure == "stale" else 0
+        d.ps.uptime = 1 if failure == "reset" else 20
+        d.ps.txBufferOverflow = int(failure == "overflow")
+        d.obs.errors = int(failure == "observer")
+        d.ps.heartbeatLost = failure == "heartbeat"
+        d.ps.controlsAllowed = failure == "grant"
+        if failure == "wrong_model":
+          d.ps.safetyModel = "subaru"
+        d.data.update(OpenpilotEnabledToggle=failure != "disabled", JoystickDebugMode=failure == "debug",
+                      IsReleaseSpBranch=failure == "release")
+        if failure == "late_request":
+          d.data["WrxTestRequested"] = "notReady"
+        if failure == "interrupted":
+          d.tick(True, False)
+        d.tick(True, True)
+        self.assertFalse(d.session_writes)
+
+  def test_failed_mads_attempt_stays_passive_until_new_ignition(self):
+    d = Drive()
+    d.tick(False, False)
+    d.data["WrxTestRequested"] = "notReady"
+    d.tick(True, True)
+    d.tick(True, True)
+    self.assertFalse(d.session_writes)
+    d.tick(False, False)
+    epoch = d.tick(True, True)
+    self.assertEqual(d.session_writes, [f"acc:{epoch}"])
+
+  def test_parked_fault_recovery_does_not_convert_request_to_acc(self):
+    d = Drive()
+    d.park(True)
+    d.ps.heartbeatLost = True
+    d.tick(False, False)
+    d.ps.heartbeatLost = False
+    d.tick(False, False)
+    self.assertFalse(d.data.get("WrxTestAccepted"))
+    d.tick(True, True)
+    self.assertFalse(d.session_writes)
+    self.assertFalse(d.data.get("WrxTestRequested"))
+
+  def test_cancel_or_change_during_delayed_start(self):
+    for replacement in (None, "notReady", "1234"):
+      d = Drive()
+      d.park(True)
+      d.tick(False, True)
+      d.data["WrxTestRequested"] = replacement
+      d.tick(True, True)
+      self.assertFalse(d.session_writes)
 
   def test_communication_result_before_calibration(self):
     d = Drive()

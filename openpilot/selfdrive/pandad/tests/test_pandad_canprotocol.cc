@@ -1031,6 +1031,13 @@ void test_wrx_command() {
 
 void test_wrx_router() {
   using Router = WrxCommandRouter;
+  for (uint16_t ae : {0, 1024, 3072, 5120}) {
+    CHECK(Router::session_matches("acc:123", 123, ae) == (ae == 0));
+    CHECK(Router::session_matches("123", 123, ae) == (ae != 0));
+    CHECK(!Router::session_matches("acc:123", 124, ae));
+    CHECK(!Router::session_matches("acc:0123", 123, ae));
+    CHECK(!Router::session_matches("acc:0", 0, ae));
+  }
   using State = Router::State;
   using CP = Router::CP;
   using Data = WrxCommandClient::Data;
@@ -1154,6 +1161,23 @@ void test_wrx_router() {
   CHECK(router.state() == State::READY);
   router.stop();
   fault();
+
+  // Conventional cruise grants both axes together. A lateral-only
+  // report in this profile closes the client until the next ignition.
+  cp.setAlternativeExperience(0);
+  h.alternative_experience_pkt = 0;
+  start(false);
+  h.flags_pkt |= HEALTH_FLAG_CONTROLS_ALLOWED;
+  h.controls_allowed_sp_pkt = 3;
+  CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+  CHECK(send(&proposal, true) && requests.back() == 11000);
+  now += 10000000;
+  h.flags_pkt = HEALTH_FLAG_IGNITION_CAN;
+  h.controls_allowed_sp_pkt = 1;
+  CHECK(router.configure(true, true, cp.asReader(), h) == State::FAULT);
+  fault();
+  cp.setAlternativeExperience(1024);
+  h.alternative_experience_pkt = 1024;
 
   for (int i = 0; i < 9; ++i) {
     start();

@@ -98,6 +98,15 @@ class TestWrxCandidate(unittest.TestCase):
     sm["carControl"] = cc
     return cc
 
+  def test_conventional_profile_survives_global_mads_preference(self):
+    self.start(mads=False)
+    self.sd.params.get_bool = lambda key: key in ("Mads", "MadsMainCruiseAllowed")
+    with patch("openpilot.sunnypilot.mads.mads.Params", return_value=self.sd.params):
+      restarted = ModularAssistiveDrivingSystem(self.sd)
+    self.assertTrue(restarted.wrx_candidate)
+    self.assertFalse(restarted.enabled_toggle)
+    self.assertEqual(self.sd.CP.alternativeExperience, 0)
+
   def test_mixed_permission_samples_cannot_confirm(self):
     for mads, acc in ((True, False), (True, True), (False, True)):
       self.start(mads=mads)

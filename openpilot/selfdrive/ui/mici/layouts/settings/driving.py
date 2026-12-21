@@ -36,7 +36,8 @@ class WrxTestConfirmation(NavScroller):
 class WrxSteeringTest(BigToggle):
   def __init__(self):
     super().__init__("WRX\nMADS test", toggle_callback=self._toggle,
-                     description="Closed course only. Comms OK confirms Panda timing before calibration.\n" +
+                     description="Closed course only. With MADS off, steering requires set cruise.\n" +
+                                 "A request before Ready collects diagnostics only.\n" +
                                  "Select while parked when Ready. Steering requires calibration.\n" +
                                  "Request one run on the next ignition cycle. Tap again before starting to cancel.\n" +
                                  "MADS can steer automatically when cruise main is on, even without a set speed.")

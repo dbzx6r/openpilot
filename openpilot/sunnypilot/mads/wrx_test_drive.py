@@ -1,4 +1,4 @@
-"""One ignition request for the WRX development build. Only manager issues a session."""
+"""Select cruise-linked steering or an explicitly requested WRX MADS test for one ignition."""
 import time
 
 from opendbc.car.subaru.values import CAR, WRX_INPUT_TIMEOUT_NS
@@ -7,6 +7,10 @@ from opendbc.car.subaru.values import CAR, WRX_INPUT_TIMEOUT_NS
 def valid_session_id(value) -> bool:
   return (isinstance(value, str) and 0 < len(value) <= 20 and value[0] != "0" and
           value.isascii() and value.isdecimal() and int(value) < 2**64)
+
+
+def is_acc_session(value) -> bool:
+  return isinstance(value, str) and value.startswith("acc:") and valid_session_id(value[4:])
 
 
 def is_wrx_diagnostic(cp) -> bool:
@@ -45,10 +49,20 @@ def _communication_sample(sm, ps, epoch, now):
   return obs.fresh, obs.slotInTime
 
 
-def wrx_test_enabled(params) -> bool:
-  return (all(params.get_bool(k) for k in ("OpenpilotEnabledToggle", "Mads", "MadsMainCruiseAllowed")) and
+def wrx_controls_enabled(params) -> bool:
+  return (params.get_bool("OpenpilotEnabledToggle") and
           not any(params.get_bool(k) for k in ("OffroadMode", "IsReleaseBranch", "IsReleaseSpBranch",
                                                 "JoystickDebugMode", "LateralManeuverMode", "LongitudinalManeuverMode")))
+
+
+def wrx_test_enabled(params) -> bool:
+  return wrx_controls_enabled(params) and params.get_bool("Mads") and params.get_bool("MadsMainCruiseAllowed")
+
+
+def wrx_session_enabled(params, session) -> bool:
+  if is_acc_session(session):
+    return wrx_controls_enabled(params)
+  return valid_session_id(session) and wrx_test_enabled(params)
 
 
 class WrxTestDrive:
@@ -60,19 +74,24 @@ class WrxTestDrive:
     self.progress = None
     self.comms_ready = self.previous_calibrated = False
     self.passed = self.ready = False
-    self.request_ns = self.pending_ns = 0
+    self.request_ns = 0
+    self.pending: tuple[str, int] | None = None
+    self.acc_parked = self.acc_pending = False
     self.board = None
 
   def _clear(self, *, ignition_start=False):
     if ignition_start or self.ready or self.request_ns:
       self.params.remove("WrxTestReady")
-      self.params.remove("WrxTestRequested")
+      # Keep an outstanding request visible but unapproved across a fault
+      # or an interrupted ignition. Losing the approval is not cancellation.
       self.params.remove("WrxTestAccepted")
     self.accepted = None
     self.progress = None
     self.comms_ready = self.previous_calibrated = False
     self.passed = self.ready = False
-    self.request_ns = self.pending_ns = 0
+    self.request_ns = 0
+    self.pending = None
+    self.acc_parked = self.acc_pending = False
     self.board = None
 
   def _observe_request(self, sample_ns: int, now: int):
@@ -99,7 +118,11 @@ class WrxTestDrive:
     # start for passive collection only. Issuance still requires both now.
     new_start = (not started_prev and device.started and sm.valid["deviceState"] and sm.updated["deviceState"] and
                  self.epoch < epoch <= now)
+    request = self.params.get("WrxTestRequested") if new_start else None
     if new_start:
+      # Consume even on an invalid board sample. Until this actual start,
+      # an interrupted ignition must not turn a failed request into ACC.
+      self.params.remove("WrxTestRequested")
       self.epoch = epoch
       self.progress, self.passed = None, False
       self.comms_ready = self.previous_calibrated = False
@@ -118,7 +141,8 @@ class WrxTestDrive:
     self.board = (ps.uptime, board)
 
     if not ignition:
-      self.pending_ns = 0
+      self.acc_parked = self.acc_pending = False
+      self.pending = None
       if not _no_output(ps) or ps.wrxObservation.errors or ps.wrxObservation.slotInvalid:
         self._clear()
       elif not device.started:
@@ -132,28 +156,49 @@ class WrxTestDrive:
             self.params.put_bool("WrxTestReady", True, block=True)
         if self.ready:
           self._observe_request(sm.logMonoTime["deviceState"], now)
+        # Only a clean parked sample can select conventional operation.
+        # A pending or failed MADS request never falls through to ACC.
+        self.acc_parked = (not self.params.get("WrxTestRequested") and not self.params.get("WrxTestAccepted") and
+                           wrx_controls_enabled(self.params))
       return
 
+    if not new_start and (not ignition_prev or self.acc_pending):
+      request = self.params.get("WrxTestRequested")
     if not ignition_prev:
-      requested = (not started_prev and self.request_ns and self.accepted is not None and wrx_test_enabled(self.params) and
-                   self.params.get("WrxTestRequested") == self.accepted == self.params.get("WrxTestAccepted"))
-      pending_ns = self.request_ns if requested else 0
+      pending = None
+      if (not started_prev and self.accepted is not None and wrx_test_enabled(self.params) and
+          request == self.accepted == self.params.get("WrxTestAccepted")):
+        pending = (self.accepted, self.request_ns)
+      acc = (self.acc_parked and not started_prev and not self.accepted and not request and
+             not self.params.get("WrxTestAccepted") and wrx_controls_enabled(self.params))
       # A parked selection is for one ignition, even when it was never
       # acknowledged. Only the accepted request above can start a session.
       self._clear(ignition_start=True)
-      self.pending_ns = pending_ns
+      self.pending = pending
+      self.acc_pending = acc
       self.board = (ps.uptime, board)
+    if self.acc_pending and (ps.wrxObservation.errors or ps.wrxObservation.slotInvalid or
+                             not (_no_output(ps) or (ps.safetyModel == "elm327" and ps.safetyParam == 1)) or
+                             request or self.params.get("WrxTestAccepted") or
+                             not wrx_controls_enabled(self.params)):
+      self.acc_pending = False
     if not device.started:
       if started_prev or not _no_output(ps):
         self._clear()
       return
 
     if not started_prev:
-      if new_start and 0 < self.pending_ns < epoch and wrx_test_enabled(self.params):
+      if (new_start and self.pending is not None and request == self.pending[0] and
+          0 < self.pending[1] < epoch and wrx_test_enabled(self.params)):
         # Runs before ensure_running starts card. pandad consumes this once
         # and independently compares it with hardwared's current start.
         self.params.put("WrxTestSession", str(epoch), block=True)
-      self.pending_ns = 0
+      elif new_start and self.acc_pending:
+        # A different prefix binds this start to alternativeExperience=0.
+        # The vehicle must still match in card and again in pandad.
+        self.params.put("WrxTestSession", f"acc:{epoch}", block=True)
+      self.acc_pending = False
+      self.pending = None
     if epoch != self.epoch:
       self._clear()
       return

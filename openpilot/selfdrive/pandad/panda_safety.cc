@@ -137,7 +137,8 @@ void PandaSafety::setSafetyMode(const std::vector<std::string> &params_string, c
     // unsuccessful setup also consumes this ignition's single attempt.
     const std::string session = params_.get("WrxTestSession");
     if (session.empty() || params_.remove("WrxTestSession") != 0 || !wrx_start_ns_ ||
-        session != std::to_string(wrx_start_ns_) || !WrxCommandRouter::matches(published, car_params, safety_param_sp) ||
+        !WrxCommandRouter::session_matches(session, wrx_start_ns_, alternative_experience) ||
+        !WrxCommandRouter::matches(published, car_params, safety_param_sp) ||
         !panda_->set_alternative_experience(alternative_experience, safety_param_sp, true) ||
         !panda_->set_safety_model(safety_model, safety_param, true)) {
       panda_->set_safety_model(Model::NO_OUTPUT, 0, true);

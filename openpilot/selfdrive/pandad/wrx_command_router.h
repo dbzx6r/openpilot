@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 
 #include "selfdrive/pandad/wrx_can_schedule.h"
@@ -19,6 +20,12 @@ public:
 
   explicit WrxCommandRouter(Exchange exchange, Clock clock = nanos_since_boot)
       : exchange_(std::move(exchange)), clock_(std::move(clock)) {}
+
+  // A parked MADS confirmation uses the original decimal start time.
+  // A conventional start cannot authorize independent lateral control.
+  static bool session_matches(const std::string &session, uint64_t start, uint16_t ae) {
+    return start && session == (ae == 0 ? "acc:" : "") + std::to_string(start);
+  }
 
   static bool profile(CP::Reader cp) {
     const auto configs = cp.getSafetyConfigs();
@@ -60,7 +67,9 @@ public:
     if (state_ == State::FAULT) return state_;
 
     const bool base = h.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED;
-    const bool coherent = base ? h.controls_allowed_sp_pkt == 3 : h.controls_allowed_sp_pkt <= 1;
+    // Only MADS can hold lateral permission without a base grant.
+    const bool coherent = base ? h.controls_allowed_sp_pkt == 3 :
+                          h.controls_allowed_sp_pkt == 0 || (cp.getAlternativeExperience() && h.controls_allowed_sp_pkt == 1);
     const auto now = clock_();
     if (!eligible || !profile(cp) || !board_profile(h) || h.alternative_experience_pkt != cp.getAlternativeExperience() ||
         !(h.flags_pkt & (HEALTH_FLAG_IGNITION_LINE | HEALTH_FLAG_IGNITION_CAN)) ||
