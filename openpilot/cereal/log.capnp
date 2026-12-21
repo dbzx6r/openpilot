@@ -2464,6 +2464,7 @@ struct UIDebug {
 
 struct ManagerState {
   processes @0 :List(ProcessState);
+  wrxCommsReady @1 :Bool;  # Passive timing only. Never a steering grant.
 
   struct ProcessState {
     name @0 :Text;

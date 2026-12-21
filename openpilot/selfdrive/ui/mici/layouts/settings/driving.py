@@ -24,7 +24,8 @@ class WrxTestConfirmation(NavScroller):
                                          lambda: self.dismiss(on_confirm), red=True)
     self._scroller.add_widgets([
       GreyBigButton("WRX steering test", "scroll to continue", gui_app.texture("icons_mici/setup/warning.png", 64, 64)),
-      GreyBigButton("", "Closed course only.\nIf Not Ready, the car\nstays in dashcam mode."),
+      GreyBigButton("", "Closed course only.\nComms OK confirms\nPanda timing only."),
+      GreyBigButton("", "Calibration required.\nSelect when Ready\nto request steering."),
       GreyBigButton("", "Wait for 'next ignition'\nbefore starting.\nTap again to cancel."),
       GreyBigButton("", "Cruise main can start\nautomatic steering\nwithout a set speed."),
       GreyBigButton("", "Keep hands on the wheel.\nTurn cruise main off\nto stop steering."),
@@ -35,7 +36,8 @@ class WrxTestConfirmation(NavScroller):
 class WrxSteeringTest(BigToggle):
   def __init__(self):
     super().__init__("WRX\nMADS test", toggle_callback=self._toggle,
-                     description="Closed course only. Select while parked. Not Ready means steering is unavailable.\n" +
+                     description="Closed course only. Comms OK confirms Panda timing before calibration.\n" +
+                                 "Select while parked when Ready. Steering requires calibration.\n" +
                                  "Request one run on the next ignition cycle. Tap again before starting to cancel.\n" +
                                  "MADS can steer automatically when cruise main is on, even without a set speed.")
     self.set_visible(self._supported)
@@ -65,6 +67,10 @@ class WrxSteeringTest(BigToggle):
     self.set_checked(parked and requested)
     self.set_enabled(parked)
     status = "Ready" if ready else "Not Ready"
+    sm = ui_state.sm
+    if (not ready and self._supported() and sm.alive["managerState"] and sm.valid["managerState"] and
+        sm["managerState"].wrxCommsReady and wrx_test_enabled(ui_state.params)):
+      status = "Comms OK"
     if requested and ready:
       status = "pending" if valid_session_id(request) else "reselect"
       if valid_session_id(request) and ui_state.params.get("WrxTestAccepted") == request:
@@ -146,7 +152,10 @@ class DrivingLayoutMici(NavScroller):
   def _update_state(self):
     super()._update_state()
 
-    if ui_state.sm.updated["deviceState"]:
+    sm = ui_state.sm
+    stale = self._wrx_test.value == "Comms OK" and not sm.alive["managerState"]
+    # On release, _toggle compares the displayed status with a fresh read.
+    if sm.updated["deviceState"] or sm.updated["managerState"] or (stale and not self._wrx_test.is_pressed):
       self._wrx_test.refresh()
 
     if ui_state.sm.updated["selfdriveState"]:

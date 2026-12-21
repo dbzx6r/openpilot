@@ -27,8 +27,9 @@ def _no_output(ps) -> bool:
   return ps.safetyModel == "noOutput" and ps.safetyParam == 0
 
 
-def _diagnostics(sm, ps, epoch, now):
-  # Passive observation exercises timing, never the steering actuator.
+def _communication_sample(sm, ps, epoch, now):
+  # Check the passive exchange even before the camera is calibrated.
+  # Calibration for both samples is enforced separately in update().
   if not (_no_output(ps) and not ps.powerSaveEnabled and sm.valid["carParams"] and
           epoch <= sm.logMonoTime["carParams"] <= now and is_wrx_diagnostic(sm["carParams"]) and
           sm.updated["carStateSP"] and sm.valid["carStateSP"] and
@@ -36,7 +37,7 @@ def _diagnostics(sm, ps, epoch, now):
     return None
   row = sm["carStateSP"].wrxShadow
   obs = ps.wrxObservation
-  if (row.version != 3 or not row.monitoringValid or row.monitoringLockout or not row.modelValid or not row.calibrated or
+  if (row.version != 3 or not row.monitoringValid or row.monitoringLockout or not row.modelValid or
       not row.pandaNoOutput or not row.pandaFresh or row.pandaLateralAllowed or row.cameraSelected or row.cameraRequest or
       row.reason in ("", "invalidInput", "fault", "unverifiedTransmission") or not obs.active or obs.errors or obs.slotInvalid or
       not (0 < obs.fresh <= obs.checks and 0 < obs.slotInTime <= obs.tagged)):
@@ -57,6 +58,7 @@ class WrxTestDrive:
     self.after_ns = 0
     self.accepted: str | None = None
     self.progress = None
+    self.comms_ready = self.previous_calibrated = False
     self.passed = self.ready = False
     self.request_ns = self.pending_ns = 0
     self.board = None
@@ -68,6 +70,7 @@ class WrxTestDrive:
       self.params.remove("WrxTestAccepted")
     self.accepted = None
     self.progress = None
+    self.comms_ready = self.previous_calibrated = False
     self.passed = self.ready = False
     self.request_ns = self.pending_ns = 0
     self.board = None
@@ -99,6 +102,7 @@ class WrxTestDrive:
     if new_start:
       self.epoch = epoch
       self.progress, self.passed = None, False
+      self.comms_ready = self.previous_calibrated = False
     if (not all(sm.valid[k] and sm.updated[k] for k in ("deviceState", "pandaStates")) or len(sm["pandaStates"]) != 1 or
         not 0 <= time.clock_gettime_ns(time.CLOCK_BOOTTIME) - sm.logMonoTime["pandaStates"] <= WRX_INPUT_TIMEOUT_NS or
         bool(epoch) != device.started or epoch > now):
@@ -119,6 +123,8 @@ class WrxTestDrive:
         self._clear()
       elif not device.started:
         if started_prev:
+          # Keep the last communication result visible while parked.
+          # Only a calibrated pair can enable the one-ignition request.
           self.ready = self.passed
           self.progress, self.passed = None, False
           if self.ready:
@@ -151,6 +157,8 @@ class WrxTestDrive:
     if epoch != self.epoch:
       self._clear()
       return
-    progress = _diagnostics(sm, ps, epoch, now)
-    self.passed = bool(progress and self.progress and all(v > p for v, p in zip(progress, self.progress, strict=True)))
-    self.progress = progress
+    progress = _communication_sample(sm, ps, epoch, now)
+    calibrated = bool(progress and sm["carStateSP"].wrxShadow.calibrated)
+    self.comms_ready = bool(progress and self.progress and all(v > p for v, p in zip(progress, self.progress, strict=True)))
+    self.passed = self.comms_ready and self.previous_calibrated and calibrated
+    self.progress, self.previous_calibrated = progress, calibrated

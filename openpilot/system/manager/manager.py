@@ -181,6 +181,8 @@ def manager_thread() -> None:
     # send managerState
     msg = messaging.new_message('managerState', valid=True)
     msg.managerState.processes = [p.get_process_state_msg() for p in managed_processes.values()]
+    if wrx_test is not None:
+      msg.managerState.wrxCommsReady = wrx_test.comms_ready
     pm.send('managerState', msg)
 
     # kick AGNOS power monitoring watchdog

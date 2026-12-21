@@ -98,6 +98,41 @@ class TestWrxTestDrive(unittest.TestCase):
         d.tick(True, True)
         self.assertEqual(d.session_writes, [str(epoch)] if request else [])
 
+  def test_communication_result_before_calibration(self):
+    d = Drive()
+    d.row.calibrated = False
+    d.tick(True, True, 10)
+    self.assertFalse(d.manager.comms_ready)
+    d.tick(True, True, 20)
+    self.assertTrue(d.manager.comms_ready)
+    self.assertFalse(d.manager.passed)
+    d.tick(True, False)
+    d.tick(False, False)
+    self.assertTrue(d.manager.comms_ready)
+    self.assertFalse(d.data.get("WrxTestReady"))
+    d.data["WrxTestRequested"] = str(time.monotonic_ns())
+    d.tick(False, False)
+    self.assertFalse(d.data.get("WrxTestAccepted"))
+    d.tick(True, True, 30)
+    self.assertFalse(d.manager.comms_ready)
+    self.assertFalse(d.session_writes)
+
+  def test_both_samples_still_require_calibration(self):
+    for first, second in ((False, True), (True, False), (True, True)):
+      with self.subTest(first=first, second=second):
+        d = Drive()
+        d.row.calibrated = first
+        d.tick(True, True, 10)
+        d.row.calibrated = second
+        d.tick(True, True, 20)
+        d.tick(False, False)
+        self.assertTrue(d.manager.comms_ready)
+        self.assertEqual(bool(d.data.get("WrxTestReady")), first and second)
+        d.ps.heartbeatLost = True
+        d.tick(False, False)
+        self.assertFalse(d.manager.comms_ready)
+        self.assertFalse(d.data.get("WrxTestReady"))
+
   def test_unready_selection_expires_on_ignition(self):
     d = Drive()
     d.row.calibrated = False
@@ -214,6 +249,7 @@ class TestWrxTestDrive(unittest.TestCase):
         d.tick(True, True, 30)
         d.tick(False, False)
         self.assertFalse(d.data.get("WrxTestReady"))
+        self.assertEqual(d.manager.comms_ready, key == "calibrated")
 
   def test_frozen_or_stopped_observer_and_stale_samples(self):
     for failure in ("frozen", "inactive", "old_profile", "old_board", "missing_shadow", "no_board"):
@@ -231,6 +267,7 @@ class TestWrxTestDrive(unittest.TestCase):
         d.tick(True, True, {"frozen": 20, "inactive": 0}.get(failure, 30))
         d.tick(False, False)
         self.assertFalse(d.data.get("WrxTestReady"))
+        self.assertFalse(d.manager.comms_ready)
 
   def test_late_first_board_sample_allows_only_passive_collection(self):
     d = Drive()
