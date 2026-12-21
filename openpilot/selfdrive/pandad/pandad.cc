@@ -64,6 +64,13 @@ Panda *connect(std::string serial) {
   return panda.release();
 }
 
+// A displaced msgq publisher can lose the CAN or health stream while
+// still receiving commands. A full local write is not a reader ACK.
+static bool publish_complete(PubMaster &pm, const char *name, MessageBuilder &msg) {
+  auto bytes = msg.toBytes();
+  return pm.send(name, bytes.begin(), bytes.size()) == static_cast<int>(bytes.size());
+}
+
 void can_send_thread(Panda *panda, bool fake_send, WrxCommandRouter &commands) {
   util::set_thread_name("pandad_can_send");
 
@@ -77,8 +84,7 @@ void can_send_thread(Panda *panda, bool fake_send, WrxCommandRouter &commands) {
     auto event = msg.initEvent();
     if (!receipt.current(event.getLogMonoTime())) return false;
     receipt.write(event.initWrxStageReceipt());
-    auto bytes = msg.toBytes();
-    return receipts.send("wrxStageReceipt", bytes.begin(), bytes.size()) == static_cast<int>(bytes.size());
+    return publish_complete(receipts, "wrxStageReceipt", msg);
   };
 
   // run as fast as messages come in
@@ -125,7 +131,7 @@ void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
       canData[i].setDat(kj::arrayPtr((uint8_t*)raw_can_data[i].dat.data(), raw_can_data[i].dat.size()));
       canData[i].setSrc(raw_can_data[i].src);
     }
-    pm->send("can", msg);
+    if (!publish_complete(*pm, "can", msg)) commands.stop();
   }
 }
 
@@ -271,14 +277,17 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     }
   }
 
-  pm->send("pandaStates", msg);
+  if (!publish_complete(*pm, "pandaStates", msg)) commands.stop();
   if (!wrx_board) panda->send_heartbeat(engaged, engaged_mads);
   return ignition_local;
 }
 
-void send_peripheral_state(Panda *panda, PubMaster *pm) {
+void send_peripheral_state(Panda *panda, PubMaster *pm, WrxCommandRouter &commands) {
   auto health_opt = panda->get_state();
   if (!health_opt) {
+    // This reads the same board health as the 10 Hz check. Retire an
+    // open command session on the first observed failure of either read.
+    commands.stop();
     return;
   }
 
@@ -491,7 +500,7 @@ void pandad_run(Panda *panda) {
 
     // Send out peripheralState at 2Hz
     if (rk.frame() % 50 == 0) {
-      send_peripheral_state(panda, &pm);
+      send_peripheral_state(panda, &pm, commands);
     }
 
     // Forward logs from panda to cloudlog if available
