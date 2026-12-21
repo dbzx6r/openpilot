@@ -548,6 +548,7 @@ class TestWrxCan(unittest.TestCase):
         self.assertEqual(len(result.sendcan), 0)
         cmd = result.wrxCommand
         self.assertEqual((cmd.cameraMonoTime, cmd.decisionMonoTime, bytes(cmd.data)), proposal)
+        self.assertEqual(result.wrxControlStateMonoTime, state_ns)
         self.assertEqual((cmd.confirmMonoTime, result.logMonoTime), tuple(times[-2:]))
     else:
       self.assertIsNone(payload)
@@ -616,6 +617,8 @@ class TestWrxCan(unittest.TestCase):
             self.assertEqual(vote.wrxCommand.confirmMonoTime, confirm)
             self.assertEqual(vote.wrxCommand.commitMonoTime, commit)
             self.assertEqual(vote.wrxCommand.data, provisional.wrxCommand.data)
+            self.assertEqual(vote.wrxControlStateMonoTime, control.wrxControlStateMonoTime)
+            self.assertEqual(provisional.wrxControlStateMonoTime, control.wrxControlStateMonoTime)
 
   def test_commit_veto_preserves_can_batch(self):
     daemon = self.candidate_daemon()

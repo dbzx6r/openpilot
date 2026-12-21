@@ -16,6 +16,7 @@ struct PandaTest : public Panda {
   void test_chunked_can_recv();
   void test_wrx_receive();
   void test_wrx_timing();
+  void test_wrx_delivery();
 
   std::map<int, std::string> test_data;
   int can_list_size = 0;
@@ -188,6 +189,151 @@ void PandaTest::test_wrx_receive() {
   frames_to_send[0].setAddress(0x124);
   frames_to_send[0].setDat(kj::arrayPtr(payload, 24));
   pack_can_buffer(frames_to_send.asReader(), [](uint8_t *, size_t) { CHECK(false); });
+}
+
+void PandaTest::test_wrx_delivery() {
+  static_assert(WRX_TRACE_ADDR == 0x125 && WRX_TRACE_MAGIC == 0x314C5257 && sizeof(wrx_delivery_wire_t) == 64);
+  using Bytes = std::vector<uint8_t>;
+  auto append = [&](Bytes &buf, can_header header, const void *body) {
+    const size_t pos = buf.size(), size = sizeof(header) + dlc_to_len[header.data_len_code];
+    buf.resize(pos + size);
+    header.checksum = 0;
+    memcpy(buf.data() + pos, &header, sizeof(header));
+    memcpy(buf.data() + pos + sizeof(header), body, size - sizeof(header));
+    header.checksum = calculate_checksum(buf.data() + pos, size);
+    memcpy(buf.data() + pos, &header, sizeof(header));
+  };
+  const wrx_delivery_wire_t trace{WRX_TRACE_MAGIC, UINT32_MAX, 0x1122334455667788ULL,
+    0xfffff000U, 15904, 11234, 11456, 19123, 19234, 19345, 18345, 18890, WRX_TRACE_SUBMITTED, 20001, 15};
+  can_header diag = {};
+  diag.bus = 7;
+  diag.addr = WRX_TRACE_ADDR;
+  diag.data_len_code = 15;
+  Bytes packet;
+  append(packet, diag, &trace);
+  // A partial or delayed trace has no camera, grant, timing hint or selection receipt.
+  for (uint32_t split = 1; split < packet.size(); ++split) {
+    WrxBatch batch;
+    WrxDeliveryLog delivery;
+    std::vector<can_frame> frames;
+    uint32_t size = split;
+    CHECK(unpack_can_buffer(packet.data(), size, frames, &batch, &delivery));
+    CHECK(size == split && !delivery.record && frames.empty());
+    size = packet.size();
+    CHECK(unpack_can_buffer(packet.data(), size, frames, &batch, &delivery));
+    CHECK(!size && frames.empty() && delivery.record && !delivery.duplicate);
+    CHECK(!batch.cameras && !batch.session && !batch.serial && !batch.selected_serial && !batch.skipped_serial);
+    CHECK(!batch.camera_age_us && !batch.debug_slot());
+  }
+  uint32_t size = packet.size();
+  std::vector<can_frame> frames;
+  CHECK(unpack_can_buffer(packet.data(), size, frames) && !size && frames.empty());
+
+  // A previous delivery is distinct from this batch's real selected camera.
+  std::array<uint8_t, 32> tag{0x26, 1};
+  const uint64_t session = 0xaabbccdd11223344ULL, serial = trace.source_serial + 8, previous = serial - 1;
+  memcpy(tag.data() + 8, &session, 8);
+  memcpy(tag.data() + 16, &serial, 8);
+  memcpy(tag.data() + 24, &previous, 8);
+  can_header camera = {};
+  camera.bus = 7;
+  camera.addr = 0x124;
+  camera.data_len_code = 13;
+  for (int copies : {0, 1, 2}) {
+    Bytes data;
+    append(data, camera, tag.data());
+    for (int i = 0; i < copies; ++i) append(data, diag, &trace);
+    WrxBatch batch;
+    WrxDeliveryLog delivery;
+    frames.clear();
+    size = data.size();
+    CHECK(unpack_can_buffer(data.data(), size, frames, &batch, &delivery) && !size);
+    CHECK(frames.size() == 1 && frames[0].src == 2 && frames[0].address == 0x124);
+    CHECK(frames[0].dat == std::string(reinterpret_cast<const char *>(tag.data()), 8));
+    CHECK(batch.cameras == 1 && batch.session == session && batch.serial == serial && batch.selected_serial == previous);
+    CHECK(!batch.skipped_serial && !batch.camera_age_us && batch.debug_slot());
+    MessageBuilder capture;
+    auto event = capture.initEvent();
+    event.initCan(1)[0].setAddress(0x124);
+    event.setWrxSelectedCameraMonoTime(123);
+    delivery.write(event, batch);
+    auto words = capnp::messageToFlatArray(capture);
+    capnp::FlatArrayMessageReader reader(words.asPtr());
+    const auto out = reader.getRoot<cereal::Event>();
+    CHECK(out.isCan() && out.getValid() && out.getCan().size() == 1 && out.getCan()[0].getAddress() == 0x124);
+    CHECK(out.getWrxCameraSerial() == serial && out.getWrxSelectedCameraMonoTime() == 123);
+    CHECK(!out.getWrxSkippedCameraMonoTime() && !out.hasWrxCommand() && out.hasWrxDelivery() == (copies == 1));
+    if (copies == 1) {
+      const auto d = out.getWrxDelivery();
+      CHECK(d.getSequence() == trace.sequence && d.getSourceSerial() == trace.source_serial);
+      CHECK(d.getSourceStampUs() == trace.source_stamp_us && d.getCameraStampUs() == trace.camera_stamp_us);
+      CHECK(d.getDecisionUs() == trace.decision_us && d.getStageUs() == trace.stage_us && d.getConfirmUs() == trace.confirm_us);
+      CHECK(d.getCommitUs() == trace.commit_us && d.getCommitDoneUs() == trace.commit_done_us);
+      CHECK(d.getAngleUs() == trace.angle_us && d.getTorqueUs() == trace.torque_us && d.getFlags() == trace.flags);
+      CHECK(d.getSubmitUs() == trace.submit_us && d.getCounter() == trace.counter);
+    }
+  }
+  // Only the unique tagged camera can supply the event serial. An untagged
+  // or ambiguous batch can still carry a delayed diagnostic.
+  for (uint32_t count : {0U, 2U}) {
+    WrxBatch batch;
+    WrxDeliveryLog delivery;
+    Bytes data = packet;
+    for (uint32_t i = 0; i < count; ++i) append(data, camera, tag.data());
+    frames.clear();
+    size = data.size();
+    CHECK(unpack_can_buffer(data.data(), size, frames, &batch, &delivery) && !size);
+    CHECK(frames.size() == count && batch.cameras == count);
+    MessageBuilder capture;
+    auto event = capture.initEvent();
+    event.initCan(count);
+    delivery.write(event, batch);
+    CHECK(!event.getWrxCameraSerial() && event.hasWrxDelivery());
+  }
+  for (int bad = 0; bad < 5; ++bad) {
+    WrxDeliveryLog log;
+    log.record = trace;
+    if (bad == 0) log.record->sequence = 0;
+    if (bad == 1) log.record->source_serial = 0;
+    if (bad == 2) log.record->counter = 16;
+    MessageBuilder capture;
+    auto event = capture.initEvent(bad != 3);
+    if (bad == 4) {
+      event.initSendcan(0);
+    } else {
+      event.initCan(1);
+    }
+    log.write(event, WrxBatch{1, session, serial});
+    CHECK(!event.hasWrxDelivery() && event.getWrxCameraSerial() == (bad < 3 ? serial : 0));
+  }
+  for (int bad = 0; bad < 7; ++bad) {
+    auto header = diag;
+    auto value = trace;
+    if (bad == 0) value.magic ^= 1U << 24;
+    if (bad == 1) header.data_len_code = 14;
+    if (bad == 2) header.extended = 1;
+    if (bad == 3) header.rejected = 1;
+    if (bad == 4) header.returned = 1;
+    if (bad == 5) header.reserved = 1;
+    if (bad == 6) header.addr++;
+    Bytes data;
+    append(data, header, &value);
+    frames.clear();
+    WrxBatch batch;
+    WrxDeliveryLog delivery;
+    size = data.size();
+    CHECK(!unpack_can_buffer(data.data(), size, frames, &batch, &delivery));
+    CHECK(!size && frames.empty() && !delivery.record && !batch.cameras);
+  }
+  // A real bus packet with this address must keep its original payload.
+  diag.bus = 2;
+  Bytes data;
+  append(data, diag, &trace);
+  WrxDeliveryLog delivery;
+  size = data.size();
+  CHECK(unpack_can_buffer(data.data(), size, frames, nullptr, &delivery));
+  CHECK(!size && !delivery.record && frames.size() == 1 && frames[0].address == WRX_TRACE_ADDR && frames[0].src == 2);
+  CHECK(frames[0].dat == std::string(reinterpret_cast<const char *>(&trace), sizeof(trace)));
 }
 
 void PandaTest::test_wrx_timing() {
@@ -1321,6 +1467,7 @@ void test_can_protocol() {
   test_wrx_command();
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_receive();
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_timing();
+  PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_delivery();
   test_wrx_probe();
   test_wrx_probe_cleanup();
   test_wrx_probe_metadata();

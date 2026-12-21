@@ -189,8 +189,9 @@ void Panda::can_send(const capnp::List<cereal::CanData>::Reader &can_data_list) 
   });
 }
 
-bool Panda::can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch) {
+bool Panda::can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch, WrxDeliveryLog *log) {
   if (batch) *batch = {};
+  if (log) *log = {};
   // Check if enough space left in buffer to store RECV_SIZE data
   assert(receive_buffer_size + RECV_SIZE <= sizeof(receive_buffer));
 
@@ -206,7 +207,7 @@ bool Panda::can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch) {
   bool ret = recv >= 0;
   if (recv > 0) {
     receive_buffer_size += recv;
-    ret = unpack_can_buffer(receive_buffer, receive_buffer_size, out_vec, batch);
+    ret = unpack_can_buffer(receive_buffer, receive_buffer_size, out_vec, batch, log);
     // Preserve the original frame and all receipt validation. Do not
     // estimate camera phase from previously buffered or retried data.
     if (batch && (partial || receive_buffer_size || retried)) batch->camera_age_us.reset();
@@ -255,7 +256,30 @@ static bool unpack_wrx_tag(const uint8_t *payload, uint8_t len, WrxBatch &tag) {
   return true;
 }
 
-bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec, WrxBatch *batch) {
+void WrxDeliveryLog::write(cereal::Event::Builder event, const WrxBatch &batch) const {
+  if (!event.isCan() || !event.getValid()) return;
+  if (batch.cameras == 1 && batch.session && batch.serial) event.setWrxCameraSerial(batch.serial);
+  if (!record || duplicate || !record->sequence || !record->source_serial || record->counter > 15) return;
+
+  auto out = event.initWrxDelivery();
+  out.setSequence(record->sequence);
+  out.setSourceSerial(record->source_serial);
+  out.setSourceStampUs(record->source_stamp_us);
+  out.setCameraStampUs(record->camera_stamp_us);
+  out.setDecisionUs(record->decision_us);
+  out.setStageUs(record->stage_us);
+  out.setConfirmUs(record->confirm_us);
+  out.setCommitUs(record->commit_us);
+  out.setCommitDoneUs(record->commit_done_us);
+  out.setAngleUs(record->angle_us);
+  out.setTorqueUs(record->torque_us);
+  out.setFlags(record->flags);
+  out.setSubmitUs(record->submit_us);
+  out.setCounter(record->counter);
+}
+
+bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec,
+                              WrxBatch *batch, WrxDeliveryLog *log) {
   uint32_t pos = 0;
   bool valid = true;
 
@@ -280,6 +304,24 @@ bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_fra
     const bool decorated = header.bus == 7;
     const uint8_t *payload = &data[pos + sizeof(can_header)];
     if (decorated) {
+      if (header.addr == WRX_TRACE_ADDR && !header.reserved && !header.rejected && !header.returned &&
+          !header.extended && data_len == sizeof(wrx_delivery_wire_t)) {
+        wrx_delivery_wire_t record;
+        memcpy(&record, payload, sizeof(record));
+        if (record.magic != WRX_TRACE_MAGIC) {
+          valid = false;
+        } else if (log) {
+          // Strip every record. An ambiguous pair contributes no diagnostic,
+          // and neither can change the camera tag or normal CAN frames.
+          if (log->record) {
+            log->duplicate = true;
+          } else {
+            log->record = record;
+          }
+        }
+        pos += sizeof(can_header) + data_len;
+        continue;
+      }
       WrxBatch tag;
       if (header.addr != 0x124 || header.reserved || header.rejected || header.returned || header.extended ||
           !unpack_wrx_tag(payload, data_len, tag)) {

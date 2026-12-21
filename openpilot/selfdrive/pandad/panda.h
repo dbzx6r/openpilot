@@ -58,6 +58,13 @@ struct WrxBatch {
   }
 };
 
+// Read-only diagnostics, kept separate from the router's camera receipts.
+struct WrxDeliveryLog {
+  std::optional<wrx_delivery_wire_t> record;
+  bool duplicate = false;
+
+  void write(cereal::Event::Builder event, const WrxBatch &batch) const;
+};
 
 class Panda {
 private:
@@ -91,7 +98,7 @@ public:
   bool send_heartbeat(bool engaged, bool engaged_mads, bool once=false);
   void set_can_fd_auto(uint16_t bus, bool enabled);
   void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
-  bool can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch = nullptr);
+  bool can_receive(std::vector<can_frame>& out_vec, WrxBatch *batch = nullptr, WrxDeliveryLog *log = nullptr);
   std::optional<bool> observe(wrx_obs_wire_t request, wrx_obs_wire_t &reply) { return handle->observe(request, reply); }
   bool wrx_command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns) {
     return handle->command(request, reply, expires_ns);
@@ -106,6 +113,7 @@ protected:
   Panda() {}
   void pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data_list,
                          std::function<void(uint8_t *, size_t)> write_func);
-  bool unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec, WrxBatch *batch = nullptr);
+  bool unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec,
+                         WrxBatch *batch = nullptr, WrxDeliveryLog *log = nullptr);
   uint8_t calculate_checksum(uint8_t *data, uint32_t len);
 };

@@ -117,7 +117,8 @@ bool can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
   {
     raw_can_data.clear();
     WrxBatch batch;
-    bool valid = panda->can_receive(raw_can_data, &batch);
+    WrxDeliveryLog delivery;
+    bool valid = panda->can_receive(raw_can_data, &batch, &delivery);
 
     MessageBuilder msg;
     auto evt = msg.initEvent();
@@ -133,6 +134,7 @@ bool can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
       canData[i].setDat(kj::arrayPtr((uint8_t*)raw_can_data[i].dat.data(), raw_can_data[i].dat.size()));
       canData[i].setSrc(raw_can_data[i].src);
     }
+    delivery.write(evt, batch);
     if (!publish_complete(*pm, "can", msg)) {
       commands.stop();
       return false;

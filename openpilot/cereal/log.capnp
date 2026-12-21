@@ -2583,7 +2583,7 @@ struct Touch {
 }
 
 # WRX commands are carried only on an empty sendcan event.
-# All command times use CLOCK_BOOTTIME. Only pandad holds the board session and serial.
+# All command times use CLOCK_BOOTTIME. Only pandad holds the board session.
 struct WrxCommand {
   cameraMonoTime @0 :UInt64;
   decisionMonoTime @1 :UInt64;
@@ -2604,13 +2604,35 @@ struct WrxStageReceipt {
   ageUs @5 :UInt32;  # H7 timer at this exchange relative to the original camera
 }
 
+# Diagnostic copy from Panda. The record may arrive in a later CAN batch.
+# Stamps are wrapping H7 timer readings. Other times are offsets from
+# sourceStampUs, with zero for an unavailable offset. No steering authority.
+struct WrxDelivery {
+  sequence @0 :UInt32;
+  sourceSerial @1 :UInt64;
+  sourceStampUs @2 :UInt32;
+  cameraStampUs @3 :UInt32;
+  decisionUs @4 :UInt32;
+  stageUs @5 :UInt32;
+  confirmUs @6 :UInt32;
+  commitUs @7 :UInt32;
+  commitDoneUs @8 :UInt32;
+  angleUs @9 :UInt32;
+  torqueUs @10 :UInt32;
+  flags @11 :UInt32;
+  submitUs @12 :UInt32;
+  counter @13 :UInt32;
+}
+
 struct Event {
   logMonoTime @0 :UInt64;  # nanoseconds
   valid @67 :Bool = true;
   wrxCommand @154 :WrxCommand;
-  wrxControlStateMonoTime @155 :UInt64;  # carControl only, echoes the consumed carState logMonoTime
+  wrxControlStateMonoTime @155 :UInt64;  # carControl and WRX sendcan votes, exact carState identity on MONOTONIC
   wrxSelectedCameraMonoTime @156 :UInt64;  # can only, original proposal's camera if selected by Panda
   wrxSkippedCameraMonoTime @157 :UInt64;  # can only, original camera if a short slot precluded consent
+  wrxDelivery @159 :WrxDelivery;  # can only, delayed diagnostic identified by sourceSerial
+  wrxCameraSerial @160 :UInt64;  # can only, unique tagged camera in this batch
 
   union {
     # *********** log metadata ***********

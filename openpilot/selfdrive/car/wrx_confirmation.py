@@ -211,6 +211,9 @@ class WrxConfirmation:
         result = event.as_builder()
         result.wrxCommand.confirmMonoTime = confirm
         result.wrxCommand.receiptEndNs = received
+      # Log the exact carState behind this checked control for the rlog.
+      # This ID stays outside the command and is never sent to Panda.
+      result.wrxControlStateMonoTime = control.wrxControlStateMonoTime
       published = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
       if not confirm <= published < cutoff:
         return None
