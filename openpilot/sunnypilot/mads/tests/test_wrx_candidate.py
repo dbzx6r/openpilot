@@ -348,8 +348,17 @@ class TestWrxCandidate(unittest.TestCase):
             self.assertEqual(cc.enabled, combined <= i < 52, i)
             self.assertEqual(cc.latActive, cc.enabled or (mads and (main <= i < 32 or standby <= i < 72)), i)
             self.assertEqual(self.sd.mads.active, mads and cc.latActive, i)
+            if not mads:
+              self.assertFalse(self.lib.get_controls_allowed_lateral(), i)
             if i == 44 or (mads and i in (28, 66)):
+              # SET uses the ordinary ACC grant even with MADS disabled.
+              # Standby on either side of SET needs independent permission.
+              self.assertEqual(self.lib.get_controls_allowed(), i == 44, i)
+              if i != 44:
+                self.assertTrue(self.lib.get_controls_allowed_lateral(), i)
               self.assertTrue(self.replaced, i)
+            if i >= 72:
+              self.assertFalse(self.lib.get_controls_allowed() or self.lib.get_controls_allowed_lateral(), i)
 
   def test_first_camera_request_preempts_staged_angle(self):
     self.start()

@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from opendbc.car import structs
+from opendbc.car import car_helpers, gen_empty_fingerprint, structs
+from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.subarucan import subaru_checksum
 from opendbc.car.subaru.values import CAR
 from opendbc.car.subaru.wrx_cruise import CruiseOutcome
@@ -21,6 +22,36 @@ class TestWrxCan(unittest.TestCase):
           patch.object(card.messaging, "SubMaster"), patch.object(card, "Params", return_value=params),
           patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper")):
       return card.Car(ci, MagicMock())
+
+  def test_wrx_firmware_startup(self):
+    car = CAR.SUBARU_WRX_2024
+    fw = [structs.CarParams.CarFw(brand="subaru", ecu=e, address=a, fwVersion=v[0]) for (e, a, _), v in FW_VERSIONS[car].items()]
+    fp = gen_empty_fingerprint()
+    fp[0][0x228] = 8
+    identity = (car, fp, car_helpers.VIN_UNKNOWN, fw, structs.CarParams.FingerprintSource.fw, True)
+    batch = MagicMock()
+    batch.can = [object()]
+    for replay, device, enabled in ((False, False, True), (True, True, True), (True, False, False), (True, False, True)):
+      with (self.subTest(replay=replay, device=device, enabled=enabled),
+            patch.object(card, "REPLAY", replay), patch.object(card, "COMMA_HARDWARE", device),
+            patch.object(card.messaging, "recv_one_retry", return_value=batch),
+            patch.object(card.sunnypilot_interfaces, "initialize_params", return_value=[]),
+            patch.object(card.sunnypilot_interfaces, "setup_interfaces"),
+            patch.object(car_helpers, "fingerprint", return_value=identity)):
+        daemon = self.construct_daemon(None, enabled)
+        selected = replay and not device and enabled
+        self.assertEqual(daemon.CP.passive, not selected)
+        self.assertEqual(daemon.wrx_monitor is not None, selected)
+        self.assertIsNone(daemon.wrx_confirmation)
+        self.assertFalse(daemon.CP.openpilotLongitudinalControl)
+        self.assertEqual(str(daemon.CP.safetyConfigs[0].safetyModel), "subaru" if selected else "noOutput")
+        if selected:
+          self.assertTrue(daemon.CI.CS.wrx_candidate)
+          self.assertIsNotNone(daemon.CI.CC.wrx)
+          self.assertEqual(daemon.CP.safetyConfigs[0].safetyParam, 25)
+          self.assertEqual(daemon.CP_SP.safetyParam, 6)
+          self.assertEqual(daemon.CP.alternativeExperience, card.AE.ENABLE_MADS)
+          self.assertIsNone(daemon.wrx_shadow)
 
   def test_candidate_startup_respects_system_toggle(self):
     for enabled in (True, False):
