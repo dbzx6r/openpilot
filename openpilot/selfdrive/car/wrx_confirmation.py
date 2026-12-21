@@ -126,7 +126,7 @@ class WrxConfirmation:
     return age, end, ack.logMonoTime
 
   def check(self, stage: bytes, after_ns: int, dm_ns: int, enabled: bool,
-            read_can: Callable[[], list[bytes]] | None = None) -> bytes | None:
+            read_can: Callable[[], list[bytes]] | None = None, *, staged_dm=None) -> bytes | None:
     state_ns, self.state_ns = self.state_ns, 0
     with log.Event.from_bytes(stage) as event:
       if not (state_ns and event.valid and event.which() == 'sendcan' and not event.sendcan and event._has('wrxCommand')):
@@ -180,9 +180,14 @@ class WrxConfirmation:
           cc.driverMonitoringEscalation or not math.isfinite(cc.actuators.steeringAngleDeg)):
         return None
       if dm is not None:
-        if not dm.valid or dm.which() != 'driverMonitoringState' or dm.logMonoTime <= dm_ns:
+        if not dm.valid or dm.which() != 'driverMonitoringState' or dm.logMonoTime < dm_ns:
           return None
         monitor = dm.driverMonitoringState
+        # A publication between begin() and card's monitoring poll reaches
+        # both readers. Match that one sample without advancing its age.
+        if dm.logMonoTime == dm_ns and not (staged_dm is not None and state_ns < dm_ns <= after_ns and
+                                            monitor.to_dict() == staged_dm.to_dict()):
+          return None
         if monitor.lockout or monitor.alwaysOnLockout or monitor.noResponseForceDecel:
           return None
         dm_ns = dm.logMonoTime

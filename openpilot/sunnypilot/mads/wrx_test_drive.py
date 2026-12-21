@@ -54,6 +54,8 @@ class WrxTestDrive:
   def __init__(self, params):
     self.params = params
     self.epoch = 0
+    self.after_ns = 0
+    self.accepted: str | None = None
     self.progress = None
     self.passed = self.ready = False
     self.request_ns = self.pending_ns = 0
@@ -63,10 +65,28 @@ class WrxTestDrive:
     if self.ready or self.request_ns:
       self.params.remove("WrxTestReady")
       self.params.remove("WrxTestRequested")
+      self.params.remove("WrxTestAccepted")
+    self.accepted = None
     self.progress = None
     self.passed = self.ready = False
     self.request_ns = self.pending_ns = 0
     self.board = None
+
+  def _observe_request(self, sample_ns: int, now: int):
+    request = self.params.get("WrxTestRequested")
+    enabled = bool(request and wrx_test_enabled(self.params))
+    if self.accepted is not None:
+      if enabled and request == self.accepted == self.params.get("WrxTestAccepted"):
+        return
+      self.params.remove("WrxTestAccepted")
+      self.accepted, self.request_ns = None, 0
+
+    # Only a newer confirmation followed by a parked device sample can
+    # earn an acknowledgement. Never recreate a cancelled or lost one.
+    if enabled and valid_session_id(request) and self.after_ns < int(request) < sample_ns <= now:
+      self.params.put("WrxTestAccepted", request, block=True)
+      self.accepted = request
+      self.after_ns, self.request_ns = int(request), now
 
   def update(self, sm, started_prev: bool, ignition_prev: bool):
     device = sm["deviceState"]
@@ -102,15 +122,15 @@ class WrxTestDrive:
           self.ready = self.passed
           self.progress, self.passed = None, False
           if self.ready:
+            self.after_ns = now
             self.params.put_bool("WrxTestReady", True, block=True)
-        # Require a parked sample after the user's confirmation. A leftover
-        # file, a manager restart or a request made at ignition cannot arm.
-        requested = self.ready and wrx_test_enabled(self.params) and self.params.get_bool("WrxTestRequested")
-        self.request_ns = now if requested else 0
+        if self.ready:
+          self._observe_request(sm.logMonoTime["deviceState"], now)
       return
 
     if not ignition_prev:
-      requested = not started_prev and self.request_ns and self.params.get_bool("WrxTestRequested") and wrx_test_enabled(self.params)
+      requested = (not started_prev and self.request_ns and self.accepted is not None and wrx_test_enabled(self.params) and
+                   self.params.get("WrxTestRequested") == self.accepted == self.params.get("WrxTestAccepted"))
       pending_ns = self.request_ns if requested else 0
       self._clear()
       self.pending_ns = pending_ns

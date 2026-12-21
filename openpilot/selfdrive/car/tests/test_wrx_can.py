@@ -462,6 +462,11 @@ class TestWrxCan(unittest.TestCase):
       with self.subTest(fault=fault):
         self._final_vote(fault)
 
+  def test_overlapping_driver_monitor_reads(self):
+    for case in ("same", "unseen", "changed", "old", "late", "invalid", "lockout", "alwaysOnLockout", "noResponseForceDecel", "extra"):
+      with self.subTest(case=case):
+        self._final_vote("overlap_" + case)
+
   def _final_vote(self, fault):
     # Exercise the controller, independent approval readers and sidecar.
     # Give each clock its own origin, as on a host that has suspended.
@@ -508,6 +513,19 @@ class TestWrxCan(unittest.TestCase):
     gate.cc.receive.side_effect = [None if fault == "no_vote" else control.to_bytes(), b"extra" if fault == "more_cc" else None]
     gate.dm.receive.side_effect = [None if fault in ("clean", "stale_dm") else dm.to_bytes(), b"extra" if fault == "more_dm" else None]
     last_dm = mono - 150_000_000 if fault == "stale_dm" else mono + 8_000_000
+    staged_dm = None
+    if fault.startswith("overlap_"):
+      case = fault.removeprefix("overlap_")
+      last_dm = {"old": state_ns, "late": daemon.wrx_control_after_ns + 1}.get(case, mono + 9_500_000)
+      sample = card.messaging.new_message("driverMonitoringState", valid=case != "invalid", logMonoTime=last_dm)
+      if case in ("lockout", "alwaysOnLockout", "noResponseForceDecel"):
+        setattr(sample.driverMonitoringState, case, True)
+      if case != "unseen":
+        staged_dm = card.messaging.log_from_bytes(sample.to_bytes()).driverMonitoringState
+      other = sample.as_reader().as_builder()
+      if case == "changed":
+        other.driverMonitoringState.lockoutCount = 1
+      gate.dm.receive.side_effect = [other.to_bytes(), b"extra" if case == "extra" else None]
     times = [origin + (10_000_000 if fault == "before_stage" else 12_000_000),
              origin + {"early": 18_999_999, "late": 20_000_000}.get(fault, 19_150_000),
              origin + (20_000_000 if fault == "oversleep" else 19_210_000)]
@@ -517,14 +535,14 @@ class TestWrxCan(unittest.TestCase):
     with (patch.object(card.time, "sleep") as sleep, patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True),
           patch.object(card.time, "clock_gettime_ns", side_effect=times, create=True),
           patch.object(card.time, "monotonic_ns", return_value=mono + 18_150_000)):
-      payload = gate.check(stage, daemon.wrx_control_after_ns, last_dm, cc.enabled)
+      payload = gate.check(stage, daemon.wrx_control_after_ns, last_dm, cc.enabled, staged_dm=staged_dm)
       self.assertIsNone(gate.check(stage, daemon.wrx_control_after_ns, last_dm, cc.enabled))
     if fractional:
       sleep.assert_called_once()
       self.assertAlmostEqual(sleep.call_args.args[0], 0.0007)
     else:
       sleep.assert_not_called()
-    if fault in ("clean", "fresh_dm", "fraction"):
+    if fault in ("clean", "fresh_dm", "fraction", "overlap_same"):
       with log.Event.from_bytes(payload) as result:
         self.assertTrue(result.valid)
         self.assertEqual(len(result.sendcan), 0)

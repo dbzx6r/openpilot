@@ -32,12 +32,17 @@ class Drive:
     self.row.reason = "mainOff"
     self.data = {"OpenpilotEnabledToggle": True, "Mads": True, "MadsMainCruiseAllowed": True}
     self.params = MagicMock()
+    self.params.get.side_effect = self.data.get
     self.params.get_bool.side_effect = lambda key: bool(self.data.get(key))
     self.params.put_bool.side_effect = self.params.put.side_effect = lambda k, v, block: self.data.update({k: v})
     self.params.remove.side_effect = lambda key: self.data.pop(key, None)
     self.manager = WrxTestDrive(self.params)
     self.started = self.ignition = False
     self.delay = 0
+
+  @property
+  def session_writes(self):
+    return [c.args[1] for c in self.params.put.call_args_list if c.args[0] == "WrxTestSession"]
 
   def tick(self, started, ignition, count=0):
     ds = self.sm["deviceState"]
@@ -47,6 +52,7 @@ class Drive:
     elif not self.started:
       ds.startedMonoTime = time.monotonic_ns()
       self.sm.logMonoTime["carParams"] = ds.startedMonoTime
+    self.sm.logMonoTime["deviceState"] = time.monotonic_ns()
     self.sm.logMonoTime["pandaStates"] = time.clock_gettime_ns(time.CLOCK_BOOTTIME) - self.delay
     self.sm.logMonoTime["carStateSP"] = time.monotonic_ns()
     self.ps.ignitionLine = ignition
@@ -67,7 +73,7 @@ class Drive:
     self.tick(True, False)
     self.tick(False, False)
     if request:
-      self.data["WrxTestRequested"] = True
+      self.data["WrxTestRequested"] = str(time.monotonic_ns())
       self.tick(False, False)
 
 
@@ -78,35 +84,96 @@ class TestWrxTestDrive(unittest.TestCase):
         d = Drive()
         d.park(request)
         self.assertTrue(d.data.get("WrxTestReady"))
-        d.params.put.assert_not_called()
+        self.assertEqual(d.data.get("WrxTestAccepted"), d.data.get("WrxTestRequested"))
+        self.assertFalse(d.session_writes)
         if delayed:
           d.tick(False, True)
         epoch = d.tick(True, True)
         self.assertFalse(d.data.get("WrxTestRequested"))
+        self.assertFalse(d.data.get("WrxTestAccepted"))
         self.assertFalse(d.data.get("WrxTestReady"))
         self.assertEqual(d.data.pop("WrxTestSession", None), str(epoch) if request else None)
         d.tick(True, True)
         d.tick(False, False)
         d.tick(True, True)
-        self.assertEqual(d.params.put.call_count, int(request))
+        self.assertEqual(d.session_writes, [str(epoch)] if request else [])
 
   def test_cannot_arm_from_files_or_while_running(self):
     for started in (False, True):
       d = Drive()
       d.tick(started, started)
-      d.data.update(WrxTestReady=True, WrxTestRequested=True)
+      stale = str(time.monotonic_ns())
+      d.data.update(WrxTestReady=True, WrxTestRequested=stale, WrxTestAccepted=stale)
       d.manager = WrxTestDrive(d.params)
       d.tick(started, started)
       d.tick(True, True)
-      d.params.put.assert_not_called()
+      self.assertFalse(d.session_writes)
 
   def test_request_must_be_observed_offroad_and_still_wanted(self):
     for request in (False, True):
       d = Drive()
       d.park(request)
-      d.data["WrxTestRequested"] = not request
+      if request:
+        d.data.pop("WrxTestRequested")
+      else:
+        d.data["WrxTestRequested"] = str(time.monotonic_ns())
       d.tick(True, True)
-      d.params.put.assert_not_called()
+      self.assertFalse(d.session_writes)
+
+  def test_reconfirmation_needs_a_new_parked_sample(self):
+    for sampled in (False, True):
+      d = Drive()
+      d.park(True)
+      old = d.data.pop("WrxTestRequested")
+      self.assertEqual(d.data["WrxTestAccepted"], old)
+      new = d.data["WrxTestRequested"] = str(time.monotonic_ns())
+      self.assertNotEqual(old, new)
+      if sampled:
+        d.tick(False, False)
+        self.assertEqual(d.data["WrxTestAccepted"], new)
+      epoch = d.tick(True, True)
+      self.assertEqual(d.session_writes, [str(epoch)] if sampled else [])
+
+  def test_lost_or_cancelled_acknowledgement_cannot_be_reused(self):
+    for loss in ("cancel", "missing", "changed", "settings", "board"):
+      with self.subTest(loss=loss):
+        d = Drive()
+        d.park(True)
+        original = d.data["WrxTestRequested"]
+        if loss == "cancel":
+          d.data.pop("WrxTestRequested")
+        elif loss == "missing":
+          d.data.pop("WrxTestAccepted")
+        elif loss == "changed":
+          d.data["WrxTestAccepted"] = str(time.monotonic_ns())
+        elif loss == "settings":
+          d.data["Mads"] = False
+        else:
+          d.ps.heartbeatLost = True
+        d.tick(False, False)
+        self.assertNotIn("WrxTestAccepted", d.data)
+        d.ps.heartbeatLost = False
+        d.data.update(Mads=True, WrxTestRequested=original)
+        d.tick(False, False)
+        self.assertNotIn("WrxTestAccepted", d.data)
+        d.data["WrxTestAccepted"] = original
+        d.tick(True, True)
+        self.assertFalse(d.session_writes)
+
+  def test_request_after_sample_or_before_readiness_is_not_accepted(self):
+    d = Drive()
+    stale = str(time.monotonic_ns())
+    d.park()
+    for invalid in (stale, "1", "0", "-3", "01", str(2**64), True):
+      d.data["WrxTestRequested"] = invalid
+      d.tick(False, False)
+      self.assertNotIn("WrxTestAccepted", d.data)
+    d.data["WrxTestRequested"] = str(time.monotonic_ns())
+    # A parked sample queued before the confirmation cannot attest to it.
+    d.manager.update(d.sm, False, False)
+    self.assertNotIn("WrxTestAccepted", d.data)
+    d.tick(True, True)
+    self.assertFalse(d.session_writes)
 
   def test_debug_release_and_user_settings_rechecked(self):
     for key in ("Mads", "MadsMainCruiseAllowed", "OpenpilotEnabledToggle", "IsReleaseBranch", "IsReleaseSpBranch",
@@ -117,7 +184,7 @@ class TestWrxTestDrive(unittest.TestCase):
         d.tick(False, True)
         d.data[key] = not d.data.get(key)
         d.tick(True, True)
-        d.params.put.assert_not_called()
+        self.assertFalse(d.session_writes)
 
   def test_failed_final_observation_blocks_request(self):
     for obj, key, value in (
@@ -164,7 +231,7 @@ class TestWrxTestDrive(unittest.TestCase):
     d.tick(True, True, 10)
     d.tick(True, True, 20)
     d.tick(False, False)
-    d.params.put.assert_not_called()
+    self.assertFalse(d.session_writes)
     self.assertTrue(d.data.get("WrxTestReady"))
 
   def test_discard_pending_on_loss_or_interrupted_start(self):
@@ -178,4 +245,4 @@ class TestWrxTestDrive(unittest.TestCase):
       d.tick(False, failure != "off")
       d.sm.valid["pandaStates"] = d.sm.updated["deviceState"] = True
       d.tick(True, True)
-      d.params.put.assert_not_called()
+      self.assertFalse(d.session_writes)

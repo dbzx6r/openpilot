@@ -289,7 +289,9 @@ class Car:
       controller = _wrx_controller(self.CI)
       if (self.wrx_monitor is not None and not self.wrx_monitor_blocked and self.initialized_prev and
           is_wrx_angle_candidate(self.CP) and controller is not None):
-        result = gate.check(stage, self.wrx_control_after_ns, self.wrx_monitor.logMonoTime['driverMonitoringState'], self.CC_prev.enabled, read_can)
+        staged_dm = self.wrx_monitor['driverMonitoringState'] if self.wrx_monitor.updated['driverMonitoringState'] else None
+        result = gate.check(stage, self.wrx_control_after_ns, self.wrx_monitor.logMonoTime['driverMonitoringState'],
+                            self.CC_prev.enabled, read_can, staged_dm=staged_dm)
       if result is None:
         self._retire_wrx()
       else:

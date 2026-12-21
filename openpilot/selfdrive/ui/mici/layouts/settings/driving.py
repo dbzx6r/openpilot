@@ -1,9 +1,10 @@
+import time
 from collections.abc import Callable
 
 from opendbc.car import structs
 from opendbc.car.subaru.values import CAR as SUBARU
 from openpilot.cereal import log
-from openpilot.sunnypilot.mads.wrx_test_drive import wrx_test_enabled
+from openpilot.sunnypilot.mads.wrx_test_drive import valid_session_id, wrx_test_enabled
 
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle, BigToggle, GreyBigButton
@@ -24,6 +25,7 @@ class WrxTestConfirmation(NavScroller):
     self._scroller.add_widgets([
       GreyBigButton("WRX steering test", "scroll to continue", gui_app.texture("icons_mici/setup/warning.png", 64, 64)),
       GreyBigButton("", "Closed course only.\nOne run on the next\nignition cycle."),
+      GreyBigButton("", "Wait for 'next ignition'\nbefore starting.\nTap again to cancel."),
       GreyBigButton("", "Cruise main can start\nautomatic steering\nwithout a set speed."),
       GreyBigButton("", "Keep hands on the wheel.\nTurn cruise main off\nto stop steering."),
       accept,
@@ -57,29 +59,32 @@ class WrxSteeringTest(BigToggle):
 
   def refresh(self):
     parked = self._parked()
-    requested = self._supported() and ui_state.params.get_bool("WrxTestRequested")
+    request = ui_state.params.get("WrxTestRequested") if self._supported() else None
+    requested = bool(request)
     ready = parked and self._ready()
     self.set_checked(requested)
     self.set_enabled(ready or (requested and parked))
     status = "closed course" if ready else "locked"
     if requested and parked:
-      status = "next ignition" if ready else "tap to cancel"
+      status = "pending" if ready else "tap to cancel"
+      if ready and valid_session_id(request) and ui_state.params.get("WrxTestAccepted") == request:
+        status = "next ignition"
     if self.value != status:
       self.set_value(status)
 
   def _confirm(self):
     # Dismissal is asynchronous. Check again before recording the request.
-    if self._parked() and self._ready():
-      ui_state.params.put_bool("WrxTestRequested", True, block=True)
+    if self._parked() and self._ready() and not ui_state.params.get("WrxTestRequested"):
+      ui_state.params.put("WrxTestRequested", str(time.monotonic_ns()), block=True)
     self.refresh()
 
   def _toggle(self, requested: bool):
     # BigToggle changes its display on release. Reflect only saved state.
     self.refresh()
-    if not self._parked() or requested == ui_state.params.get_bool("WrxTestRequested"):
+    if not self._parked() or requested == bool(ui_state.params.get("WrxTestRequested")):
       return
     if not requested:
-      ui_state.params.put_bool("WrxTestRequested", False, block=True)
+      ui_state.params.remove("WrxTestRequested")
       self.refresh()
     elif self._ready():
       gui_app.push_widget(WrxTestConfirmation(self._confirm))
