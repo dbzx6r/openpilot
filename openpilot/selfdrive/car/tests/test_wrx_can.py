@@ -70,6 +70,7 @@ class TestWrxCan(unittest.TestCase):
     daemon.wrx_monitor.all_checks.return_value = True
     daemon.wrx_monitor.__getitem__.return_value = log.DriverMonitoringState.new_message()
     daemon.wrx_confirmation = None
+    daemon.last_actuators_output = structs.CarControl.Actuators()
     daemon.wrx_control_after_ns = 0
     daemon.wrx_monitor_blocked = False
     return daemon
@@ -262,6 +263,63 @@ class TestWrxCan(unittest.TestCase):
         self.decision(daemon, cs, cc, stamp + 1_000_000)
         if fault != "none":
           self.assertAlmostEqual(controller.last, cs.steeringAngleDeg)
+
+  def test_candidate_car_output_requires_selected_commit(self):
+    def publish(daemon, cs, event, camera):
+      daemon.CI.CS.wrx_camera = camera
+      with (patch.object(card.messaging, "drain_sock_raw", return_value=[event.to_bytes()]),
+            patch.object(daemon.CI, "update", return_value=(cs, structs.CarStateSP()))):
+        daemon.state_publish(*daemon.state_update())
+      sent = dict(call.args for call in daemon.pm.send.call_args_list)
+      return sent["carOutput"].carOutput.actuatorsOutput.steeringAngleDeg
+
+    for case in ("positive", "negative", "fallback", "skip", "wrong_receipt", "lost_commit", "withdrawal", "wrong_commit",
+                 "invalid_can", "timeout", "ambiguous", "no_controller"):
+      with self.subTest(case=case):
+        origin = 42_000_000_000
+        daemon, cs, cc = self.camera_session(origin)
+        daemon.can_sock, daemon.RI, daemon.v_cruise_helper = MagicMock(), MagicMock(), MagicMock()
+        daemon.RI.update.return_value = None
+        daemon.is_metric, daemon.wrx_shadow = True, None
+        daemon.sm.frame, daemon.rk, daemon.can_rcv_cum_timeout_counter = 1, MagicMock(remaining=0.), 0
+        daemon.sm.__getitem__.return_value = cc
+        gate = daemon.wrx_confirmation = MagicMock()
+        cc.actuators.steeringAngleDeg = -1.234 if case == "negative" else 1.234
+        self.decision(daemon, cs, cc, origin + 1_000_000)
+        _, proposal = self.decision(daemon, cs, cc, origin + 11_000_000)
+        self.assertIsNotNone(proposal)
+        self.assertEqual(daemon.last_actuators_output.steeringAngleDeg, 0.)
+        with log.Event.from_bytes(gate.pending) as stage:
+          commit = stage.as_builder()
+        commit.wrxCommand.cameraMonoTime -= int(case == "wrong_commit")
+        commit.wrxCommand.confirmMonoTime = origin + 19_100_000
+        gate.check.return_value = commit.to_bytes()
+        commit.clear_write_flag()
+        gate.provisional = None if case == "withdrawal" else object()
+        commit.logMonoTime = commit.wrxCommand.commitMonoTime = origin + 19_500_000
+        gate.commit.return_value = None if case == "lost_commit" else commit.to_bytes()
+
+        stamp = origin + 20_000_000
+        batch = card.messaging.new_message("can", size=1, valid=True, logMonoTime=stamp)
+        batch.can[0].address, batch.can[0].src, batch.can[0].dat = 0x124, 2, b"\x25" + bytes(7)
+        batch.wrxSelectedCameraMonoTime = 0 if case == "fallback" else origin - int(case == "wrong_receipt")
+        batch.wrxSkippedCameraMonoTime = origin if case == "skip" else 0
+        cs.canValid = case != "invalid_can"
+        cs.canTimeout = case == "timeout"
+        daemon.CI.CS.wrx_camera_ambiguous = case == "ambiguous"
+        if case == "no_controller":
+          daemon.CI.CC.wrx = None
+          del daemon.CI.CS.wrx_camera_ambiguous
+        expected = round(daemon.CI.CC.wrx.last, 2) if case in ("positive", "negative") else 0.
+        self.assertAlmostEqual(publish(daemon, cs, batch, (stamp, 0)), expected)
+        self.assertIsNone(gate.committed)
+        if expected:
+          self.assertNotEqual(expected, daemon.CI.CC.wrx.last)
+          self.decision(daemon, cs, cc, stamp + 1_000_000)
+          tick = card.messaging.new_message("can", size=1, valid=True, logMonoTime=stamp + 10_000_000)
+          self.assertAlmostEqual(publish(daemon, cs, tick, None), expected)
+          expired = card.messaging.new_message("can", size=1, valid=True, logMonoTime=stamp + 20_000_000)
+          self.assertEqual(publish(daemon, cs, expired, None), 0.)
 
   @staticmethod
   def receipt(origin, confirm=0, *, age=None, end=None, **fields):
@@ -606,9 +664,10 @@ class TestWrxCan(unittest.TestCase):
     daemon.CP = structs.CarParams(carFingerprint=CAR.SUBARU_FORESTER)
     daemon.wrx_monitor = None
     daemon.CI = MagicMock()
-    daemon.CI.apply.return_value = structs.CarControl.Actuators(), [(0x122, b"ordinary", 0)]
+    daemon.CI.apply.return_value = structs.CarControl.Actuators(steeringAngleDeg=1.5), [(0x122, b"ordinary", 0)]
     with patch.object(card, "REPLAY", False):
       daemon.controls_update(structs.CarState(canValid=True), structs.CarControl(), structs.CarControlSP())
+    self.assertEqual(daemon.last_actuators_output.steeringAngleDeg, 1.5)
     with log.Event.from_bytes(daemon.pm.send.call_args.args[1]) as event:
       self.assertTrue(event.valid)
       self.assertFalse(event._has("wrxCommand"))

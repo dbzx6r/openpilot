@@ -9,17 +9,33 @@ from opendbc.car.subaru.wrx_controller import CAMERA_NS, CONTROL_NS, WrxControll
 from openpilot.cereal import log, messaging
 
 
-def reconcile_wrx_selection(controller: WrxController, camera: tuple[int, int] | None, packets: list[bytes]):
+def _committed_angle(commit: bytes | None, origin: int, counter: int) -> float:
+  if commit is not None:
+    with log.Event.from_bytes(commit) as event:
+      cmd = event.wrxCommand
+      data = cmd.data
+      if (event.valid and event.which() == 'sendcan' and not event.sendcan and cmd.cameraMonoTime == origin and
+          cmd.commitMonoTime and not cmd.skipMonoTime and len(data) == 8 and data[1] == 0x10 | counter and
+          data[0] == subaru_checksum(0x124, None, bytearray(data))):
+        # ES_LKAS_ANGLE.LKAS_Output is signed 17-bit little endian with scale -0.01 degrees.
+        raw = int.from_bytes(data[5:], "little")
+        return ((raw & 0x10000) - (raw & 0xffff)) * 0.01
+  return 0.
+
+
+def reconcile_wrx_selection(controller: WrxController, camera: tuple[int, int] | None, packets: list[bytes],
+                            commit: bytes | None = None) -> float:
   # Only a single matching CAN publication can carry a previous angle
   # forward. The receipt identifies selection, not physical EPS delivery.
   if controller.expected_camera is None or camera is None:
-    return
+    return 0.
   if len(packets) == 1:
     with log.Event.from_bytes(packets[0]) as event:
       if (event.valid and event.which() == 'can' and event.logMonoTime == camera[0] > controller.last_camera > 0 and
           not event.wrxSkippedCameraMonoTime and event.wrxSelectedCameraMonoTime == controller.last_camera and camera[1] == controller.expected_camera):
-        return
+        return _committed_angle(commit, controller.last_camera, camera[1])
   reset_wrx_reference(controller)
+  return 0.
 
 
 def reset_wrx_reference(controller: WrxController):
@@ -79,6 +95,7 @@ class WrxConfirmation:
     self.state_ns = 0
     self.pending: bytes | None = None
     self.provisional: tuple[bytes, int, int, int] | None = None
+    self.committed: bytes | None = None  # for carOutput only, never authorizes transmission
 
   def begin(self, state_ns: int):
     # Bounded drain before publishing each state. Refuse a backlog.

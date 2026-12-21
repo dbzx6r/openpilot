@@ -252,6 +252,7 @@ class Car:
 
     gate = self.wrx_confirmation
     if gate is not None and gate.pending is not None:
+      gate.committed = None
       stage, gate.pending = gate.pending, None
       # Split the usual 20 ms wait. No second apply(), busy loop or
       # automatic confirmation from pandad.
@@ -280,6 +281,7 @@ class Car:
             self._retire_wrx()
           else:
             self.pm.send('sendcan', commit)
+            gate.committed = commit
         if can_strs and controller is not None:
           reset_wrx_reference(controller)
       if not can_strs:
@@ -293,10 +295,19 @@ class Car:
 
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
-    if gate is not None and (controller := _wrx_controller(self.CI)) is not None:
-      reconcile_wrx_selection(controller, self.CI.CS.wrx_camera, can_strs)
     if len(can_list) != len(can_strs):
       CS.canValid = False
+    if gate is not None:
+      controller = _wrx_controller(self.CI)
+      camera = self.CI.CS.wrx_camera if controller is not None else None
+      angle = reconcile_wrx_selection(controller, camera, can_strs, gate.committed) if controller is not None else 0.
+      # Hold a selected angle only between adjacent 50 Hz camera slots.
+      # Each camera consumes the outstanding commit, including fallback.
+      if (controller is None or camera is not None or not controller.active or self.CI.CS.wrx_camera_ambiguous or
+          not CS.canValid or CS.canTimeout or not can_list or not 0 < can_list[-1][0] - controller.last_camera < CAMERA_NS):
+        gate.committed = None
+        valid = controller is not None and CS.canValid and not CS.canTimeout and not self.CI.CS.wrx_camera_ambiguous
+        self.last_actuators_output = structs.CarControl.Actuators(steeringAngleDeg=angle if valid else 0.)
     CS_SP = convert_to_capnp(CS_SP)
 
     # Update radar tracks from CAN
@@ -393,6 +404,9 @@ class Car:
     event.init('sendcan', 0)
     event.init('wrxCommand')
     self.pm.send('sendcan', event.to_bytes())
+    if self.wrx_confirmation is not None:
+      self.wrx_confirmation.committed = None
+      self.last_actuators_output = structs.CarControl.Actuators()
 
   def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP):
     """control update loop, driven by carControl"""
@@ -458,7 +472,9 @@ class Car:
         # originating batch before the controller can advance to another one.
         camera_ns = controller.last_camera
         previous_counter = controller.expected_camera
-        self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
+        # apply returns a proposal. Only a later matching Panda selection
+        # can update carOutput, independently of the controller's filter.
+        _, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
         published_ns = now_nanos if REPLAY or not now_nanos else time.clock_gettime_ns(time.CLOCK_BOOTTIME)
         origin = camera_ns if camera_ns == controller.last_camera else 0
         payload = _wrx_sendcan(can_sends, valid, origin, now_nanos, published_ns, previous_counter, controller.expected_camera)
