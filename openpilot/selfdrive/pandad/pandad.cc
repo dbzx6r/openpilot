@@ -111,7 +111,7 @@ void can_send_thread(Panda *panda, bool fake_send, WrxCommandRouter &commands) {
   }
 }
 
-void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &commands,
+bool can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &commands,
               WrxCanSchedule *schedule = nullptr, uint64_t read_start = 0) {
   static std::vector<can_frame> raw_can_data;
   {
@@ -133,7 +133,11 @@ void can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
       canData[i].setDat(kj::arrayPtr((uint8_t*)raw_can_data[i].dat.data(), raw_can_data[i].dat.size()));
       canData[i].setSrc(raw_can_data[i].src);
     }
-    if (!publish_complete(*pm, "can", msg)) commands.stop();
+    if (!publish_complete(*pm, "can", msg)) {
+      commands.stop();
+      return false;
+    }
+    return valid && batch.debug_slot();
   }
 }
 
@@ -449,11 +453,13 @@ void pandad_run(Panda *panda) {
   };
   bool passive_wrx = false;
   bool wrx_params_seen = false;
+  bool command_eligible = false;
+  std::string debug_tail;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
     const uint64_t read_start = nanos_since_boot();
-    can_recv(panda, &pm, probe, commands, &schedule, read_start);
+    const bool debug_slot = can_recv(panda, &pm, probe, commands, &schedule, read_start);
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -485,7 +491,7 @@ void pandad_run(Panda *panda) {
       const bool command_device = wrx_hardware && !always_offroad && wrx_params_seen &&
                                   sm.allAliveAndValid({"deviceState", "carParams"});
       const auto cp = command_device ? sm["carParams"].getCarParams() : cereal::CarParams::Reader{};
-      const bool command_eligible = was_onroad && panda_safety.wrxConfigured(cp);
+      command_eligible = was_onroad && panda_safety.wrxConfigured(cp);
       process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad, probe, probe_eligible,
                           commands, cp, command_eligible);
       panda_safety.configureSafetyMode(is_onroad, cp);
@@ -507,14 +513,25 @@ void pandad_run(Panda *panda) {
       send_peripheral_state(panda, &pm, commands);
     }
 
-    // Forward logs from panda to cloudlog if available
-    std::string log = panda->serial_read();
-    if (!log.empty()) {
-      if (log.find("Register 0x") != std::string::npos) {
-        // Log register divergent faults as errors
-        LOGE("%s", log.c_str());
+    // On the matched WRX the tick between camera batches carries the
+    // steering exchange. Keep debug SPI off that tick. On the camera
+    // tick read at most one chunk, without resubmission or a drain loop.
+    // A faulted session no longer produces tagged cameras. Allow a
+    // bounded diagnostic on the health tick after the fault as well.
+    if (!command_eligible || debug_slot || (rk.frame() % 10 == 0 && commands.state() == WrxCommandRouter::State::FAULT)) {
+      const std::string log = panda->serial_read(0, command_eligible);
+      if (!log.empty()) {
+        // A register fault marker may cross the 64-byte chunk boundary.
+        constexpr char marker[] = "Register 0x";
+        const auto joined = debug_tail + log;
+        if (joined.find(marker) != std::string::npos) {
+          LOGE("%s", joined.c_str());
+        } else {
+          LOGD("%s", log.c_str());
+        }
+        debug_tail = command_eligible && log.size() == USBPACKET_MAX_SIZE ? log.substr(log.size() - (sizeof(marker) - 2)) : "";
       } else {
-        LOGD("%s", log.c_str());
+        debug_tail.clear();
       }
     }
 

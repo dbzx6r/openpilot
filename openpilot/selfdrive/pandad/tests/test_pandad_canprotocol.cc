@@ -128,14 +128,17 @@ void PandaTest::test_wrx_receive() {
   };
   CHECK(decode());
   CHECK(batch.cameras == 1 && batch.session == session && batch.serial == serial);
+  CHECK(batch.debug_slot());
   CHECK(frames.size() == 1 && frames[0].src == 2 && frames[0].address == 0x124);
   CHECK(frames[0].dat == std::string(reinterpret_cast<char *>(payload), 8));
   CHECK(decode() && batch.cameras == 2 && !batch.selected_serial);
+  CHECK(!batch.debug_slot());
   batch = {};
   const uint64_t selected = serial - 1;
   header.data_len_code = 13;
   memcpy(payload + 24, &selected, 8);
   CHECK(decode() && batch.cameras == 1 && batch.selected_serial == selected && frames.back().dat.size() == 8);
+  CHECK(batch.debug_slot());
   memcpy(payload + 24, &serial, 8);
   CHECK(!decode());  // same serial
   memset(payload + 24, 0, 8);
@@ -146,6 +149,8 @@ void PandaTest::test_wrx_receive() {
   uint32_t elapsed_us = 18958;
   memcpy(payload + 32, &elapsed_us, 4);
   CHECK(decode() && batch.skipped_serial == selected && batch.skipped_us == elapsed_us && !batch.selected_serial);
+  CHECK(!batch.debug_slot());
+  CHECK(!WrxBatch{}.debug_slot());
   CHECK(frames.back().src == 2 && frames.back().dat.size() == 8);
   ++payload[47];
   CHECK(!decode());

@@ -39,16 +39,17 @@ bool Panda::set_alternative_experience(uint16_t alternative_experience, uint16_t
   return handle->control_write(0xdf, alternative_experience, safety_param_sp) == 0;
 }
 
-std::string Panda::serial_read(int port_number) {
+std::string Panda::serial_read(int port_number, bool once) {
   std::string ret;
   char buffer[USBPACKET_MAX_SIZE] = {};
 
   while (true) {
-    int bytes_read = handle->control_read(0xb6, port_number, 0, (unsigned char *)buffer, USBPACKET_MAX_SIZE);
+    int bytes_read = handle->control_read(0xb6, port_number, 0, (unsigned char *)buffer, USBPACKET_MAX_SIZE, TIMEOUT, once);
     if (bytes_read <= 0) {
       break;
     }
     ret.append(buffer, bytes_read);
+    if (once) break;
   }
 
   return ret;

@@ -156,6 +156,8 @@ void PandaSpiHandle::cleanup() {
 
 
 
+static uint32_t random_id();
+
 int PandaSpiHandle::control_write(uint8_t request, uint16_t param1, uint16_t param2, unsigned int timeout) {
   ControlPacket_t packet = {
     .request = request,
@@ -166,13 +168,17 @@ int PandaSpiHandle::control_write(uint8_t request, uint16_t param1, uint16_t par
   return spi_transfer_retry(0, (uint8_t *) &packet, sizeof(packet), NULL, 0, timeout);
 }
 
-int PandaSpiHandle::control_read(uint8_t request, uint16_t param1, uint16_t param2, unsigned char *data, uint16_t length, unsigned int timeout) {
+int PandaSpiHandle::control_read(uint8_t request, uint16_t param1, uint16_t param2, unsigned char *data, uint16_t length, unsigned int timeout, bool once) {
   ControlPacket_t packet = {
     .request = request,
     .param1 = param1,
     .param2 = param2,
     .length = length
   };
+  if (once) {
+    return spi_transfer(0, random_id(), reinterpret_cast<uint8_t *>(&packet), sizeof(packet), data, length,
+                        millis_since_boot() + 1.0, true);
+  }
   return spi_transfer_retry(0, (uint8_t *) &packet, sizeof(packet), data, length, timeout);
 }
 
@@ -447,9 +453,10 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
         // a response that got cut off or corrupted isn't one, keep reading
         spi_resp_header resp;
         memcpy(&resp, rx_buf, sizeof(resp));
-        if (command && (resp.status == SPI_ACK || resp.status == SPI_NACK) &&
-            (resp.len > max_rx_len || !check_crc(rx_buf, sizeof(resp) + resp.len))) return SpiError::INCOMPLETE;
-        if ((resp.status == SPI_ACK || resp.status == SPI_NACK) && resp.len <= max_rx_len && check_crc(rx_buf, sizeof(resp) + resp.len)) {
+        const bool response = resp.status == SPI_ACK || resp.status == SPI_NACK;
+        const bool valid = response && resp.len <= max_rx_len && check_crc(rx_buf, sizeof(resp) + resp.len);
+        if (command && response && !valid) return SpiError::INCOMPLETE;
+        if (valid) {
           // otherwise it's the response to an old request, and we send ours again
           if (resp.id == header.id) {
             if (resp.status == SPI_NACK) {

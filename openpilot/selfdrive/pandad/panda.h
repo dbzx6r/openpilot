@@ -51,6 +51,11 @@ struct WrxBatch {
   uint64_t skipped_serial = 0;
   uint32_t skipped_us = 0;
   std::optional<uint32_t> camera_age_us = std::nullopt;
+
+  // A short slot needs an urgent acknowledgement even on a camera tick.
+  bool debug_slot() const {
+    return cameras == 1 && session && serial && !skipped_serial && !skipped_us;
+  }
 };
 
 
@@ -73,7 +78,7 @@ public:
   cereal::PandaState::PandaType get_hw_type();
   bool set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param=0U, bool once=false);
   bool set_alternative_experience(uint16_t alternative_experience, uint16_t safety_param_sp=0U, bool once=false);
-  std::string serial_read(int port_number = 0);
+  std::string serial_read(int port_number = 0, bool once = false);
   void set_fan_speed(uint16_t fan_speed);
   uint16_t get_fan_speed();
   void set_ir_pwr(uint16_t ir_pwr);
