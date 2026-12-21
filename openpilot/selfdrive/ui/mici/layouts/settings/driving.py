@@ -24,7 +24,7 @@ class WrxTestConfirmation(NavScroller):
                                          lambda: self.dismiss(on_confirm), red=True)
     self._scroller.add_widgets([
       GreyBigButton("WRX steering test", "scroll to continue", gui_app.texture("icons_mici/setup/warning.png", 64, 64)),
-      GreyBigButton("", "Closed course only.\nOne run on the next\nignition cycle."),
+      GreyBigButton("", "Closed course only.\nIf Not Ready, the car\nstays in dashcam mode."),
       GreyBigButton("", "Wait for 'next ignition'\nbefore starting.\nTap again to cancel."),
       GreyBigButton("", "Cruise main can start\nautomatic steering\nwithout a set speed."),
       GreyBigButton("", "Keep hands on the wheel.\nTurn cruise main off\nto stop steering."),
@@ -34,8 +34,8 @@ class WrxTestConfirmation(NavScroller):
 
 class WrxSteeringTest(BigToggle):
   def __init__(self):
-    super().__init__("WRX\nsteering test", toggle_callback=self._toggle,
-                     description="Closed course only. Locked until system checks pass and ignition is off.\n" +
+    super().__init__("WRX\nMADS test", toggle_callback=self._toggle,
+                     description="Closed course only. Select while parked. Not Ready means steering is unavailable.\n" +
                                  "Request one run on the next ignition cycle. Tap again before starting to cancel.\n" +
                                  "MADS can steer automatically when cruise main is on, even without a set speed.")
     self.set_visible(self._supported)
@@ -62,32 +62,39 @@ class WrxSteeringTest(BigToggle):
     request = ui_state.params.get("WrxTestRequested") if self._supported() else None
     requested = bool(request)
     ready = parked and self._ready()
-    self.set_checked(requested)
-    self.set_enabled(ready or (requested and parked))
-    status = "closed course" if ready else "locked"
-    if requested and parked:
-      status = "pending" if ready else "tap to cancel"
-      if ready and valid_session_id(request) and ui_state.params.get("WrxTestAccepted") == request:
+    self.set_checked(parked and requested)
+    self.set_enabled(parked)
+    status = "Ready" if ready else "Not Ready"
+    if requested and ready:
+      status = "pending" if valid_session_id(request) else "reselect"
+      if valid_session_id(request) and ui_state.params.get("WrxTestAccepted") == request:
         status = "next ignition"
     if self.value != status:
       self.set_value(status)
 
-  def _confirm(self):
-    # Dismissal is asynchronous. Check again before recording the request.
-    if self._parked() and self._ready() and not ui_state.params.get("WrxTestRequested"):
-      ui_state.params.put("WrxTestRequested", str(time.monotonic_ns()), block=True)
+  def _confirm(self, ready: bool):
+    # A parked selection is a request only. Manager requires a confirmation
+    # newer than successful diagnostics. Never carry a tap across a change
+    # in readiness during either asynchronous dismissal.
+    if self._parked() and self._ready() == ready and not ui_state.params.get("WrxTestRequested"):
+      # Only a ready confirmation carries an eligible timestamp. Enabling
+      # a missing setting later cannot silently arm a parked selection.
+      request = str(time.monotonic_ns()) if ready else "notReady"
+      ui_state.params.put("WrxTestRequested", request, block=True)
     self.refresh()
 
   def _toggle(self, requested: bool):
     # BigToggle changes its display on release. Reflect only saved state.
+    displayed = self.value
     self.refresh()
     if not self._parked() or requested == bool(ui_state.params.get("WrxTestRequested")):
       return
     if not requested:
       ui_state.params.remove("WrxTestRequested")
       self.refresh()
-    elif self._ready():
-      gui_app.push_widget(WrxTestConfirmation(self._confirm))
+    elif displayed == self.value:
+      ready = self._ready()
+      gui_app.push_widget(WrxTestConfirmation(lambda: self._confirm(ready)))
 
 
 class DrivingLayoutMici(NavScroller):

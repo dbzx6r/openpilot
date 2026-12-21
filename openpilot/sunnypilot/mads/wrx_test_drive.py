@@ -61,8 +61,8 @@ class WrxTestDrive:
     self.request_ns = self.pending_ns = 0
     self.board = None
 
-  def _clear(self):
-    if self.ready or self.request_ns:
+  def _clear(self, *, ignition_start=False):
+    if ignition_start or self.ready or self.request_ns:
       self.params.remove("WrxTestReady")
       self.params.remove("WrxTestRequested")
       self.params.remove("WrxTestAccepted")
@@ -132,7 +132,9 @@ class WrxTestDrive:
       requested = (not started_prev and self.request_ns and self.accepted is not None and wrx_test_enabled(self.params) and
                    self.params.get("WrxTestRequested") == self.accepted == self.params.get("WrxTestAccepted"))
       pending_ns = self.request_ns if requested else 0
-      self._clear()
+      # A parked selection is for one ignition, even when it was never
+      # acknowledged. Only the accepted request above can start a session.
+      self._clear(ignition_start=True)
       self.pending_ns = pending_ns
       self.board = (ps.uptime, board)
     if not device.started:

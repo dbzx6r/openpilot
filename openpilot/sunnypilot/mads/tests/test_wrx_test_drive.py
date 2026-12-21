@@ -98,6 +98,16 @@ class TestWrxTestDrive(unittest.TestCase):
         d.tick(True, True)
         self.assertEqual(d.session_writes, [str(epoch)] if request else [])
 
+  def test_unready_selection_expires_on_ignition(self):
+    d = Drive()
+    d.row.calibrated = False
+    d.park(request=True)
+    self.assertTrue(d.data.get("WrxTestRequested"))
+    self.assertFalse(d.data.get("WrxTestAccepted"))
+    d.tick(True, True)
+    self.assertFalse(d.data.get("WrxTestRequested"))
+    self.assertFalse(d.session_writes)
+
   def test_cannot_arm_from_files_or_while_running(self):
     for started in (False, True):
       d = Drive()
