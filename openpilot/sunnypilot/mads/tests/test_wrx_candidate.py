@@ -182,6 +182,69 @@ class TestWrxCandidate(unittest.TestCase):
             self.assertEqual(cc.latActive, cc.enabled or (failure is None and mads and i >= 30), i)
             self.assertEqual(cc.latActive, self.sd.mads.active if mads else self.sd.active)
 
+  def test_permission_epoch_for_set_transfer_and_brake_release(self):
+    # A report can be fresh on the socket yet predate the request. A
+    # delayed transfer keeps its original epoch, including the 150 ms cap.
+    self.start(mode=Mode.PAUSE)
+    sd, sm, mads = self.sd, self.sd.sm, self.sd.mads
+    sd.events.add(Event.pcmEnable)
+    cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
+    cs.cruiseState.available = True
+    self.panda.controlsAllowedLateral = True
+    for transfer in ("set", "join", "leave", "release"):
+      acc = transfer in ("set", "join")
+      cs.cruiseState.enabled = sd.enabled = acc
+      self.panda.controlsAllowed = self.panda.controlsAllowedLongitudinal = acc
+      mads.enabled = transfer != "set"
+      sd.CS_prev.cruiseState.enabled = transfer == "leave"
+      sd.CS_prev.brakePressed = transfer == "release"
+      for epoch in (0, 1_000_000_000):
+        mads.wrx_confirmed_ns = epoch
+        sd.wrx_car_state_ns = 1_010_000_000
+        start = epoch or sd.wrx_car_state_ns
+        for offset, updated, lost in ((-1, True, True), (0, False, True), (0, True, False),
+                                      (150_000_000, True, False), (150_000_001, True, True)):
+          with self.subTest(transfer=transfer, epoch=epoch, offset=offset, updated=updated):
+            sm.updated["pandaStates"] = updated
+            sm.logMonoTime["pandaStates"] = start + offset
+            sd.wrx_panda_now_ns = max(sd.wrx_car_state_ns, start + offset)
+            sm.recv_time["pandaStates"] = time.monotonic()
+            self.assertTrue(mads.wrx_panda_valid())
+            denied = mads.wrx_base_permission_lost() if transfer == "set" else mads.wrx_lateral_permission_lost(cs, False)
+            self.assertEqual(denied, lost)
+
+  def test_main_and_set_respect_both_event_streams(self):
+    # Standby emits pcmDisable every tick. Ignore only that event on
+    # main entry, even if a conflicting event arrives on the same tick.
+    sp = test_wrx_mads.EventNameSP
+    for acc in (False, True):
+      for event, extra in ((None, None), (Event.buttonCancel, None), (Event.tooDistracted, None), (Event.doorOpen, None),
+                           (Event.canError, None), (None, sp.lkasDisable), (None, sp.silentReverseGear), (None, sp.controlsMismatchLateral)):
+        with self.subTest(acc=acc, event=event, extra=extra):
+          self.start()
+          sd, mads = self.sd, self.sd.mads
+          sd.CS_prev.canValid = True
+          cs = structs.CarState(canValid=True, gearShifter="drive", vEgo=12.)
+          cs.cruiseState.available, cs.cruiseState.enabled = True, acc
+          self.panda.controlsAllowed = self.panda.controlsAllowedLongitudinal = acc
+          self.panda.controlsAllowedLateral = True
+          sd.sm.logMonoTime["pandaStates"] = sd.wrx_car_state_ns = sd.wrx_panda_now_ns = 1_000_000_000
+          sd.events.add(Event.pcmEnable if acc else Event.pcmDisable)
+          if event is not None:
+            sd.events.add(event)
+          if extra is not None:
+            sd.events_sp.add(extra)
+          if acc:
+            mads.update_base_events(cs)
+            requested = sd.events.has(Event.pcmEnable)
+          else:
+            mads.wrx_main_pulse_ns = sd.wrx_car_state_ns - 10_000_000
+            sd.CS_prev.buttonEvents = [structs.CarState.ButtonEvent(type="mainCruise", pressed=False)]
+            mads.update_events(cs)
+            requested = sd.events_sp.has(sp.lkasEnable)
+          self.assertEqual(requested, event is None and extra is None)
+          self.assertFalse(mads.wrx_pending or mads.wrx_main_request_ns)
+
   def integrated_step(self, i, *, phase=0, signals=None, extra=None, blocked=False, **inputs):
     # Packed CAN at 50 Hz, application at 100 Hz, health sampled at 10 Hz.
     # Both the Python parser and registered C hooks consume these bytes.
