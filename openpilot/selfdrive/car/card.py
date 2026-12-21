@@ -272,6 +272,14 @@ class Car:
         self._retire_wrx()
       else:
         self.pm.send('sendcan', result)
+        if gate.provisional is not None:
+          # CONFIRM is inert even if its reply disappears. Only card
+          # can issue a final vote after another check of all vetoes.
+          commit = gate.commit()
+          if commit is None:
+            self._retire_wrx()
+          else:
+            self.pm.send('sendcan', commit)
         if can_strs and controller is not None:
           reset_wrx_reference(controller)
       if not can_strs:

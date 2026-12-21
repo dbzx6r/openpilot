@@ -2590,6 +2590,18 @@ struct WrxCommand {
   data @2 :Data;
   confirmMonoTime @3 :UInt64;  # zero on proposal and withdrawal
   skipMonoTime @4 :UInt64;  # new camera stamp on a non-actuating short-slot acknowledgement
+  commitMonoTime @5 :UInt64;  # final vote after receiving the board's confirmation receipt
+  receiptEndNs @6 :UInt64;  # echo the precise preceding BOOTTIME exchange completion
+}
+
+# Local timing metadata only. No session, camera serial, CAN bytes or grant.
+struct WrxStageReceipt {
+  cameraMonoTime @0 :UInt64;
+  decisionMonoTime @1 :UInt64;
+  confirmMonoTime @2 :UInt64;  # zero on the stage receipt
+  spiStartNs @3 :UInt64;
+  spiEndNs @4 :UInt64;
+  ageUs @5 :UInt32;  # H7 timer at this exchange relative to the original camera
 }
 
 struct Event {
@@ -2610,6 +2622,7 @@ struct Event {
 
     # ********** openpilot daemon msgs **********
     can @5 :List(CanData);
+    wrxStageReceipt @158 :WrxStageReceipt;
     controlsState @7 :ControlsState;
     selfdriveState @130 :SelfdriveState;
     gyroscope @99 :SensorEventData;

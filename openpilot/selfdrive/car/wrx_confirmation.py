@@ -1,4 +1,4 @@
-"""Final WRX vote while waiting for the next CAN batch."""
+"""Two inert WRX exchanges followed by one application commit, all in the original camera slot."""
 import math
 import time
 from collections.abc import Callable
@@ -73,16 +73,40 @@ class WrxConfirmation:
     # leave the ordinary control cycle's subscriptions untouched.
     self.cc = messaging.sub_sock('carControl')
     self.dm = messaging.sub_sock('driverMonitoringState')
+    self.receipts = messaging.sub_sock('wrxStageReceipt')
+    self.receipt_poller = messaging.Poller()
+    self.receipt_poller.registerSocket(self.receipts)
     self.state_ns = 0
     self.pending: bytes | None = None
+    self.provisional: tuple[bytes, int, int, int] | None = None
 
   def begin(self, state_ns: int):
     # Bounded drain before publishing each state. Refuse a backlog.
-    clear = True
+    # Initialize the non-conflating reader before sending any stage.
+    # An orphaned receipt cannot be applied to a later proposal.
+    clear = self.receipts.receive(non_blocking=True) is None and self.provisional is None
+    self.provisional = None
     for sock in (self.cc, self.dm):
       if sock.receive(non_blocking=True) is not None and sock.receive(non_blocking=True) is not None:
         clear = False
     self.state_ns = state_ns if clear else 0
+
+  def _receipt(self, cmd, sent_ns: int) -> tuple[int, int, int] | None:
+    # One bounded wait. A timeout can never move a deadline. In both
+    # phases the board still holds an inert proposal while we wait.
+    ack = messaging.recv_one_or_none(self.receipts)
+    if ack is None and self.receipt_poller.poll(1):
+      ack = messaging.recv_one_or_none(self.receipts)
+    if (ack is None or not ack.valid or ack.which() != 'wrxStageReceipt' or
+        self.receipts.receive(non_blocking=True) is not None):
+      return None
+    r = ack.wrxStageReceipt
+    age, start, end = r.ageUs, r.spiStartNs, r.spiEndNs
+    if (r.cameraMonoTime != cmd.cameraMonoTime or r.decisionMonoTime != cmd.decisionMonoTime or
+        r.confirmMonoTime != cmd.confirmMonoTime or not sent_ns <= start < end <= ack.logMonoTime or
+        end - start >= 1_000_000 or not (cmd.decisionMonoTime - cmd.cameraMonoTime) // 1000 <= age < 20_000):
+      return None
+    return age, end, ack.logMonoTime
 
   def check(self, stage: bytes, after_ns: int, dm_ns: int, enabled: bool,
             read_can: Callable[[], list[bytes]] | None = None) -> bytes | None:
@@ -91,17 +115,25 @@ class WrxConfirmation:
       if not (state_ns and event.valid and event.which() == 'sendcan' and not event.sendcan and event._has('wrxCommand')):
         return None
       cmd = event.wrxCommand
-      if (cmd.confirmMonoTime or cmd.skipMonoTime or len(cmd.data) != 8 or cmd.data[1] >> 4 != 1 or
+      if (cmd.confirmMonoTime or cmd.commitMonoTime or cmd.receiptEndNs or cmd.skipMonoTime or len(cmd.data) != 8 or cmd.data[1] >> 4 != 1 or
           not (0 < cmd.cameraMonoTime <= cmd.decisionMonoTime - CONTROL_NS and cmd.decisionMonoTime <= event.logMonoTime)):
         return None
-      cutoff = cmd.cameraMonoTime + CAMERA_NS
+      cutoff = min(cmd.cameraMonoTime + CAMERA_NS, cmd.decisionMonoTime + CONTROL_NS)
+      receipt = self._receipt(cmd, event.logMonoTime)
+      if receipt is None:
+        return None
+      age, received, published = receipt
+      # Schedule from the latest possible sampling instant. The two
+      # clocks need not be synchronized. An estimate can only trigger
+      # an inert probe. Panda must actually observe the final millisecond.
+      target = received + max(0, 19_000 - age) * 1000
       # msgq takes whole milliseconds. Rounding up can consume nearly
       # the entire release window. Sleep only the fractional remainder
       # without spinning. Queued CAN always precludes a positive vote.
       start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-      wait = cutoff - 1_000_000 - start
+      wait = target - start
       whole_ms = max(0, wait // 1_000_000)
-      if start < event.logMonoTime or wait > CONTROL_NS:
+      if start < published or max(target, start) >= cutoff or wait > CONTROL_NS:
         return None
       interrupted = bool(self.poller.poll(whole_ms))
       if interrupted and read_can is None:
@@ -110,11 +142,11 @@ class WrxConfirmation:
       if not interrupted:
         if confirm < start + whole_ms * 1_000_000:
           return None
-        remaining = cutoff - 1_000_000 - confirm
+        remaining = target - confirm
         if 0 < remaining < 1_000_000:
           time.sleep(remaining * 1e-9)
           confirm = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-        if confirm < cutoff - 1_000_000:
+        if confirm < target:
           return None
       if not cmd.decisionMonoTime < confirm < cutoff or confirm < start:
         return None
@@ -152,8 +184,44 @@ class WrxConfirmation:
         # Keep the original angle, counter, camera and decision frozen.
         result = event.as_builder()
         result.wrxCommand.confirmMonoTime = confirm
+        result.wrxCommand.receiptEndNs = received
       published = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
       if not confirm <= published < cutoff:
         return None
       result.logMonoTime = published
+      payload = result.to_bytes()
+      if result.wrxCommand.confirmMonoTime:
+        self.provisional = (payload, control.logMonoTime, dm_ns, age)
+      return payload
+
+  def commit(self) -> bytes | None:
+    # Consume the provisional decision before touching IPC. Never retry.
+    saved, self.provisional = self.provisional, None
+    if saved is None:
+      return None
+    payload, control_ns, dm_ns, stage_age = saved
+    with log.Event.from_bytes(payload) as event:
+      cmd = event.wrxCommand
+      cutoff = min(cmd.cameraMonoTime + CAMERA_NS, cmd.decisionMonoTime + CONTROL_NS, cmd.confirmMonoTime + 1_000_000)
+      receipt = self._receipt(cmd, event.logMonoTime)
+      if receipt is None:
+        return None
+      age, received, published = receipt
+      if (not 19_000 <= age < 20_000 or age < stage_age or age <= (cmd.decisionMonoTime - cmd.cameraMonoTime) // 1000 or
+          not cmd.receiptEndNs < received <= published < cutoff):
+        return None
+      # The original matched control and monitoring result must still
+      # be current. Even a second nominal update needs a new decision.
+      result = event.as_builder()
+      result.wrxCommand.receiptEndNs = received
+      now = time.monotonic_ns()
+      if (not 0 <= now - control_ns <= WRX_INPUT_TIMEOUT_NS or not 0 <= now - dm_ns <= WRX_INPUT_TIMEOUT_NS or
+          self.cc.receive(non_blocking=True) is not None or self.dm.receive(non_blocking=True) is not None or
+          self.poller.poll(0)):
+        return None
+      stamp = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+      if not published <= stamp < cutoff or stamp <= received:
+        return None
+      result.wrxCommand.commitMonoTime = stamp
+      result.logMonoTime = stamp
       return result.to_bytes()

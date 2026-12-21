@@ -71,6 +71,15 @@ void can_send_thread(Panda *panda, bool fake_send, WrxCommandRouter &commands) {
   std::unique_ptr<SubSocket> subscriber(SubSocket::create("sendcan", false, services.at("sendcan").queue_size));
   assert(subscriber != NULL);
   subscriber->setTimeout(100);
+  PubMaster receipts({"wrxStageReceipt"});
+  auto publish = [&](const WrxStageReceipt &receipt) {
+    MessageBuilder msg;
+    auto event = msg.initEvent();
+    if (!receipt.current(event.getLogMonoTime())) return false;
+    receipt.write(event.initWrxStageReceipt());
+    auto bytes = msg.toBytes();
+    return receipts.send("wrxStageReceipt", bytes.begin(), bytes.size()) == static_cast<int>(bytes.size());
+  };
 
   // run as fast as messages come in
   while (!do_exit) {
@@ -84,7 +93,7 @@ void can_send_thread(Panda *panda, bool fake_send, WrxCommandRouter &commands) {
 
     // This path uses the originating camera and decision clocks. Even
     // rejected WRX events must never reach the general CAN transmitter.
-    if (commands.consume(event)) continue;
+    if (commands.consume_and_publish(event, publish)) continue;
 
     // Don't send if older than 1 second
     if ((nanos_since_boot() - event.getLogMonoTime() < 1e9) && !fake_send) {

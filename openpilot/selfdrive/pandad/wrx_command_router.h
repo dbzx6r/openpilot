@@ -109,7 +109,8 @@ public:
 
   // True consumes the entire event. Private metadata is never forwarded
   // through bulk CAN, even for an unconfigured or failed session.
-  bool consume(cereal::Event::Reader event) {
+  bool consume(cereal::Event::Reader event, WrxStageReceipt *out = nullptr) {
+    if (out) *out = {};
     std::lock_guard lock(mutex_);
     const bool command = event.hasWrxCommand();
     if (!event.isSendcan() || (event.getSendcan().size() && (command || client_))) {
@@ -128,14 +129,17 @@ public:
     const auto decision = req.getDecisionMonoTime();
     const auto confirmation = req.getConfirmMonoTime();
     const auto skip = req.getSkipMonoTime();
+    const auto commit = req.getCommitMonoTime();
+    const auto receipt_end = req.getReceiptEndNs();
     const auto now = clock_();
     WrxCommandClient::Data data{};
     if (!camera || camera > decision || decision > event.getLogMonoTime() || confirmation > event.getLogMonoTime() ||
+        commit > event.getLogMonoTime() || (commit && !confirmation) || (bool(confirmation) != bool(receipt_end)) ||
         event.getLogMonoTime() > now || !fresh(health_ns_, now)) {
       close_locked(State::FAULT);
       return true;
     }
-    const bool allowed = event.getValid() && (last_.controls_allowed_sp_pkt & 1U);
+    const bool allowed = state_ == State::READY && event.getValid() && (last_.controls_allowed_sp_pkt & 1U);
     if (skip) {
       if (!allowed || confirmation || payload.size() || skip > event.getLogMonoTime() || !client_->skip(camera, decision, skip)) {
         close_locked(State::FAULT);
@@ -150,10 +154,30 @@ public:
     // An invalid car state can be the reason a withdrawal is necessary.
     // Positive commands require the most recent affirmative board report.
     const bool request = data[1] & 0x10U;
-    const bool ok = request ? allowed && (confirmation ? client_->confirm(camera, decision, confirmation, data)
-                                                       : client_->stage(camera, decision, data))
-                            : !confirmation && client_->withdraw(camera, data);
+    bool ok = false;
+    if (!request) {
+      ok = !confirmation && client_->withdraw(camera, data);
+    } else if (allowed) {
+      if (commit) {
+        ok = client_->commit(camera, decision, confirmation, commit, receipt_end, data);
+      } else if (confirmation) {
+        ok = client_->confirm(camera, decision, confirmation, receipt_end, data, out);
+      } else {
+        ok = client_->stage(camera, decision, data, out);
+      }
+    }
     if (!ok) close_locked(State::FAULT);
+    return true;
+  }
+
+  // Production send thread only. Publish after releasing the router lock.
+  // A successful local send is never a vote or proof of receipt by card.
+  template <class Publish>
+  bool consume_and_publish(cereal::Event::Reader event, Publish publish) {
+    WrxStageReceipt receipt;
+    if (!consume(event, &receipt)) return false;
+    if (receipt.end_ns && (state() != State::READY || !receipt.current(clock_()) ||
+                           !publish(receipt) || !receipt.current(clock_()))) stop();
     return true;
   }
 

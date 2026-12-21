@@ -263,6 +263,18 @@ class TestWrxCan(unittest.TestCase):
         if fault != "none":
           self.assertAlmostEqual(controller.last, cs.steeringAngleDeg)
 
+  @staticmethod
+  def receipt(origin, confirm=0, *, age=None, end=None, **fields):
+    end = end if end is not None else (confirm + 200_000 if confirm else origin + 11_500_000)
+    ack = card.messaging.new_message("wrxStageReceipt", valid=True, logMonoTime=end)
+    r = ack.wrxStageReceipt
+    r.cameraMonoTime, r.decisionMonoTime, r.confirmMonoTime = origin, origin + 11_000_000, confirm
+    r.spiStartNs, r.spiEndNs = end - 150_000, end
+    r.ageUs = age if age is not None else (19_300 if confirm else 11_500)
+    for name, value in fields.items():
+      setattr(r, name, value)
+    return ack.to_bytes()
+
   def test_interrupted_vote(self):
     # A real carControl vote is still required on a short slot. CAN wins
     # absolutely. The only allowed responses contain no steering request.
@@ -292,9 +304,10 @@ class TestWrxCan(unittest.TestCase):
     if fault == "conflict":
       batch.wrxSelectedCameraMonoTime = origin
     read_can = MagicMock(return_value=[batch.to_bytes()] * (2 if fault == "duplicate" else 1))
-    with patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock()]), patch.object(card.messaging, "Poller"):
+    with patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock(), MagicMock()]), patch.object(card.messaging, "Poller"):
       gate = card.WrxConfirmation(MagicMock())
     gate.cc.receive.return_value = gate.dm.receive.return_value = None
+    gate.receipts.receive.side_effect = [None, self.receipt(origin), None]
     gate.begin(origin + 10_000_000)
     control = card.messaging.new_message("carControl", valid=True, logMonoTime=origin + 14_000_000)
     control.wrxControlStateMonoTime = gate.state_ns
@@ -338,12 +351,13 @@ class TestWrxCan(unittest.TestCase):
     origin, mono = 42_000_000_000, 5_000_000_000
     daemon, cs, cc = self.camera_session(origin)
     self.decision(daemon, cs, cc, mono, clocks=(origin + 1_000_000, origin + 1_100_000))
-    with patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock()]), patch.object(card.messaging, "Poller"):
+    with patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock(), MagicMock()]), patch.object(card.messaging, "Poller"):
       gate = daemon.wrx_confirmation = card.WrxConfirmation(MagicMock())
     gate.poller.poll.side_effect = [fault == "can", fault == "late_can"]
     gate.cc.receive.return_value = b"previous" if fault == "backlog" else None
     gate.dm.receive.return_value = None
     state_ns = mono + 9_000_000
+    gate.receipts.receive.side_effect = [None, self.receipt(origin), None]
     gate.begin(state_ns)
     _, proposal = self.decision(daemon, cs, cc, mono + 10_000_000, clocks=(origin + 11_000_000, origin + 11_100_000))
     stage = gate.pending
@@ -402,6 +416,63 @@ class TestWrxCan(unittest.TestCase):
         self.assertEqual((cmd.confirmMonoTime, result.logMonoTime), tuple(times[-2:]))
     else:
       self.assertIsNone(payload)
+
+  def test_receipt_relative_commit(self):
+    # A 5 ms lag makes a K+19 ms vote impossible. The board witness,
+    # not the scheduled wakeup, establishes the final millisecond.
+    k = 42_000_000_000
+    for fault in ("clean", "missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage", "lost_confirm", "repeated", "wrong_camera",
+                  "wrong_decision", "early_board", "expired_board", "future_reply", "reversed", "duplicate", "other_confirm", "control", "dm", "can", "late"):
+      with self.subTest(fault=fault):
+        daemon, cs, cc = self.camera_session(k)
+        self.decision(daemon, cs, cc, k + 1_000_000)
+        self.decision(daemon, cs, cc, k + 11_000_000)
+        stage = daemon.pm.send.call_args.args[1]
+        with (patch.object(card.messaging, "sub_sock", side_effect=[MagicMock(), MagicMock(), MagicMock()]),
+              patch.object(card.messaging, "Poller", side_effect=[MagicMock(), MagicMock()])):
+          gate = card.WrxConfirmation(MagicMock())
+        confirm = k + 14_100_000
+        control = card.messaging.new_message("carControl", valid=True, logMonoTime=k + 13_700_000)
+        control.carControl.latActive = True
+        control.wrxControlStateMonoTime = k + 10_000_000
+        r1 = self.receipt(k, age=9999 if fault == "bad_stage_age" else 16_500, cameraMonoTime=k - int(fault == "old_stage"),
+                          spiStartNs=k + (10_500_000 if fault == "delayed_stage" else 11_350_000))
+        r2 = self.receipt(k, confirm, age={"early_board": 18_999, "expired_board": 20_000}.get(fault, 19_300),
+                          cameraMonoTime=k + int(fault == "wrong_camera"), decisionMonoTime=k + 11_000_000 + int(fault == "wrong_decision"),
+                          spiStartNs=confirm + (220_000 if fault == "reversed" else 50_000))
+        if fault == "other_confirm":
+          r2 = self.receipt(k, confirm + 1)
+        if fault == "repeated":
+          r2 = r1
+        gate.poller.poll.side_effect = [False, False, fault == "can"]
+        gate.receipt_poller.poll.return_value = False
+        gate.cc.receive.side_effect = [None, control.to_bytes(), None, b"veto" if fault == "control" else None]
+        gate.dm.receive.side_effect = [None, None, None, b"veto" if fault == "dm" else None]
+        gate.receipts.receive.side_effect = [None, None if fault == "missing" else r1, r1 if fault == "stage_backlog" else None,
+                                             None if fault == "lost_confirm" else r2, r2 if fault == "duplicate" else None]
+        gate.begin(control.wrxControlStateMonoTime)
+        commit = confirm + {"future_reply": 190_000, "late": 1_000_000}.get(fault, 300_000)
+        with (patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True),
+              patch.object(card.time, "clock_gettime_ns", side_effect=[k + 12_000_000, confirm, confirm + 20_000, commit], create=True),
+              patch.object(card.time, "monotonic_ns", return_value=k + 14_100_000)):
+          first = gate.check(stage, k + 11_000_000, k + 8_000_000, False)
+          if fault in ("missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage"):
+            self.assertIsNone(first)
+          else:
+            self.assertIsNotNone(first)
+            gate.poller.poll.assert_any_call(2)
+          final = gate.commit()
+          self.assertIsNone(gate.commit())
+        if fault != "clean":
+          self.assertIsNone(final)
+        else:
+          with log.Event.from_bytes(first) as provisional, log.Event.from_bytes(final) as vote:
+            self.assertEqual(provisional.wrxCommand.receiptEndNs, k + 11_500_000)
+            self.assertEqual(provisional.wrxCommand.commitMonoTime, 0)
+            self.assertEqual(vote.wrxCommand.receiptEndNs, confirm + 200_000)
+            self.assertEqual(vote.wrxCommand.confirmMonoTime, confirm)
+            self.assertEqual(vote.wrxCommand.commitMonoTime, commit)
+            self.assertEqual(vote.wrxCommand.data, provisional.wrxCommand.data)
 
   def test_candidate_withdrawal_preserves_origin_even_on_invalid_input(self):
     origin = 42_000_000_000

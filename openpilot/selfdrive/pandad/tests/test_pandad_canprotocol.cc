@@ -521,6 +521,33 @@ void test_wrx_probe_metadata() {
   CHECK(!probe.active() && closes == 4 && opens == 2 && !checks);
 }
 
+// Advance the injected host clock inside each positive SPI exchange. The
+// response age represents a board sample, never a host clock adjustment.
+static wrx_cmd_wire_t wrx_reply(const wrx_cmd_wire_t &req, uint64_t &now, uint32_t stage_age, uint32_t confirm_age) {
+  wrx_cmd_wire_t reply{WRX_CMD_MAGIC, WRX_CMD_ACCEPTED, req.session, req.serial, {}};
+  uint32_t age = 0;
+  if (req.kind == WRX_CMD_OPEN) {
+    reply.kind = WRX_CMD_OPENED;
+  } else if (req.kind == WRX_CMD_CLOSE) {
+    reply.kind = WRX_CMD_CLOSED;
+  } else if (req.kind == WRX_CMD_SKIP) {
+    reply.kind = WRX_CMD_SKIPPED;
+  } else if (req.kind >= WRX_CMD_COMMIT_BASE) {
+    reply.kind = WRX_CMD_COMMITTED;
+  } else if (req.kind >= WRX_CMD_CONFIRM_BASE) {
+    reply.kind = WRX_CMD_CONFIRMED;
+    age = confirm_age;
+  } else if (req.kind >= 10000U) {
+    reply.kind = WRX_CMD_STAGED;
+    age = stage_age;
+  } else {
+    CHECK(req.kind == WRX_CMD_WITHDRAW);
+  }
+  for (size_t i = 0; i < 4; ++i) reply.data[i] = static_cast<uint8_t>(age >> (8 * i));
+  if (req.kind >= 10000U) ++now;
+  return reply;
+}
+
 void test_wrx_command() {
   using Data = WrxCommandClient::Data;
   const Data proposal = {0x67, 0x12, 0, 0, 0, 0, 0, 0x30};
@@ -538,14 +565,13 @@ void test_wrx_command() {
     } else {
       CHECK(req.serial);
       CHECK(req.kind == WRX_CMD_WITHDRAW || (req.kind >= 10000 && req.kind < 20000) ||
-            (req.kind >= WRX_CMD_CONFIRM_BASE + 19000 && req.kind < WRX_CMD_CONFIRM_BASE + 20000));
+            (req.kind >= WRX_CMD_CONFIRM_BASE + 10000 && req.kind < WRX_CMD_CONFIRM_BASE + 20000) ||
+            (req.kind >= WRX_CMD_COMMIT_BASE + 19000 && req.kind < WRX_CMD_COMMIT_BASE + 20000));
       const auto &expected = req.kind == WRX_CMD_WITHDRAW ? withdrawal : proposal;
       CHECK(std::equal(expected.begin(), expected.end(), req.data));
       CHECK(expires > now);
     }
-    reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
-                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED :
-                            req.kind >= WRX_CMD_CONFIRM_BASE ? WRX_CMD_CONFIRMED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+    reply = wrx_reply(req, now, req.kind, 19000U);
     return true;
   };
   auto clock = [&]() { return now; };
@@ -564,7 +590,8 @@ void test_wrx_command() {
   CHECK(!client.withdraw(first, withdrawal) && requests.size() == 3);
   CHECK(client.close() && !client.open() && !client.close() && requests.size() == 4);
 
-  const uint32_t confirm_kind = WRX_CMD_CONFIRM_BASE + 19000U;
+  const uint32_t confirm_kind = WRX_CMD_CONFIRM_BASE + 12000U;
+  const uint32_t commit_kind = WRX_CMD_COMMIT_BASE + 19000U;
   for (int fault = 0; fault < 9; ++fault) {
     WrxCommandClient release(exchange, clock);
     CHECK(release.open());
@@ -572,7 +599,9 @@ void test_wrx_command() {
     const auto decision = origin + 11000000;
     CHECK(release.receive({1, session, 22}, origin, true));
     now = decision;
-    CHECK(release.stage(origin, decision, proposal));
+    WrxStageReceipt stage, confirm;
+    CHECK(release.stage(origin, decision, proposal, &stage));
+    CHECK(stage.start_ns == decision && stage.end_ns == now && stage.age_us == 11000 && !stage.confirm_ns);
     now = origin + (fault == 1 ? 20000000 : 19000999);
     if (fault == 2) CHECK(release.withdraw(origin, withdrawal));
     auto bytes = proposal;
@@ -583,13 +612,19 @@ void test_wrx_command() {
     const auto count = requests.size();
     const auto when = fault == 4 ? origin + 18999999 : fault == 5 ? now + 1 : now;
     const bool ok = fault == 0 || fault == 8;
-    CHECK(release.confirm(origin + (fault == 6), decision + (fault == 7), when, bytes) == ok);
+    CHECK(release.confirm(origin + (fault == 6), decision + (fault == 7), when, stage.end_ns, bytes, &confirm) == ok);
     CHECK(requests.size() == count + ok);
     if (ok) {
-      CHECK(requests.back().kind == confirm_kind && requests.back().serial == 22);
-      CHECK(!release.confirm(origin, decision, now, bytes) && requests.size() == count + 1);
+      CHECK(requests.back().kind == WRX_CMD_CONFIRM_BASE + 11000U && requests.back().serial == 22);
+      CHECK(confirm.start_ns == when && confirm.end_ns == now && confirm.confirm_ns == when && confirm.age_us == 19000);
+      CHECK(!release.confirm(origin, decision, now, stage.end_ns, bytes) && requests.size() == count + 1);
       if (fault == 8) CHECK(release.withdraw(origin, withdrawal));
-      else CHECK(release.receive({1, session, 23}, ++now, true));
+      else {
+        ++now;
+        CHECK(release.commit(origin, decision, when, now, confirm.end_ns, bytes));
+        CHECK(requests.back().kind == commit_kind && requests.back().serial == 22);
+        CHECK(release.receive({1, session, 23}, ++now, true));
+      }
     }
     CHECK(release.close());
   }
@@ -614,14 +649,14 @@ void test_wrx_command() {
   CHECK(requests.size() == before);
   const auto stamp = ++now;  // strictly newer than the rejected replay
   bounds.receive({1, session, 110}, stamp, true);
-  now += 19999999;
+  now += 19999998;  // 1 ns exchange must still finish before the cutoff
   CHECK(bounds.stage(stamp, now, proposal) && requests.back().kind == 19999);
   CHECK(!bounds.withdraw(stamp - 1, withdrawal));
   CHECK(requests.back().kind == WRX_CMD_CLOSE && !bounds.withdraw(stamp, withdrawal));
 
   // A missing ACK could follow a successful operation. Never assume
   // acceptance, repeat the request or resume this session after a fault.
-  for (uint32_t fault_kind : {WRX_CMD_OPEN, 12000U, confirm_kind, WRX_CMD_WITHDRAW, WRX_CMD_CLOSE}) {
+  for (uint32_t fault_kind : {WRX_CMD_OPEN, 12000U, confirm_kind, commit_kind, WRX_CMD_WITHDRAW, WRX_CMD_CLOSE}) {
     for (int fault = 0; fault < 6; ++fault) {
       requests.clear();
       WrxCommandClient test([&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
@@ -639,11 +674,17 @@ void test_wrx_command() {
       const auto original = now;
       test.receive({1, session, 7}, original, true);
       now += 12000000;
-      CHECK(test.stage(original, now, proposal) == (fault_kind != WRX_CMD_OPEN && fault_kind != 12000U));
-      if (fault_kind == confirm_kind) {
-        const auto decision = now;
+      const auto decision = now;
+      WrxStageReceipt stage, confirm;
+      CHECK(test.stage(original, decision, proposal, &stage) == (fault_kind != WRX_CMD_OPEN && fault_kind != 12000U));
+      if (fault_kind == confirm_kind || fault_kind == commit_kind) {
         now += 7000000;
-        CHECK(!test.confirm(original, decision, now, proposal));
+        const auto confirmation = now;
+        CHECK(test.confirm(original, decision, confirmation, stage.end_ns, proposal, &confirm) == (fault_kind == commit_kind));
+        if (fault_kind == commit_kind) {
+          ++now;
+          CHECK(!test.commit(original, decision, confirmation, now, confirm.end_ns, proposal));
+        }
       }
       CHECK(test.withdraw(original, withdrawal) == (fault_kind == WRX_CMD_CLOSE));
       CHECK(!test.close() && !test.open());
@@ -699,6 +740,9 @@ void test_wrx_router() {
   std::vector<uint32_t> requests;
   uint32_t reject = UINT32_MAX;
   unsigned dropped = 0;
+  uint32_t stage_age = 12000, confirm_age = 19100;
+  int64_t stage_duration = 1;
+  bool legacy = false;
   Router router([&](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
     if (req.kind == WRX_CMD_OPEN) session = req.session;
     CHECK(session && req.session == session && now < expires);
@@ -711,9 +755,11 @@ void test_wrx_router() {
     if (req.kind == WRX_CMD_CLOSE && requests.size() >= 2 && requests[requests.size() - 2] == WRX_CMD_CLOSE) {
       CHECK(expires == stamp + 20000000);
     }
-    reply = {WRX_CMD_MAGIC, req.kind == WRX_CMD_OPEN ? WRX_CMD_OPENED :
-                            req.kind == WRX_CMD_CLOSE ? WRX_CMD_CLOSED :
-                            req.kind >= WRX_CMD_CONFIRM_BASE ? WRX_CMD_CONFIRMED : WRX_CMD_ACCEPTED, session, req.serial, {}};
+    reply = wrx_reply(req, now, stage_age, confirm_age);
+    if (req.kind == 11000U) {
+      now = now - 1 + stage_duration;
+      if (legacy) reply = {0x34585257U, WRX_CMD_ACCEPTED, req.session, req.serial, {}};
+    }
     if (req.kind == WRX_CMD_SKIP) {
       CHECK(req.serial == 6 && req.data[0] == 5 && expires == stamp + 20000000);
       for (int j = 1; j < 8; ++j) CHECK(!req.data[j]);
@@ -721,7 +767,10 @@ void test_wrx_router() {
     }
     return req.kind != reject;
   }, [&]() { return now; });
-  auto send = [&](const Data *payload, bool valid, int count = 0, int offset = 0, uint64_t confirmation = 0) {
+  WrxStageReceipt receipt;
+  std::function<bool(const WrxStageReceipt &)> publish;
+  auto send = [&](const Data *payload, bool valid, int count = 0, int offset = 0,
+                  uint64_t confirmation = 0, uint64_t commit = 0, uint64_t echo = UINT64_MAX) {
     MessageBuilder msg;
     auto evt = msg.initEvent();
     evt.setLogMonoTime(now + offset);
@@ -732,13 +781,17 @@ void test_wrx_router() {
       command.setCameraMonoTime(stamp);
       command.setDecisionMonoTime(stamp + 11000000);
       command.setConfirmMonoTime(confirmation);
+      command.setCommitMonoTime(commit);
+      command.setReceiptEndNs(echo != UINT64_MAX ? echo : confirmation ? receipt.end_ns : 0);
       command.setData(kj::arrayPtr(payload->data(), payload->size()));
     }
-    return router.consume(evt.asReader());
+    if (publish) return router.consume_and_publish(evt.asReader(), publish);
+    return router.consume(evt.asReader(), &receipt);
   };
   auto start = [&](bool grant = true) {
     CHECK(router.configure(false, false, {}, h) == State::UNAVAILABLE);
     requests.clear();
+    receipt = {};
     reject = UINT32_MAX;
     h.controls_allowed_sp_pkt = 0;
     CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
@@ -780,10 +833,10 @@ void test_wrx_router() {
       h.controls_allowed_sp_pkt = 0;
       CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
     }
-    if (i == 4) reject = WRX_CMD_CONFIRM_BASE + 19100;
+    if (i == 4) reject = WRX_CMD_CONFIRM_BASE + 12000;
     CHECK(send(i == 5 ? &withdrawal : &proposal, i != 6, 0, i == 7 ? -1 : 0, now));
     if (i == 0 || i == 8) {
-      CHECK(requests.back() == WRX_CMD_CONFIRM_BASE + 19100 && router.state() == State::READY);
+      CHECK(requests.back() == WRX_CMD_CONFIRM_BASE + 12000 && router.state() == State::READY);
       if (i == 0) {
         CHECK(send(&withdrawal, false) && requests.back() == WRX_CMD_WITHDRAW);
         router.stop();
@@ -799,12 +852,152 @@ void test_wrx_router() {
     CHECK(send(&proposal, true));
     now = stamp + 19100000;
     CHECK(send(&proposal, true, 0, 0, now) && router.state() == State::READY);
+    const auto when = receipt.confirm_ns;
+    now += 100000;
+    CHECK(send(&proposal, true, 0, 0, when, now) && requests.back() == WRX_CMD_COMMIT_BASE + 19100 && !receipt.end_ns);
     now += 1000000;
     const WrxBatch batch{1, session, i == 2 ? 7U : 6U, i == 1 ? 0U : i == 3 ? 4U : 5U};
     CHECK(router.receive(batch, now, i != 4) == (i == 0 ? stamp : 0));
     if (i < 2) CHECK(router.state() == State::READY);
     else fault();
   }
+
+  // Each exchange has a positive duration strictly below one ms. A
+  // previous-version reply or invalid measurement never produces a receipt.
+  static_assert(WRX_CMD_MAGIC == 0x35585257U);
+  for (int64_t duration : {-1, 0, 1000000}) {
+    start();
+    stage_duration = duration;
+    CHECK(send(&proposal, true) && !receipt.end_ns);
+    fault();
+  }
+  stage_duration = 1;
+  for (uint32_t age : {0U, 10999U, 20000U, UINT32_MAX}) {
+    start();
+    stage_age = age;
+    CHECK(send(&proposal, true) && !receipt.end_ns);
+    fault();
+  }
+  stage_age = 15000;
+  start();
+  legacy = true;
+  CHECK(send(&proposal, true) && !receipt.end_ns);
+  fault();
+  legacy = false;
+
+  // The board saw this camera 3 ms before the host batch. An early host
+  // wake only requests a measurement. No selection until a third vote.
+  auto stage = [&]() {
+    start();
+    CHECK(send(&proposal, true) && receipt.camera_ns == stamp && receipt.decision_ns == stamp + 11000000);
+    CHECK(!receipt.confirm_ns && receipt.age_us == stage_age && receipt.start_ns + 1 == receipt.end_ns);
+    CHECK(receipt.start_ns == stamp + 12000000 && now == receipt.end_ns);
+    now += 4000000;
+  };
+  auto preliminary = [&]() {
+    stage();
+    const auto when = now;
+    CHECK(send(&proposal, true, 0, 0, when));
+    CHECK(requests.back() == WRX_CMD_CONFIRM_BASE + stage_age);
+    CHECK(receipt.confirm_ns == when && receipt.age_us == confirm_age && receipt.end_ns == now);
+    CHECK(when < stamp + 19000000 && receipt.start_ns == when && receipt.end_ns == when + 1);
+    return when;
+  };
+  stage();
+  CHECK(send(&proposal, true, 0, 0, now - 1) && !receipt.end_ns);  // too early by one ns
+  fault();
+  stage();
+  CHECK(send(&proposal, true, 0, 0, now, 0, receipt.end_ns + 1) && !receipt.end_ns);
+  fault();
+  for (uint32_t age : {0U, 18999U, 20000U, UINT32_MAX}) {
+    stage();
+    confirm_age = age;
+    CHECK(send(&proposal, true, 0, 0, now) && !receipt.end_ns);
+    fault();
+  }
+  stage_age = 19500;
+  confirm_age = 19499;  // valid release range but earlier than STAGE
+  start();
+  CHECK(send(&proposal, true) && receipt.age_us == stage_age);
+  CHECK(send(&proposal, true, 0, 0, now) && !receipt.end_ns);
+  fault();
+  stage_age = 15000;
+  confirm_age = 19100;
+  preliminary();
+  CHECK(!router.receive({1, session, 6, 5}, ++now, true));  // no COMMIT
+  fault();
+
+  // Replay, mismatched origins, a lost receipt, stale publication or
+  // missing health cannot turn either intermediate ACK into authority.
+  enum class Error { MISSING, OLD, EARLY, FUTURE, CHANGED, ANGLE, DENIED, LATE, LATE_ACK, REPEAT };
+  for (auto error : {Error::MISSING, Error::OLD, Error::EARLY, Error::FUTURE, Error::CHANGED, Error::ANGLE,
+                     Error::DENIED, Error::LATE, Error::LATE_ACK, Error::REPEAT}) {
+    const auto when = preliminary();
+    ++now;
+    auto bytes = proposal;
+    if (error == Error::ANGLE) {
+      ++bytes[0];
+      ++bytes[5];
+    }
+    if (error == Error::DENIED) {
+      h.controls_allowed_sp_pkt = 0;
+      CHECK(router.configure(true, true, cp.asReader(), h) == State::READY);
+    }
+    if (error == Error::LATE || error == Error::LATE_ACK) now = when + 1000000 - (error == Error::LATE_ACK);
+    const auto echoed = error == Error::MISSING ? 0 : error == Error::OLD ? stamp + 12000001 : receipt.end_ns;
+    const auto vote = error == Error::EARLY ? receipt.end_ns : now + (error == Error::FUTURE);
+    CHECK(send(&bytes, true, 0, 0, when + (error == Error::CHANGED), vote, echoed) && !receipt.end_ns);
+    if (error == Error::REPEAT) {
+      CHECK(router.state() == State::READY && requests.back() == WRX_CMD_COMMIT_BASE + confirm_age);
+      CHECK(send(&proposal, true, 0, 0, when, vote, echoed));
+    }
+    CHECK(std::count(requests.begin(), requests.end(), WRX_CMD_COMMIT_BASE + confirm_age) ==
+          (error == Error::REPEAT || error == Error::LATE_ACK));
+    fault();
+  }
+
+  // Run the same send-thread path as pandad. No publish after COMMIT,
+  // no implicit consent, and no continuation after a local send failure.
+  int publications = 0;
+  bool delivered = true;
+  uint64_t latency = 0;
+  publish = [&](const WrxStageReceipt &r) {
+    ++publications;
+    MessageBuilder message;
+    auto event = message.initEvent();
+    event.setLogMonoTime(now);
+    r.write(event.initWrxStageReceipt());
+    const auto row = event.asReader().getWrxStageReceipt();
+    CHECK(row.getCameraMonoTime() == stamp && row.getDecisionMonoTime() == stamp + 11000000);
+    CHECK(row.getConfirmMonoTime() == r.confirm_ns && row.getSpiStartNs() == now - 1 && row.getSpiEndNs() == now);
+    CHECK(row.getAgeUs() == (r.confirm_ns ? confirm_age : stage_age));
+    receipt = r;
+    now += latency;
+    return delivered;
+  };
+  const auto published_confirmation = preliminary();
+  CHECK(publications == 2);
+  ++now;
+  CHECK(send(&proposal, true, 0, 0, published_confirmation, now) && publications == 2);
+  CHECK(requests.back() == WRX_CMD_COMMIT_BASE + confirm_age && router.receive({1, session, 6, 5}, ++now, true) == stamp);
+  router.stop();
+  for (bool after_stage : {false, true}) {
+    for (bool fail : {false, true}) {
+      delivered = true;
+      latency = 0;
+      start();
+      if (after_stage) {
+        CHECK(send(&proposal, true));
+        now += 4000000;
+      }
+      delivered = !fail;
+      latency = fail ? 0 : after_stage ? 1000000 : 8000000;
+      CHECK(send(&proposal, true, 0, 0, after_stage ? now : 0));
+      fault();
+    }
+  }
+  publish = {};
+  stage_age = 12000;
 
   // Only an authenticated short-slot receipt followed by a timely
   // application acknowledgement preserves the new camera binding.
@@ -857,7 +1050,10 @@ void test_wrx_router() {
         now = stamp + 12000000;
         CHECK(send(&proposal, true) && requests.back() == 11000);
         now = stamp + 19100000;
-        CHECK(send(&proposal, true, 0, 0, now) && requests.back() == WRX_CMD_CONFIRM_BASE + 19100);
+        CHECK(send(&proposal, true, 0, 0, now) && requests.back() == WRX_CMD_CONFIRM_BASE + 12000);
+        const auto when = receipt.confirm_ns;
+        now += 100000;
+        CHECK(send(&proposal, true, 0, 0, when, now) && requests.back() == WRX_CMD_COMMIT_BASE + 19100);
         now = stamp + 20000000;
         CHECK(router.receive({1, session, 7, 6}, now, true) == stamp);
         router.stop();
