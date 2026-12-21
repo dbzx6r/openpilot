@@ -14,6 +14,23 @@ from openpilot.sunnypilot.mads.tests import test_wrx_mads
 
 
 class TestWrxAlerts(unittest.TestCase):
+  def test_sensor_alert_after_reverse_does_not_claim_calibration(self):
+    events = test_wrx_mads.Events()
+    events.add(test_wrx_mads.EventName.vehicleSensorsInvalid)
+    et = test_wrx_mads.ET
+    cs = car.CarState.new_message(gearShifter="neutral", vehicleSensorsInvalid=True, canValid=True, vEgoRaw=1.03)
+    for fingerprint, transmission, wrx in (("SUBARU_WRX_2024", "manual", True), ("SUBARU_WRX_2024", "automatic", False),
+                                           ("SUBARU_FORESTER", "manual", False)):
+      with self.subTest(fingerprint=fingerprint, transmission=transmission):
+        cp = car.CarParams.new_message(carFingerprint=fingerprint, transmissionType=transmission)
+        permanent, refusal, disable = events.create_alerts([et.PERMANENT, et.NO_ENTRY, et.IMMEDIATE_DISABLE],
+                                                           [cp, cs, MagicMock(), False, 0, log.LongitudinalPersonality.standard])
+        text = "Gear or Direction Unverified" if wrx else "Vehicle Sensors Calibrating"
+        self.assertEqual(permanent.alert_text_1, text)
+        self.assertEqual(permanent.alert_text_2, "Manual Steering Required" if wrx else "Drive to Calibrate")
+        self.assertIn(text, (refusal.alert_text_1, refusal.alert_text_2))
+        self.assertIn("Vehicle Sensors Invalid", (disable.alert_text_1, disable.alert_text_2))
+
   def test_origin_times_across_suspend(self):
     # A two-second boot clock offset must not qualify the queued report
     # that predates main-on, or exclude the first genuinely new report.

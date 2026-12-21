@@ -4,7 +4,7 @@ import os
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.values import CAR, WRX_CARS
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
@@ -197,6 +197,19 @@ def longitudinal_maneuver_alert(CP: car.CarParams, CS: car.CarState, sm: messagi
 def personality_changed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   personality = str(personality).title()
   return NormalPermanentAlert(f"Driving Personality: {personality}", duration=1.5)
+
+
+def vehicle_sensors_invalid_alert(no_entry: bool) -> AlertCallbackType:
+  def func(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+    # On the manual WRX this event checks gear and wheel direction. It can
+    # occur while still rolling out of reverse with a calibrated camera.
+    if CP.carFingerprint == CAR.SUBARU_WRX_2024 and CP.transmissionType == car.CarParams.TransmissionType.manual:
+      text = "Gear or Direction Unverified"
+      return NoEntryAlert(text) if no_entry else NormalPermanentAlert(text, "Manual Steering Required")
+    text = "Vehicle Sensors Calibrating"
+    return NoEntryAlert(text) if no_entry else NormalPermanentAlert(text, "Drive to Calibrate")
+
+  return func
 
 
 def invalid_lkas_setting_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -829,8 +842,8 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventName.vehicleSensorsInvalid: {
     ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Vehicle Sensors Invalid"),
-    ET.PERMANENT: NormalPermanentAlert("Vehicle Sensors Calibrating", "Drive to Calibrate"),
-    ET.NO_ENTRY: NoEntryAlert("Vehicle Sensors Calibrating"),
+    ET.PERMANENT: vehicle_sensors_invalid_alert(no_entry=False),
+    ET.NO_ENTRY: vehicle_sensors_invalid_alert(no_entry=True),
   },
 
   EventName.personalityChanged: {
