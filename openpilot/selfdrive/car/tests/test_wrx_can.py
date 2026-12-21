@@ -526,7 +526,7 @@ class TestWrxCan(unittest.TestCase):
     # not the scheduled wakeup, establishes the final millisecond.
     k = 42_000_000_000
     for fault in ("clean", "drain", "drain_veto", "missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage", "lost_confirm", "repeated",
-                  "wrong_camera",
+                  "wrong_camera", "expiring_dm",
                   "wrong_decision", "early_board", "expired_board", "future_reply", "reversed", "duplicate", "other_confirm", "control", "dm", "can", "late"):
       with self.subTest(fault=fault):
         daemon, cs, cc = self.camera_session(k)
@@ -563,7 +563,8 @@ class TestWrxCan(unittest.TestCase):
           # Production drains without a zero-duration poll. Also retain
           # the polling path for callers without a raw CAN buffer.
           read_can = MagicMock(side_effect=[[], [b"veto"] if fault == "drain_veto" else []]) if fault.startswith("drain") else None
-          first = gate.check(stage, k + 11_000_000, k + 8_000_000, False, read_can)
+          dm_ns = confirm - 149_000_000 if fault == "expiring_dm" else k + 8_000_000
+          first = gate.check(stage, k + 11_000_000, dm_ns, False, read_can)
           if fault in ("missing", "stage_backlog", "old_stage", "bad_stage_age", "delayed_stage"):
             self.assertIsNone(first)
           else:

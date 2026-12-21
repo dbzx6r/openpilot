@@ -236,7 +236,11 @@ class WrxConfirmation:
       result = event.as_builder()
       result.wrxCommand.receiptEndNs = received
       now = time.monotonic_ns()
-      if (not 0 <= now - control_ns <= WRX_INPUT_TIMEOUT_NS or not 0 <= now - dm_ns <= WRX_INPUT_TIMEOUT_NS or
+      # Panda already received CONFIRM. Reserve its full remaining 1 ms
+      # lifetime plus one board timer tick so a sample cannot expire between
+      # COMMIT and selection, even if the successor crosses the nominal period.
+      input_budget = WRX_INPUT_TIMEOUT_NS - 1_001_000
+      if (not 0 <= now - control_ns <= input_budget or not 0 <= now - dm_ns <= input_budget or
           self.cc.receive(non_blocking=True) is not None or self.dm.receive(non_blocking=True) is not None or
           (read_can() if read_can is not None else self.poller.poll(0))):
         return None
