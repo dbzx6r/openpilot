@@ -14,9 +14,9 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 
 class TestWrxCan(unittest.TestCase):
   @staticmethod
-  def construct_daemon(ci, enabled=True):
+  def construct_daemon(ci, enabled=True, release=""):
     params = MagicMock()
-    params.get_bool.side_effect = lambda k: k == "Mads" or (enabled and k == "OpenpilotEnabledToggle")
+    params.get_bool.side_effect = lambda k: k in ("Mads", release) or (enabled and k == "OpenpilotEnabledToggle")
     params.get.side_effect = lambda k, **kw: 0 if k == "MadsSteeringMode" else None
     with (patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "Poller"), patch.object(card.messaging, "PubMaster"),
           patch.object(card.messaging, "SubMaster"), patch.object(card, "Params", return_value=params),
@@ -31,18 +31,33 @@ class TestWrxCan(unittest.TestCase):
     identity = (car, fp, car_helpers.VIN_UNKNOWN, fw, structs.CarParams.FingerprintSource.fw, True)
     batch = MagicMock()
     batch.can = [object()]
-    for replay, device, enabled in ((False, False, True), (True, True, True), (True, False, False), (True, False, True)):
-      with (self.subTest(replay=replay, device=device, enabled=enabled),
-            patch.object(card, "REPLAY", replay), patch.object(card, "COMMA_HARDWARE", device),
+    cases = [
+      # replay, model, system toggle, release parameter, simulation override, expected profile
+      (False, "", True, "", "", False),
+      (True, "mici", True, "", "", False),
+      (True, "", False, "", "", False),
+      (True, "", True, "", "", True),
+      (False, "mici", True, "", "", True),
+      (False, "mici", False, "", "", False),
+      (False, "tizi", True, "", "", False),
+      (False, "mici", True, "IsReleaseBranch", "", False),
+      (False, "mici", True, "IsReleaseSpBranch", "", False),
+    ]
+    for key in ("FAKESEND", "STARTED", "BOARDD_LOOPBACK", "PANDAD_MAXOUT", "BOARDD_SKIP_FW_CHECK"):
+      cases.append((False, "mici", True, "", key, False))
+    for replay, model, enabled, release, override, selected in cases:
+      with (self.subTest(replay=replay, model=model, enabled=enabled, release=release, override=override),
+            patch.object(card, "REPLAY", replay), patch.object(card, "COMMA_HARDWARE", bool(model)),
+            patch.object(card.HARDWARE, "get_device_type", return_value=model),
+            patch.dict(card.os.environ, {override: "0"} if override else {}, clear=True),
             patch.object(card.messaging, "recv_one_retry", return_value=batch),
             patch.object(card.sunnypilot_interfaces, "initialize_params", return_value=[]),
             patch.object(card.sunnypilot_interfaces, "setup_interfaces"),
             patch.object(car_helpers, "fingerprint", return_value=identity)):
-        daemon = self.construct_daemon(None, enabled)
-        selected = replay and not device and enabled
+        daemon = self.construct_daemon(None, enabled, release)
         self.assertEqual(daemon.CP.passive, not selected)
         self.assertEqual(daemon.wrx_monitor is not None, selected)
-        self.assertIsNone(daemon.wrx_confirmation)
+        self.assertEqual(daemon.wrx_confirmation is not None, selected and not replay)
         self.assertFalse(daemon.CP.openpilotLongitudinalControl)
         self.assertEqual(str(daemon.CP.safetyConfigs[0].safetyModel), "subaru" if selected else "noOutput")
         if selected:

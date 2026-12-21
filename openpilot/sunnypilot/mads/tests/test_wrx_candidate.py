@@ -11,6 +11,7 @@ from opendbc.safety.tests.test_wrx_candidate import candidate_interface, configu
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.wrx_confirmation import reconcile_wrx_selection
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake as Mode, set_alternative_experience
@@ -245,7 +246,7 @@ class TestWrxCandidate(unittest.TestCase):
           self.assertEqual(requested, event is None and extra is None)
           self.assertFalse(mads.wrx_pending or mads.wrx_main_request_ns)
 
-  def integrated_step(self, i, *, phase=0, signals=None, extra=None, blocked=False, **inputs):
+  def integrated_step(self, i, *, phase=0, signals=None, extra=None, blocked=False, timely=None, expect_pending=True, **inputs):
     # Packed CAN at 50 Hz, application at 100 Hz, health sampled at 10 Hz.
     # Both the Python parser and registered C hooks consume these bytes.
     stamp = (100 + i) * 10_000_000
@@ -259,6 +260,10 @@ class TestWrxCandidate(unittest.TestCase):
       pack = self.samples.pack
       with patch.object(self.samples, "pack", side_effect=lambda name, bus, data: pack(name, bus, data | (signals or {}).get(name, {}))):
         frames = self.samples.wrx_sample(i, **inputs)[1]
+      if timely is not None:
+        # Match the observed ordering at brake entry. The camera arrives
+        # before Brake_Status in the same carState batch.
+        frames.sort(key=lambda frame: frame[0] == 0x13C)
     self.camera = self.forwarded = None
     self.replaced = False
     for addr, data, bus in frames:
@@ -269,7 +274,11 @@ class TestWrxCandidate(unittest.TestCase):
         # Resolve the previous proposal against this actual camera packet,
         # before processing any later messages in the same carState batch.
         out = ls.ffi.new("CANPacket_t *")
-        self.replaced = dest == 0 and valid and lib.safety_wrx_dispatch(packet, out)
+        if timely is None:
+          self.replaced = dest == 0 and valid and lib.safety_wrx_dispatch(packet, out)
+        else:
+          self.replaced = dest == 0 and valid and lib.safety_wrx_dispatch_timed(packet, out, timely)
+          self.assertFalse(lib.safety_wrx_dispatch(packet, out), i)
         self.assertEqual(dest, 0, i)
         self.camera = data
         if self.replaced:
@@ -284,6 +293,17 @@ class TestWrxCandidate(unittest.TestCase):
       self.assertTrue(valid, (i, hex(addr), bus))
     cs, _ = self.ci.update([(stamp, frames)])
     self.assertTrue(cs.canValid, i)
+    if timely is not None and self.camera is not None:
+      # Synthesize pandad's selection receipt from the C dispatch result.
+      # No matching receipt means factory fallback, even at the right counter.
+      controller = self.ci.CC.wrx
+      batch = log.Event.new_message(valid=True, logMonoTime=stamp)
+      batch.init("can", len(frames))
+      for msg, (addr, data, bus) in zip(batch.can, frames, strict=True):
+        msg.address, msg.dat, msg.src = addr, data, bus
+      if self.replaced:
+        batch.wrxSelectedCameraMonoTime = controller.last_camera
+      reconcile_wrx_selection(controller, self.ci.CS.wrx_camera, [batch.to_bytes()])
     report = None
     if i == 0 or i % 10 == phase:
       report = stamp
@@ -295,7 +315,7 @@ class TestWrxCandidate(unittest.TestCase):
     self.assertFalse(cc.longActive)
     _, sends = self.ci.apply(cc, structs.CarControlSP(), stamp)
     self.assertEqual(len(sends), int(cc.latActive and self.awaiting), (i, cc.latActive))
-    self.awaiting = cc.latActive and i % 2 == 0
+    self.awaiting = cc.latActive and i % 2 == 0 and expect_pending
     for addr, data, bus in sends:
       self.assertEqual((addr, bus), (0x124, 0))
       packet = ls.make_CANPacket(addr, bus, data)
@@ -390,6 +410,32 @@ class TestWrxCandidate(unittest.TestCase):
           active = 20 <= i < 32 or (32 <= i < 56 and mode == Mode.REMAIN_ACTIVE) or (50 <= i < 56 and mode == Mode.PAUSE)
           self.assertEqual(cc.latActive, active, i)
           self.assertEqual(self.sd.mads.active, active, i)
+
+  def test_remain_brake_entry_selection(self):
+    # Standby MADS can continue steering through a brake press, but a
+    # missed camera at the press cannot turn into a fresh entry under brake.
+    for missed in (False, True):
+      with self.subTest(missed=missed):
+        self.start(mode=Mode.REMAIN_ACTIVE, unified=False)
+        for i in range(51):
+          braking = 32 <= i < 46
+          if i == 32:
+            self.assertIsNotNone(self.staged)
+            self.assertTrue(self.ci.CC.wrx.active)
+          cc = self.integrated_step(i, main=i >= 12, cancel=i in (12, 14), brake=braking,
+                                    timely=not (missed and i == 32), expect_pending=not (missed and braking))
+          self.assertFalse(cc.enabled or self.lib.get_controls_allowed(), i)
+          self.assertEqual(cc.latActive, i >= 20, i)
+          self.assertEqual(self.sd.mads.active, cc.latActive, i)
+          if i >= 20:
+            self.assertTrue(self.lib.get_controls_allowed_lateral(), i)
+          if i % 2 == 0:
+            self.assertEqual(self.replaced, i >= 22 and not (missed and 32 <= i < 48), i)
+          if braking:
+            self.assertTrue(self.sd.CS_prev.brakePressed, i)
+            self.assertEqual(self.ci.CC.wrx.active, not missed, i)
+            self.assertEqual(self.ci.CC.wrx.pending is not None, not missed and i % 2 == 0, i)
+            self.assertEqual(self.staged is not None, not missed and i % 2 == 1, i)
 
   def test_remain_after_interrupted_transfer(self):
     # On a simultaneous brake and ACC fall, a cached base grant alone

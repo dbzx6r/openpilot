@@ -8,7 +8,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
 
-from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.common.hardware import COMMA_HARDWARE, HARDWARE
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
@@ -66,6 +66,21 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
     sendcan.send(can_list_to_can_capnp(msgs, msgtype='sendcan'))
 
   return can_recv, can_send
+
+
+def _wrx_integration_platform() -> bool:
+  # Replay can identify the car on a PC, but cannot open a command session.
+  # The integration branch supports only the comma four in normal operation.
+  if REPLAY:
+    return not COMMA_HARDWARE
+  if not COMMA_HARDWARE or any(key in os.environ for key in (
+    "FAKESEND", "STARTED", "BOARDD_LOOPBACK", "PANDAD_MAXOUT", "BOARDD_SKIP_FW_CHECK",
+  )):
+    return False
+  try:
+    return HARDWARE.get_device_type() == "mici"
+  except OSError:
+    return False
 
 
 def _wrx_controller(ci: CarInterfaceBase) -> WrxController | None:
@@ -154,9 +169,9 @@ class Car:
 
       fixed_fingerprint = (self.params.get("CarPlatformBundle") or {}).get("platform", None)
       init_params_list_sp = sunnypilot_interfaces.initialize_params(self.params)
-      # Exercise normal firmware identification and MADS setup in PC replay.
-      # This capability is never read from a saved parameter or enabled on AGNOS.
-      if REPLAY and not COMMA_HARDWARE and not self.params.get_bool("IsReleaseBranch"):
+      # Request identification only. opendbc checks the exact manual firmware
+      # and pandad separately requires the matched Cuatro and both safety profiles.
+      if not is_release_sp and not self.params.get_bool("IsReleaseBranch") and _wrx_integration_platform():
         init_params_list_sp.append({"WrxAngleIntegration": "1"})
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
