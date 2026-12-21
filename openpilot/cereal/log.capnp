@@ -612,6 +612,13 @@ struct PandaState @0xa7649e2575e4591e {
     maxDecisionAgeUs @19 :UInt32;
     # Includes CAN delivery, both clock rates and SPI scheduling.
     maxReceiptDelayUs @20 :UInt32;
+    # Late replies retain slot synchronization. Board-fresh checks on
+    # those replies count only in delayedFresh, never in fresh.
+    delayedReplies @21 :UInt32;
+    delayedFresh @22 :UInt32;
+    dequeueSamples @23 :UInt32;
+    lastDequeueAgeUs @24 :UInt32;
+    pollAdvanceUs @25 :UInt32;
   }
 
   enum FaultStatus {

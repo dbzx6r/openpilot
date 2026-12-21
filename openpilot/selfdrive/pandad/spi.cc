@@ -230,10 +230,11 @@ static uint32_t random_id() {
 }
 
 std::optional<bool> PandaSpiHandle::observe(wrx_obs_wire_t request, wrx_obs_wire_t &reply) {
-  // Never enter the CAN transmitter's indefinite NACK retry loop. Give a
-  // single metadata exchange at most one tenth of a pandad tick to poll.
+  // Send once within the usual 1 ms. Only a read-only interval check
+  // can finish clocking out an already submitted reply in the next ms.
   const int ret = spi_transfer(WRX_OBS_ENDPOINT, random_id(), reinterpret_cast<uint8_t *>(&request), sizeof(request),
-                               reinterpret_cast<uint8_t *>(&reply), sizeof(reply), millis_since_boot() + 1.0);
+                               reinterpret_cast<uint8_t *>(&reply), sizeof(reply), millis_since_boot() + 1.0,
+                               false, nullptr, request.kind == WRX_OBS_INTERVAL_CHECK);
   if (ret == SpiError::BUSY) return std::nullopt;
   return ret == static_cast<int>(sizeof(reply));
 }
@@ -379,7 +380,8 @@ int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once, bool *retried) {
 // One request and its response. Resends until the panda got the request and we got its response,
 // or the deadline. Every transfer either sees all of what the panda queued from its first byte, or
 // nothing it can mistake for a response. Returns the response length, or a negative SpiError
-int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once, bool *retried) {
+int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once,
+                                 bool *retried, bool interval_check) {
   static const auto poll = [] {
     std::array<uint8_t, SPI_BUF_SIZE> p;
     p.fill(SPI_POLL);
@@ -391,6 +393,17 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
   LockEx lock(spi_fd, hw_lock, exact, command ? deadline : 0., command && endpoint != 0);
   if (!lock.locked) return SpiError::BUSY;
   if (command) deadline = std::min(deadline, millis_since_boot() + 1.0);
+
+  const bool observation = endpoint == WRX_OBS_ENDPOINT;
+  const double poll_deadline = deadline + ((observation && interval_check && !command) ? 1.0 : 0.0);
+  unsigned int polls = 0;
+  auto timeout = [&](const char *phase) {
+    if (observation) {
+      SPILOG(LOGW, "WRX observer SPI timeout (%s, polls=%u, elapsed=%.3f ms)", phase, polls,
+             1.0 + millis_since_boot() - deadline);
+    }
+    return SpiError::ACK_TIMEOUT;
+  };
 
   // the response is always read in one transfer of rx_len
   const uint32_t rx_len = sizeof(spi_resp_header) + max_rx_len + SPI_CRC_SIZE;
@@ -408,7 +421,7 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
 
   auto xfer = [&](const uint8_t *tx, uint32_t len) {
     spi_ioc_transfer t = {.tx_buf = (uint64_t)tx, .rx_buf = (uint64_t)rx_buf, .len = len};
-    int ret = lltransfer(t, command, retried);
+    int ret = lltransfer(t, exact, retried);
     if (retried && ret != static_cast<int>(len)) *retried = true;
     if (ret < 0) {
       SPILOG(LOGE, "SPI: transfer failed");
@@ -429,7 +442,7 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
     // a failed transfer is sent again like any other, keeping the bus, so nothing can run in between
     // A partial transfer can leave a previously valid header or checksum
     // in rx_buf. Abort the private exchange on either incomplete phase.
-    if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
+    if (exact && millis_since_boot() >= deadline) return timeout("before request");
     const int sent = xfer(tx_buf, req_len + SPI_CRC_SIZE);
     if (exact && sent != static_cast<int>(req_len + SPI_CRC_SIZE)) return SpiError::INCOMPLETE;
     if (sent >= 0 && rx_buf[0] == SPI_SLAVE_READY) {
@@ -438,10 +451,11 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
       do {
         // Poll completion can release an accepted COMMIT. Never begin
         // that poll after a stalled request has spent the host budget.
-        if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
+        if (exact && millis_since_boot() >= poll_deadline) return timeout("before poll");
+        if (observation) ++polls;
         const int received = xfer(poll.data(), rx_len);
         if (exact && received != static_cast<int>(rx_len)) return SpiError::INCOMPLETE;
-        if (command && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
+        if (exact && millis_since_boot() >= poll_deadline) return timeout("after poll");
         if (received < 0) {
           break;
         }
@@ -455,7 +469,7 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
         memcpy(&resp, rx_buf, sizeof(resp));
         const bool response = resp.status == SPI_ACK || resp.status == SPI_NACK;
         const bool valid = response && resp.len <= max_rx_len && check_crc(rx_buf, sizeof(resp) + resp.len);
-        if (command && response && !valid) return SpiError::INCOMPLETE;
+        if (exact && response && !valid) return SpiError::INCOMPLETE;
         if (valid) {
           // otherwise it's the response to an old request, and we send ours again
           if (resp.id == header.id) {
@@ -471,14 +485,20 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
           alive = millis_since_boot();
           break;
         }
+        // A passive check consumes a serial and the previous slot.
+        // Wait only on idle filler. Never submit it again to recover.
+        if (observation && !std::all_of(rx_buf, rx_buf + rx_len, [](uint8_t b) { return b == SPI_IDLE; })) {
+          return SpiError::INCOMPLETE;
+        }
         // All-idle polls are an ordinary wait for this same response.
         // Discard timing after a damaged reply, even if a later poll succeeds.
         if (retried && !*retried && !std::all_of(rx_buf, rx_buf + rx_len, [](uint8_t b) { return b == SPI_IDLE; })) {
           *retried = true;
         }
-      } while (millis_since_boot() < std::min(deadline, alive + SPI_SILENT_TIMEOUT));
+      } while (millis_since_boot() < std::min(poll_deadline, alive + SPI_SILENT_TIMEOUT));
     }
 
+    if (observation) return timeout(polls ? "missing matching response" : "request not ready");
     // Another submission of this ID may retrieve a cached reply.
     if (retried) *retried = true;
     // A command can poll for its own response but never resubmit.

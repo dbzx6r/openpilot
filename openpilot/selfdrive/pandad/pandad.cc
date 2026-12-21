@@ -123,7 +123,7 @@ bool can_recv(Panda *panda, PubMaster *pm, WrxProbe &probe, WrxCommandRouter &co
     MessageBuilder msg;
     auto evt = msg.initEvent();
     evt.setValid(valid);
-    probe.receive(batch, evt.getLogMonoTime(), valid);
+    probe.receive(batch, evt.getLogMonoTime(), valid, read_start);
     uint64_t skipped = 0;
     const auto selected = commands.receive(batch, evt.getLogMonoTime(), valid, &skipped, schedule, read_start);
     if (selected) evt.setWrxSelectedCameraMonoTime(selected);
@@ -546,7 +546,8 @@ void pandad_run(Panda *panda) {
     // Keep every CAN, peripheral and health update on the same frame.
     // Only a calibrated, matched WRX session replaces the integer-ms
     // sleep. Neither a timestamp nor a safety deadline is adjusted.
-    const uint64_t next = commands.poll_deadline(schedule, read_start);
+    uint64_t next = commands.poll_deadline(schedule, read_start);
+    if (!next && passive_wrx) next = probe.poll_deadline(read_start);
     if (next) {
       rk.monitorTime();
       const auto now = nanos_since_boot();

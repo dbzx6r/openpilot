@@ -37,6 +37,7 @@ public:
   }
 
   bool active() const { return next_ || advance_; }
+  uint32_t advance_us() const { return static_cast<uint32_t>((PERIOD / 2 - budget_) / 1000U); }
 
   void freeze() {
     frozen_ = true;

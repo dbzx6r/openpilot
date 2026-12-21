@@ -1,5 +1,6 @@
 #include <array>
 #include <climits>
+#include <thread>
 #include <tuple>
 
 #include "common/tests/native_test.h"
@@ -440,7 +441,7 @@ void test_wrx_probe() {
   WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
     CHECK(q.magic == WRX_OBS_MAGIC && q.session && !q.reserved);
     r = q;
-    if (q.kind == WRX_OBS_OPEN) {
+    if (q.kind == (opens < 2 ? WRX_OBS_OPEN : WRX_OBS_OPEN_TIMING)) {
       CHECK(!q.serial && !q.age_us);
       session = q.session;
       r.kind = WRX_OBS_OPENED;
@@ -582,7 +583,7 @@ void test_wrx_probe() {
 
   int attempts = 0;
   WrxProbe unsupported([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
-    CHECK(q.kind == WRX_OBS_OPEN);
+    CHECK(q.kind == WRX_OBS_OPEN_TIMING);
     ++attempts;
     r = q;
     r.kind = WRX_OBS_REJECTED;
@@ -590,6 +591,105 @@ void test_wrx_probe() {
   });
   for (int i = 0; i < 10; ++i) unsupported.configure(true, true, h);
   CHECK(!unsupported.active() && attempts == 1);
+}
+
+void test_wrx_passive_phase() {
+  health_t h = {};
+  h.safety_mode_pkt = static_cast<uint8_t>(cereal::CarParams::SafetyModel::NO_OUTPUT);
+  uint64_t session = 0, now = 1000000000ULL, latency = 0;
+  std::function<void()> during_exchange;
+  uint32_t slot = WRX_OBS_SLOT_NONE;
+  WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
+    r = q;
+    if (q.kind == WRX_OBS_OPEN_TIMING) {
+      session = q.session;
+      r.kind = WRX_OBS_OPENED;
+    } else if (q.kind == WRX_OBS_CLOSE) {
+      r.kind = WRX_OBS_CLOSED;
+    } else {
+      CHECK(q.kind == WRX_OBS_INTERVAL_CHECK);
+      if (during_exchange) during_exchange();
+      now += latency;
+      r.kind = WRX_OBS_FRESH;
+      r.age_us = 15000;
+      r.reserved = slot;
+      if (slot == WRX_OBS_SLOT_IN_TIME) r.reserved |= 20000U << 16;
+    }
+    return true;
+  }, [&]() { return now; });
+  probe.configure(true, true, h);
+  CHECK(probe.active());
+  auto frame = [&](uint64_t id, uint64_t serial, std::optional<uint32_t> age) {
+    WrxBatch batch{1, id, serial};
+    batch.camera_age_us = age;
+    const auto start = now;
+    now += 500000;
+    probe.receive(batch, now, true, start);
+    const auto next = probe.poll_deadline(start);
+    now = next ? next : start + 10000000;
+    return next ? next - start : 0;
+  };
+  CHECK(!frame(session, 1, 8000));
+  CHECK(!frame(session ^ 1, 2, 8000));
+  CHECK(!frame(session, 2, 8000));
+  CHECK(!frame(session, 3, std::nullopt));
+  CHECK(!frame(session, 4, 8000));
+  CHECK(!frame(session, 5, 10000));
+  CHECK(!frame(session, 6, 8000));
+  for (int i = 7; i < 12; ++i) CHECK(frame(session, i, 8000) == 9000000);
+  CHECK(frame(session, 12, 8000) == 10000000);
+  MessageBuilder msg;
+  auto ps = msg.initEvent().initPandaStates(1)[0];
+  probe.publish(ps);
+  CHECK(ps.getWrxObservation().getPollAdvanceUs() == 5000);
+  CHECK(ps.getWrxObservation().getLastDequeueAgeUs() == 8000);
+  CHECK(ps.getWrxObservation().getDequeueSamples() == 10);
+  CHECK(!ps.getWrxObservation().getChecks());
+
+  auto observe = [&](uint64_t serial, uint64_t elapsed, uint32_t previous) {
+    now += 20000000;
+    const auto stamp = now;
+    probe.receive({1, session, serial}, stamp, true);
+    MessageBuilder shadow_msg;
+    auto event = shadow_msg.initEvent();
+    auto shadow = event.initCarStateSP().initWrxShadow();
+    shadow.setVersion(3);
+    shadow.setProbeBatchTime(stamp);
+    shadow.setCanMonoTime(stamp + 1);
+    shadow.setObservedBootTime(stamp + 11000000);
+    now += 12000000;
+    latency = elapsed;
+    slot = previous;
+    probe.observe(event.asReader(), now);
+    probe.publish(ps);
+    return ps.getWrxObservation();
+  };
+  // Simulate a worker holding the session lock during an interval
+  // exchange. The CAN thread must retain the adjusted polling phase.
+  uint64_t wake = 0;
+  during_exchange = [&]() {
+    std::thread receiver([&]() { wake = probe.poll_deadline(now); });
+    receiver.join();
+  };
+  auto late = observe(13, 1000000, WRX_OBS_SLOT_NONE);
+  during_exchange = {};
+  CHECK(wake == now - latency + 10000000ULL);
+  CHECK(late.getActive() && late.getDelayedReplies() == 1 && late.getDelayedFresh() == 1);
+  CHECK(!late.getFresh() && !late.getSlotInTime() && !late.getErrors());
+  auto prompt = observe(14, 999999, WRX_OBS_SLOT_IN_TIME);
+  CHECK(prompt.getFresh() == 1 && !prompt.getSlotInTime());
+  CHECK(!observe(15, 1100000, WRX_OBS_SLOT_IN_TIME).getSlotInTime());
+  CHECK(!observe(16, 500000, WRX_OBS_SLOT_IN_TIME).getSlotInTime());
+  auto good = observe(17, 500000, WRX_OBS_SLOT_IN_TIME);
+  CHECK(good.getChecks() == 5 && good.getFresh() == 3 && good.getSlotInTime() == 1);
+  CHECK(observe(18, 1000000, WRX_OBS_SLOT_INVALID).getSlotInvalid() == 1);
+  CHECK(observe(19, 1000000, WRX_OBS_SLOT_NONE).getErrors() == 1);
+  CHECK(!probe.active() && !probe.poll_deadline(now));
+  probe.configure(false, false, h);
+  probe.configure(true, true, h);
+  CHECK(!frame(session, 1, 8000));
+  probe.publish(ps);
+  CHECK(!ps.getWrxObservation().getPollAdvanceUs() && !ps.getWrxObservation().getDelayedReplies());
 }
 
 void test_wrx_probe_cleanup() {
@@ -602,7 +702,7 @@ void test_wrx_probe_cleanup() {
   bool drop = false;
   WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
     r = q;
-    if (q.kind == WRX_OBS_OPEN) {
+    if (q.kind == WRX_OBS_OPEN_TIMING) {
       CHECK(!board_session && q.session);
       board_session = q.session;
       if (++opens == 1) return false;  // board opened, host lost the response
@@ -691,7 +791,7 @@ void test_wrx_probe_metadata() {
   uint64_t session = 0;
   WrxProbe probe([&](wrx_obs_wire_t q, wrx_obs_wire_t &r) -> std::optional<bool> {
     r = q;
-    if (q.kind == WRX_OBS_OPEN) {
+    if (q.kind == WRX_OBS_OPEN_TIMING) {
       session = q.session;
       ++opens;
       r.kind = WRX_OBS_OPENED;
@@ -1469,6 +1569,7 @@ void test_can_protocol() {
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_timing();
   PandaTest(1, cereal::PandaState::PandaType::CUATRO).test_wrx_delivery();
   test_wrx_probe();
+  test_wrx_passive_phase();
   test_wrx_probe_cleanup();
   test_wrx_probe_metadata();
   for (auto hw_type : {cereal::PandaState::PandaType::DOS, cereal::PandaState::PandaType::RED_PANDA}) {

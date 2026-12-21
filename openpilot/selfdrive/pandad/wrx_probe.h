@@ -10,13 +10,16 @@
 #include "common/swaglog.h"
 #include "common/timing.h"
 #include "selfdrive/pandad/panda.h"
+#include "selfdrive/pandad/wrx_can_schedule.h"
 
 // Read-only latency observation. No reference to a CAN sender, heartbeat,
 // relay, controller or safety setter. All session state stays in pandad.
 class WrxProbe {
 public:
   using Exchange = std::function<std::optional<bool>(wrx_obs_wire_t, wrx_obs_wire_t &)>;
-  explicit WrxProbe(Exchange exchange) : exchange_(std::move(exchange)) {}
+  using Clock = std::function<uint64_t()>;
+  explicit WrxProbe(Exchange exchange, Clock clock = nanos_since_boot)
+      : exchange_(std::move(exchange)), clock_(std::move(clock)) {}
 
   static bool profile(cereal::CarParams::Reader cp) {
     const auto configs = cp.getSafetyConfigs();
@@ -51,7 +54,8 @@ public:
     if (attempted_) return;
     attempted_ = true;
     counts_ = {};
-    slot_pending_ = false;
+    slot_pending_ = delayed_slot_ = false;
+    schedule_ = {};
     mode_ = mode;
     serial_ = last_camera_time_ = 0;
     uint64_t id = 0;
@@ -61,7 +65,8 @@ public:
     }
     session_ = id;
     shadow_time_ = nanos_since_boot();
-    auto reply = request(WRX_OBS_OPEN, 0);
+    // Only the matched no-output observer opts in to H7 dequeue ages.
+    auto reply = request(mode == cereal::CarParams::SafetyModel::NO_OUTPUT ? WRX_OBS_OPEN_TIMING : WRX_OBS_OPEN, 0);
     if (!reply || reply->kind != WRX_OBS_OPENED || reply->age_us != 0) {
       if (reply) record_error("unexpected OPEN reply");
       // A lost or corrupt response can follow a successful board OPEN.
@@ -85,7 +90,18 @@ public:
     close();
   }
 
-  void receive(const WrxBatch &batch, uint64_t stamp, bool valid) {
+  // Only the CAN thread configures, updates and reads schedule_. If
+  // the worker is exchanging a reply, keep the previously learned phase
+  // instead of sleeping back to RateKeeper's original wake time. A
+  // concurrent close can affect at most this sleep, never the next check.
+  uint64_t poll_deadline(uint64_t start) {
+    if (!schedule_.active()) return 0;
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (lock.owns_lock() && !session_) return 0;
+    return schedule_.deadline(start, clock_());
+  }
+
+  void receive(const WrxBatch &batch, uint64_t stamp, bool valid, uint64_t read_start = 0) {
     std::lock_guard lock(mutex_);
     if (!session_) return;
     if (!valid || !stamp) {
@@ -99,6 +115,16 @@ public:
     if (batch.cameras == 1 && stamp > last_camera_time_ && batch.session == session_ && batch.serial > serial_) {
       ++counts_.tagged;
       batch_time_ = stamp;
+      if (mode_ == cereal::CarParams::SafetyModel::NO_OUTPUT && read_start && read_start < stamp &&
+          !batch.selected_serial && !batch.skipped_serial && batch.camera_age_us && *batch.camera_age_us < 10000U) {
+        schedule_.observe(session_, batch.serial, batch.camera_age_us, stamp - read_start);
+        ++counts_.dequeue_samples;
+        counts_.last_dequeue_age = *batch.camera_age_us;
+      } else {
+        schedule_.observe(session_, 0, std::nullopt, 0);
+      }
+    } else {
+      schedule_.observe(session_, 0, std::nullopt, 0);
     }
     // Do not reinterpret an ambiguous batch as a new observation on replay.
     last_camera_time_ = std::max(last_camera_time_, stamp);
@@ -149,11 +175,17 @@ public:
       return;
     }
     batch_time_ = 0;  // consume before attempting SPI, including busy/error
+    const uint64_t start = clock_();
     auto reply = request(WRX_OBS_INTERVAL_CHECK, serial_, static_cast<uint32_t>(age_us));
+    const uint64_t end = clock_();
     if (!reply) {
       if (!busy_) close();
       return;
     }
+    // A delayed ACK keeps the protocol synchronized, but neither the
+    // check nor its eventual completion can qualify for preflight.
+    const bool delayed = end < start || end - start >= 1000000ULL;
+    if (delayed) ++counts_.delayed_replies;
     // A previous completion can be reported once and only after a
     // fresh check. A skipped SPI exchange leaves it outstanding.
     const uint32_t slot = reply->reserved & 0xffffU;
@@ -170,11 +202,15 @@ public:
       return;
     }
     if (reply->kind == WRX_OBS_FRESH && reply->age_us >= age_us && reply->age_us < 20000U) {
-      ++counts_.fresh;
-      const uint32_t delay = reply->age_us - static_cast<uint32_t>(age_us);
-      counts_.max_receipt_delay = std::max(counts_.max_receipt_delay, delay);
-      counts_.min_age = counts_.min_age ? std::min(counts_.min_age, reply->age_us) : reply->age_us;
-      counts_.max_age = std::max(counts_.max_age, reply->age_us);
+      if (delayed) {
+        ++counts_.delayed_fresh;
+      } else {
+        ++counts_.fresh;
+        const uint32_t delay = reply->age_us - static_cast<uint32_t>(age_us);
+        counts_.max_receipt_delay = std::max(counts_.max_receipt_delay, delay);
+        counts_.min_age = counts_.min_age ? std::min(counts_.min_age, reply->age_us) : reply->age_us;
+        counts_.max_age = std::max(counts_.max_age, reply->age_us);
+      }
     } else if (reply->kind == WRX_OBS_EXPIRED) {
       ++counts_.expired;
     } else if (reply->kind == WRX_OBS_REJECTED) {
@@ -194,7 +230,8 @@ public:
       counts_.max_interval = std::max(counts_.max_interval, interval);
       counts_.max_decision_age = std::max(counts_.max_decision_age, interval - previous_offset_us_);
     }
-    if (slot == WRX_OBS_SLOT_IN_TIME) ++counts_.slot_in_time;
+    if (slot == WRX_OBS_SLOT_IN_TIME && !delayed_slot_ && !delayed) ++counts_.slot_in_time;
+    delayed_slot_ = delayed && slot_pending_;
     if (slot == WRX_OBS_SLOT_EXPIRED) ++counts_.slot_expired;
     if (slot == WRX_OBS_SLOT_INVALID) ++counts_.slot_invalid;
     previous_offset_us_ = static_cast<uint32_t>(age_us);
@@ -225,6 +262,11 @@ public:
     out.setMaxCameraIntervalUs(counts_.max_interval);
     out.setMaxDecisionAgeUs(counts_.max_decision_age);
     out.setMaxReceiptDelayUs(counts_.max_receipt_delay);
+    out.setDelayedReplies(counts_.delayed_replies);
+    out.setDelayedFresh(counts_.delayed_fresh);
+    out.setDequeueSamples(counts_.dequeue_samples);
+    out.setLastDequeueAgeUs(counts_.last_dequeue_age);
+    out.setPollAdvanceUs(schedule_.advance_us());
   }
 
 private:
@@ -273,6 +315,9 @@ private:
   }
 
   Exchange exchange_;
+  Clock clock_;
+  WrxCanSchedule schedule_;
+  bool delayed_slot_ = false;
   std::mutex mutex_;
   cereal::CarParams::SafetyModel mode_ = cereal::CarParams::SafetyModel::NO_OUTPUT;
   bool attempted_ = false, busy_ = false, slot_pending_ = false;
@@ -283,6 +328,7 @@ private:
   uint64_t session_ = 0, closing_id_ = 0, serial_ = 0, batch_time_ = 0, last_camera_time_ = 0;
   struct {
     uint32_t cameras, tagged, checks, fresh, expired, rejected, missed, unmatched, busy, errors;
+    uint32_t delayed_replies, delayed_fresh, dequeue_samples, last_dequeue_age;
     uint32_t last_age, min_age, max_age;
     uint32_t slot_in_time, slot_expired, slot_invalid;
     uint32_t min_interval, max_interval, max_decision_age, max_receipt_delay;
