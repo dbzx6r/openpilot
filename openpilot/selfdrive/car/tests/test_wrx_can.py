@@ -14,10 +14,10 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 
 class TestWrxCan(unittest.TestCase):
   @staticmethod
-  def construct_daemon(ci, enabled=True, release=""):
+  def construct_daemon(ci, enabled=True, release="", session=None):
     params = MagicMock()
     params.get_bool.side_effect = lambda k: k in ("Mads", release) or (enabled and k == "OpenpilotEnabledToggle")
-    params.get.side_effect = lambda k, **kw: 0 if k == "MadsSteeringMode" else None
+    params.get.side_effect = lambda k, **kw: {"MadsSteeringMode": 0, "WrxTestSession": session}.get(k)
     with (patch.object(card.messaging, "sub_sock"), patch.object(card.messaging, "Poller"), patch.object(card.messaging, "PubMaster"),
           patch.object(card.messaging, "SubMaster"), patch.object(card, "Params", return_value=params),
           patch.object(card, "Ratekeeper"), patch.object(card, "VCruiseHelper")):
@@ -45,8 +45,11 @@ class TestWrxCan(unittest.TestCase):
     ]
     for key in ("FAKESEND", "STARTED", "BOARDD_LOOPBACK", "PANDAD_MAXOUT", "BOARDD_SKIP_FW_CHECK"):
       cases.append((False, "mici", True, "", key, False))
-    for replay, model, enabled, release, override, selected in cases:
-      with (self.subTest(replay=replay, model=model, enabled=enabled, release=release, override=override),
+    cases = [(*case, None if case[0] else "123456") for case in cases]
+    for invalid in (None, "", "0", "01", "-1", "1 ", "18446744073709551616", b"1", True):
+      cases.append((False, "mici", True, "", "", False, invalid))
+    for replay, model, enabled, release, override, selected, session in cases:
+      with (self.subTest(replay=replay, model=model, enabled=enabled, release=release, override=override, session=session),
             patch.object(card, "REPLAY", replay), patch.object(card, "COMMA_HARDWARE", bool(model)),
             patch.object(card.HARDWARE, "get_device_type", return_value=model),
             patch.dict(card.os.environ, {override: "0"} if override else {}, clear=True),
@@ -54,7 +57,7 @@ class TestWrxCan(unittest.TestCase):
             patch.object(card.sunnypilot_interfaces, "initialize_params", return_value=[]),
             patch.object(card.sunnypilot_interfaces, "setup_interfaces"),
             patch.object(car_helpers, "fingerprint", return_value=identity)):
-        daemon = self.construct_daemon(None, enabled, release)
+        daemon = self.construct_daemon(None, enabled, release, session)
         self.assertEqual(daemon.CP.passive, not selected)
         self.assertEqual(daemon.wrx_monitor is not None, selected)
         self.assertEqual(daemon.wrx_confirmation is not None, selected and not replay)
@@ -67,6 +70,16 @@ class TestWrxCan(unittest.TestCase):
           self.assertEqual(daemon.CP_SP.safetyParam, 6)
           self.assertEqual(daemon.CP.alternativeExperience, card.AE.ENABLE_MADS)
           self.assertIsNone(daemon.wrx_shadow)
+        if model == "mici" and not replay and session is None:
+          self.assertTrue(card.is_wrx_diagnostic(daemon.CP))
+          self.assertIsNotNone(daemon.wrx_shadow)
+          daemon.sm.frame = 0
+          daemon.rk.remaining = 0.
+          daemon.sm.all_checks.return_value = False
+          daemon.state_publish(structs.CarState(), custom.CarStateSP.new_message(), None)
+          daemon.params.put_bool.assert_any_call("ControlsReady", True, block=True)
+          self.assertEqual([c.args[0] for c in daemon.pm.send.call_args_list],
+                           ["carParams", "carOutput", "carState", "carParamsSP", "carStateSP"])
 
   def test_candidate_startup_respects_system_toggle(self):
     for enabled in (True, False):

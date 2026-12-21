@@ -1,0 +1,181 @@
+import time
+import unittest
+from unittest.mock import MagicMock
+
+from opendbc.car.structs import car
+from opendbc.car.subaru.values import WRX_INPUT_TIMEOUT_NS
+from openpilot.cereal import custom, log
+from openpilot.sunnypilot.mads.wrx_test_drive import WrxTestDrive
+
+
+class Messages(dict):
+  def __init__(self):
+    super().__init__(
+      deviceState=log.DeviceState.new_message(),
+      carParams=car.CarParams.new_message(carFingerprint="SUBARU_WRX_2024", transmissionType="manual", fingerprintSource="fw",
+                                          carFw=[{}], passive=True, dashcamOnly=True, safetyConfigs=[{"safetyModel": "noOutput"}]),
+      pandaStates=[log.PandaState.new_message(pandaType="cuatro", harnessStatus="normal", safetyModel="noOutput", uptime=20)],
+      carStateSP=custom.CarStateSP.new_message())
+    self.updated = dict.fromkeys(self, True)
+    self.valid = dict.fromkeys(self, True)
+    self.logMonoTime = dict.fromkeys(self, time.monotonic_ns())
+
+
+class Drive:
+  def __init__(self):
+    self.sm = Messages()
+    self.ps = self.sm["pandaStates"][0]
+    self.obs = self.ps.wrxObservation
+    self.row = self.sm["carStateSP"].init("wrxShadow")
+    self.row.version = 3
+    self.row.monitoringValid = self.row.modelValid = self.row.calibrated = self.row.pandaNoOutput = self.row.pandaFresh = True
+    self.row.reason = "mainOff"
+    self.data = {"OpenpilotEnabledToggle": True, "Mads": True, "MadsMainCruiseAllowed": True}
+    self.params = MagicMock()
+    self.params.get_bool.side_effect = lambda key: bool(self.data.get(key))
+    self.params.put_bool.side_effect = self.params.put.side_effect = lambda k, v, block: self.data.update({k: v})
+    self.params.remove.side_effect = lambda key: self.data.pop(key, None)
+    self.manager = WrxTestDrive(self.params)
+    self.started = self.ignition = False
+    self.delay = 0
+
+  def tick(self, started, ignition, count=0):
+    ds = self.sm["deviceState"]
+    ds.started = started
+    if not started:
+      ds.startedMonoTime = 0
+    elif not self.started:
+      ds.startedMonoTime = time.monotonic_ns()
+      self.sm.logMonoTime["carParams"] = ds.startedMonoTime
+    self.sm.logMonoTime["pandaStates"] = time.clock_gettime_ns(time.CLOCK_BOOTTIME) - self.delay
+    self.sm.logMonoTime["carStateSP"] = time.monotonic_ns()
+    self.ps.ignitionLine = ignition
+    self.obs.active = bool(count)
+    if count:
+      self.obs.fresh = self.obs.slotInTime = self.obs.checks = self.obs.tagged = count
+    self.manager.update(self.sm, self.started, self.ignition)
+    self.started, self.ignition = started, ignition
+    return ds.startedMonoTime
+
+  def diagnostics(self):
+    self.tick(False, False)
+    self.tick(True, True, 10)
+    self.tick(True, True, 20)
+
+  def park(self, request=False):
+    self.diagnostics()
+    self.tick(True, False)
+    self.tick(False, False)
+    if request:
+      self.data["WrxTestRequested"] = True
+      self.tick(False, False)
+
+
+class TestWrxTestDrive(unittest.TestCase):
+  def test_default_and_one_ignition(self):
+    for delayed in (False, True):
+      for request in (False, True):
+        d = Drive()
+        d.park(request)
+        self.assertTrue(d.data.get("WrxTestReady"))
+        d.params.put.assert_not_called()
+        if delayed:
+          d.tick(False, True)
+        epoch = d.tick(True, True)
+        self.assertFalse(d.data.get("WrxTestRequested"))
+        self.assertFalse(d.data.get("WrxTestReady"))
+        self.assertEqual(d.data.pop("WrxTestSession", None), str(epoch) if request else None)
+        d.tick(True, True)
+        d.tick(False, False)
+        d.tick(True, True)
+        self.assertEqual(d.params.put.call_count, int(request))
+
+  def test_cannot_arm_from_files_or_while_running(self):
+    for started in (False, True):
+      d = Drive()
+      d.tick(started, started)
+      d.data.update(WrxTestReady=True, WrxTestRequested=True)
+      d.manager = WrxTestDrive(d.params)
+      d.tick(started, started)
+      d.tick(True, True)
+      d.params.put.assert_not_called()
+
+  def test_request_must_be_observed_offroad_and_still_wanted(self):
+    for request in (False, True):
+      d = Drive()
+      d.park(request)
+      d.data["WrxTestRequested"] = not request
+      d.tick(True, True)
+      d.params.put.assert_not_called()
+
+  def test_debug_release_and_user_settings_rechecked(self):
+    for key in ("Mads", "MadsMainCruiseAllowed", "OpenpilotEnabledToggle", "IsReleaseBranch", "IsReleaseSpBranch",
+                "JoystickDebugMode", "LateralManeuverMode", "LongitudinalManeuverMode", "OffroadMode"):
+      with self.subTest(key=key):
+        d = Drive()
+        d.park(True)
+        d.tick(False, True)
+        d.data[key] = not d.data.get(key)
+        d.tick(True, True)
+        d.params.put.assert_not_called()
+
+  def test_failed_final_observation_blocks_request(self):
+    for obj, key, value in (
+      ("row", "monitoringLockout", True), ("row", "monitoringValid", False), ("row", "modelValid", False),
+      ("row", "cameraRequest", True), ("row", "calibrated", False), ("row", "reason", "fault"),
+      ("row", "pandaFresh", False), ("row", "reason", "invalidInput"), ("ps", "safetyParam", 25),
+      ("ps", "pandaType", "tres"), ("ps", "controlsAllowedLateral", True), ("ps", "heartbeatLost", True),
+      ("ps", "faultStatus", "faultTemp"), ("ps", "safetyModel", "elm327"), ("ps", "spiErrorCount", 1),
+      ("ps", "harnessStatus", "flipped"), ("ps", "uptime", 1), ("obs", "errors", 1), ("obs", "slotInvalid", 1),
+      ("cp", "transmissionType", "automatic"), ("cp", "fuzzyFingerprint", True), ("cp", "passive", False),
+      ("cp", "fingerprintSource", "can"), ("cp", "openpilotLongitudinalControl", True),
+    ):
+      with self.subTest(obj=obj, key=key):
+        d = Drive()
+        d.diagnostics()
+        setattr(d.sm["carParams"] if obj == "cp" else getattr(d, obj), key, value)
+        d.tick(True, True, 30)
+        d.tick(False, False)
+        self.assertFalse(d.data.get("WrxTestReady"))
+
+  def test_frozen_or_stopped_observer_and_stale_samples(self):
+    for failure in ("frozen", "inactive", "old_profile", "old_board", "missing_shadow", "no_board"):
+      with self.subTest(failure=failure):
+        d = Drive()
+        d.diagnostics()
+        if failure == "old_profile":
+          d.sm.logMonoTime["carParams"] -= 1
+        elif failure == "old_board":
+          d.delay = WRX_INPUT_TIMEOUT_NS + 1
+        elif failure == "missing_shadow":
+          d.sm.updated["carStateSP"] = False
+        elif failure == "no_board":
+          d.sm["pandaStates"] = []
+        d.tick(True, True, {"frozen": 20, "inactive": 0}.get(failure, 30))
+        d.tick(False, False)
+        self.assertFalse(d.data.get("WrxTestReady"))
+
+  def test_late_first_board_sample_allows_only_passive_collection(self):
+    d = Drive()
+    d.park(True)
+    d.sm.updated["pandaStates"] = False
+    d.tick(True, True)
+    d.sm.updated["pandaStates"] = True
+    d.tick(True, True, 10)
+    d.tick(True, True, 20)
+    d.tick(False, False)
+    d.params.put.assert_not_called()
+    self.assertTrue(d.data.get("WrxTestReady"))
+
+  def test_discard_pending_on_loss_or_interrupted_start(self):
+    for failure in ("off", "lost", "missing_device", "overflow"):
+      d = Drive()
+      d.park(True)
+      d.tick(False, True)
+      d.sm.valid["pandaStates"] = failure != "lost"
+      d.sm.updated["deviceState"] = failure != "missing_device"
+      d.ps.txBufferOverflow = int(failure == "overflow")
+      d.tick(False, failure != "off")
+      d.sm.valid["pandaStates"] = d.sm.updated["deviceState"] = True
+      d.tick(True, True)
+      d.params.put.assert_not_called()

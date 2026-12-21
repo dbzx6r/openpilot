@@ -1,14 +1,52 @@
 #include "selfdrive/pandad/pandad.h"
+
+#include <ctime>
+
 #include "selfdrive/pandad/wrx_command_router.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 
-bool PandaSafety::wrxConfigured(cereal::CarParams::Reader cp) const {
-  return safety_configured_ && wrx_param_sp_ && WrxCommandRouter::profile(cp) &&
+bool PandaSafety::wrxConfigured(cereal::CarParams::Reader cp, uint64_t started_ns) const {
+  return started_ns && started_ns == wrx_start_ns_ && safety_configured_ && wrx_param_sp_ && WrxCommandRouter::profile(cp) &&
          wrx_flags_ == cp.getFlags() && wrx_experience_ == cp.getAlternativeExperience() && wrx_param_sp_ == WrxCommandRouter::safety_param_sp(cp);
 }
 
-void PandaSafety::configureSafetyMode(bool is_onroad, cereal::CarParams::Reader published) {
+// hardwared uses CLOCK_MONOTONIC for deviceState.startedMonoTime.
+static uint64_t wrx_monotonic_ns() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+// A restarted daemon must see a real ignition-off sample before it can
+// accept a later start. An unavailable health or device sample disarms it.
+void PandaSafety::updateWrxStart(bool is_onroad, uint64_t started_ns, std::optional<bool> ignition) {
+  if (!ignition || (is_onroad && !*ignition) || (!is_onroad && started_ns)) {
+    wrx_offroad_ns_ = wrx_start_ns_ = 0;
+    return;
+  }
+  if (!is_onroad) {
+    wrx_start_ns_ = 0;
+    // Ignition may rise before hardwared reports started. Keep the last
+    // observed off sample, but never count forced offroad as ignition off.
+    if (!*ignition) wrx_offroad_ns_ = wrx_monotonic_ns();
+  } else if (wrx_offroad_ns_) {
+    wrx_start_ns_ = started_ns > wrx_offroad_ns_ && started_ns <= wrx_monotonic_ns() ? started_ns : 0;
+    wrx_offroad_ns_ = 0;
+  } else if (started_ns != wrx_start_ns_) {
+    wrx_start_ns_ = 0;
+  }
+}
+
+void PandaSafety::configureSafetyMode(bool is_onroad, cereal::CarParams::Reader published,
+                                      uint64_t started_ns, std::optional<bool> ignition) {
+  updateWrxStart(is_onroad, started_ns, ignition);
+  if (is_onroad && wrx_param_sp_ && !wrxConfigured(published, started_ns)) {
+    // Do not reopen this session if a lost input later recovers. The
+    // health handler already requested NO_OUTPUT on known ignition loss.
+    wrx_param_sp_ = 0;
+    if (ignition.value_or(true)) panda_->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT, 0, true);
+  }
   if (is_onroad && !safety_configured_) {
     updateMultiplexingMode();
 
@@ -95,7 +133,11 @@ void PandaSafety::setSafetyMode(const std::vector<std::string> &params_string, c
   if (safety_model == Model::SUBARU && (safety_param & 16U)) {  // SubaruSafetyFlags.WRX_CANDIDATE
     // A mismatched parameter pair, device or failed control transfer
     // cannot leave a previously configured safety policy in service.
-    if (!WrxCommandRouter::matches(published, car_params, safety_param_sp) ||
+    // Consume only after both serialized profiles are available. An
+    // unsuccessful setup also consumes this ignition's single attempt.
+    const std::string session = params_.get("WrxTestSession");
+    if (session.empty() || params_.remove("WrxTestSession") != 0 || !wrx_start_ns_ ||
+        session != std::to_string(wrx_start_ns_) || !WrxCommandRouter::matches(published, car_params, safety_param_sp) ||
         !panda_->set_alternative_experience(alternative_experience, safety_param_sp, true) ||
         !panda_->set_safety_model(safety_model, safety_param, true)) {
       panda_->set_safety_model(Model::NO_OUTPUT, 0, true);

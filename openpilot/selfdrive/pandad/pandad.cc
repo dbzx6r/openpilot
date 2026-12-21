@@ -261,7 +261,10 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     ps.setControlsAllowedLateral(false);
     ps.setControlsAllowedLongitudinal(false);
   }
-  probe.configure(is_onroad, probe_eligible && ignition_local && !spoofing_started, health);
+  // A passive WRX can still be fingerprinting in ELM327. Wait for
+  // confirmed NO_OUTPUT before spending the observer's single attempt.
+  const bool no_output = health.safety_mode_pkt == (uint8_t)cereal::CarParams::SafetyModel::NO_OUTPUT && health.safety_param_pkt == 0;
+  probe.configure(is_onroad, probe_eligible && ignition_local && !spoofing_started && no_output, health);
   probe.publish(ps);
 
   auto cs = std::array{ps.initCanState0(), ps.initCanState1(), ps.initCanState2()};
@@ -314,9 +317,9 @@ void send_peripheral_state(Panda *panda, PubMaster *pm, WrxCommandRouter &comman
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started,
-                         bool always_offroad, WrxProbe &probe, bool probe_eligible, WrxCommandRouter &commands,
-                         cereal::CarParams::Reader cp, bool eligible) {
+std::optional<bool> process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started,
+                                        bool always_offroad, WrxProbe &probe, bool probe_eligible, WrxCommandRouter &commands,
+                                        cereal::CarParams::Reader cp, bool eligible) {
   auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad, probe, probe_eligible,
                                         commands, cp, eligible, engaged, engaged_mads);
   if (!ignition_opt) {
@@ -324,6 +327,7 @@ void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged
     commands.stop();
     LOGE("Failed to get ignition_opt");
   }
+  return ignition_opt;
 }
 
 void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, bool is_onroad) {
@@ -413,7 +417,8 @@ void pandad_run(Panda *panda) {
   const bool fake_send = getenv("FAKESEND") != nullptr;
 
   const bool wrx_hardware = panda->firmware_matched && panda->hw_type == cereal::PandaState::PandaType::CUATRO &&
-                            !fake_send && !spoofing_started && !getenv("REPLAY") && !getenv("BOARDD_LOOPBACK") && !getenv("PANDAD_MAXOUT");
+                            !fake_send && !spoofing_started && !getenv("REPLAY") && !getenv("BOARDD_LOOPBACK") &&
+                            !getenv("PANDAD_MAXOUT") && !getenv("BOARDD_SKIP_FW_CHECK");
   WrxCommandRouter commands([panda](wrx_cmd_wire_t req, wrx_cmd_wire_t &reply, uint64_t expires) {
     return panda->wrx_command(req, reply, expires);
   });
@@ -488,13 +493,14 @@ void pandad_run(Panda *panda) {
       // A session opened immediately before that change would be reset.
       const bool probe_eligible = was_onroad && passive_wrx && panda->firmware_matched && panda->hw_type == cereal::PandaState::PandaType::CUATRO &&
                                   sm.allAliveAndValid({"deviceState", "carParams"}) && !engaged && !engaged_mads && !fake_send;
-      const bool command_device = wrx_hardware && !always_offroad && wrx_params_seen &&
-                                  sm.allAliveAndValid({"deviceState", "carParams"});
+      const bool wrx_device = wrx_hardware && !always_offroad && sm.allAliveAndValid({"deviceState"}) && sm["deviceState"].isDeviceState();
+      const uint64_t started_ns = wrx_device ? sm["deviceState"].getDeviceState().getStartedMonoTime() : 0;
+      const bool command_device = wrx_device && wrx_params_seen && sm.allAliveAndValid({"carParams"});
       const auto cp = command_device ? sm["carParams"].getCarParams() : cereal::CarParams::Reader{};
-      command_eligible = was_onroad && panda_safety.wrxConfigured(cp);
-      process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad, probe, probe_eligible,
-                          commands, cp, command_eligible);
-      panda_safety.configureSafetyMode(is_onroad, cp);
+      command_eligible = was_onroad && is_onroad && panda_safety.wrxConfigured(cp, started_ns);
+      auto ignition = process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad,
+                                          probe, probe_eligible, commands, cp, command_eligible);
+      panda_safety.configureSafetyMode(is_onroad, cp, started_ns, wrx_device ? ignition : std::nullopt);
       // Do not hold up CAN receive for a worker still polling its socket.
       if (observation_done && observation_thread.joinable()) observation_thread.join();
       if (probe.active() && !observation_thread.joinable()) {

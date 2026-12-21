@@ -1,13 +1,88 @@
+from collections.abc import Callable
+
+from opendbc.car import structs
+from opendbc.car.subaru.values import CAR as SUBARU
 from openpilot.cereal import log
+from openpilot.sunnypilot.mads.wrx_test_drive import wrx_test_enabled
 
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle, BigToggle, GreyBigButton
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
+
+
+class WrxTestConfirmation(NavScroller):
+  def __init__(self, on_confirm: Callable[[], None]):
+    super().__init__()
+    accept = BigConfirmationCircleButton("request one\nWRX test", gui_app.texture("icons_mici/settings/device/lkas.png", 110, 110),
+                                         lambda: self.dismiss(on_confirm), red=True)
+    self._scroller.add_widgets([
+      GreyBigButton("WRX steering test", "scroll to continue", gui_app.texture("icons_mici/setup/warning.png", 64, 64)),
+      GreyBigButton("", "Closed course only.\nOne run on the next\nignition cycle."),
+      GreyBigButton("", "Cruise main can start\nautomatic steering\nwithout a set speed."),
+      GreyBigButton("", "Keep hands on the wheel.\nTurn cruise main off\nto stop steering."),
+      accept,
+    ])
+
+
+class WrxSteeringTest(BigToggle):
+  def __init__(self):
+    super().__init__("WRX\nsteering test", toggle_callback=self._toggle,
+                     description="Closed course only. Locked until system checks pass and ignition is off.\n" +
+                                 "Request one run on the next ignition cycle. Tap again before starting to cancel.\n" +
+                                 "MADS can steer automatically when cruise main is on, even without a set speed.")
+    self.set_visible(self._supported)
+    self.refresh()
+
+  @staticmethod
+  def _supported() -> bool:
+    # The previous drive can be passive. Identification and Panda approval
+    # still run independently on the next ignition.
+    cp = ui_state.CP
+    return cp is not None and cp.carFingerprint == SUBARU.SUBARU_WRX_2024 and cp.transmissionType == structs.CarParams.TransmissionType.manual
+
+  def _parked(self) -> bool:
+    return (self._supported() and ui_state.is_offroad() and not ui_state.ignition and not ui_state.engaged and
+            ui_state.params.get_bool("IsOffroad"))
+
+  @staticmethod
+  def _ready() -> bool:
+    params = ui_state.params
+    return params.get_bool("WrxTestReady") and wrx_test_enabled(params)
+
+  def refresh(self):
+    parked = self._parked()
+    requested = self._supported() and ui_state.params.get_bool("WrxTestRequested")
+    ready = parked and self._ready()
+    self.set_checked(requested)
+    self.set_enabled(ready or (requested and parked))
+    status = "closed course" if ready else "locked"
+    if requested and parked:
+      status = "next ignition" if ready else "tap to cancel"
+    if self.value != status:
+      self.set_value(status)
+
+  def _confirm(self):
+    # Dismissal is asynchronous. Check again before recording the request.
+    if self._parked() and self._ready():
+      ui_state.params.put_bool("WrxTestRequested", True, block=True)
+    self.refresh()
+
+  def _toggle(self, requested: bool):
+    # BigToggle changes its display on release. Reflect only saved state.
+    self.refresh()
+    if not self._parked() or requested == ui_state.params.get_bool("WrxTestRequested"):
+      return
+    if not requested:
+      ui_state.params.put_bool("WrxTestRequested", False, block=True)
+      self.refresh()
+    elif self._ready():
+      gui_app.push_widget(WrxTestConfirmation(self._confirm))
 
 
 class DrivingLayoutMici(NavScroller):
@@ -30,12 +105,14 @@ class DrivingLayoutMici(NavScroller):
                                                    "Disable to use your car's stock driver assistance.")
 
 
+    self._wrx_test = WrxSteeringTest()
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
+      self._wrx_test,
     ])
 
     # Toggle lists
@@ -57,6 +134,9 @@ class DrivingLayoutMici(NavScroller):
   def _update_state(self):
     super()._update_state()
 
+    if ui_state.sm.updated["deviceState"]:
+      self._wrx_test.refresh()
+
     if ui_state.sm.updated["selfdriveState"]:
       personality = PERSONALITY_TO_INT[ui_state.sm["selfdriveState"].personality]
       if personality != ui_state.personality and ui_state.started:
@@ -70,6 +150,7 @@ class DrivingLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
+    self._wrx_test.refresh()
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)

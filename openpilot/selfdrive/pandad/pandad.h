@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include "common/params.h"
@@ -18,14 +19,18 @@ static const std::vector<cereal::PandaState::PandaType> SUPPORTED_PANDA_TYPES = 
 class PandaSafety {
 public:
   PandaSafety(Panda *panda) : panda_(panda) {}
-  void configureSafetyMode(bool is_onroad, cereal::CarParams::Reader published = {});
-  bool wrxConfigured(cereal::CarParams::Reader cp) const;
+  void configureSafetyMode(bool is_onroad, cereal::CarParams::Reader published = {},
+                           uint64_t started_ns = 0, std::optional<bool> ignition = std::nullopt);
+  bool wrxConfigured(cereal::CarParams::Reader cp, uint64_t started_ns) const;
   bool getOffroadMode();
 
 private:
   void updateMultiplexingMode();
   std::vector<std::string> fetchCarParams();
   void setSafetyMode(const std::vector<std::string> &params_string, cereal::CarParams::Reader published);
+  void updateWrxStart(bool is_onroad, uint64_t started_ns, std::optional<bool> ignition);
+  uint64_t wrx_offroad_ns_ = 0;
+  uint64_t wrx_start_ns_ = 0;
   uint64_t wrx_flags_ = 0;
   uint16_t wrx_param_sp_ = 0;
   uint16_t wrx_experience_ = 0;

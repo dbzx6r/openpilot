@@ -130,7 +130,15 @@ def manager_thread() -> None:
     ignore.append("pandad")
   ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
 
-  sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates'], poll='deviceState')
+  services = ['deviceState', 'carParams', 'pandaStates']
+  wrx_test = None
+  if (not PC and HARDWARE.get_device_type() == "mici" and not params.get_bool("IsReleaseBranch") and
+      not params.get_bool("IsReleaseSpBranch") and not any(k in os.environ for k in (
+        "REPLAY", "FAKESEND", "STARTED", "BOARDD_LOOPBACK", "PANDAD_MAXOUT", "BOARDD_SKIP_FW_CHECK", "NOBOARD"))):
+    from openpilot.sunnypilot.mads.wrx_test_drive import WrxTestDrive
+    wrx_test = WrxTestDrive(params)
+    services.append('carStateSP')
+  sm = messaging.SubMaster(services, poll='deviceState')
   pm = messaging.PubMaster(['managerState'])
 
   params.put_bool("IsOffroad", True, block=True)
@@ -156,6 +164,9 @@ def manager_thread() -> None:
     # update offroad state for services that don't subscribe to deviceState
     if started != started_prev:
       params.put_bool("IsOffroad", not started, block=True)
+
+    if wrx_test is not None:
+      wrx_test.update(sm, started_prev, ignition_prev)
 
     started_prev = started
     ignition_prev = ignition

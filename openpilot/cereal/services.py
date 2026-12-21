@@ -37,7 +37,7 @@ _services: dict[str, tuple] = {
   "narrowRoadEncodeIdx": (False, 20., 1),
   "radarTracks": (True, 20.),
   "sendcan": (True, 100., 139, QueueSize.MEDIUM),
-  "wrxStageReceipt": (False, 0.),
+  "wrxStageReceipt": (True, 0.),
   "logMessage": (True, 0., None, QueueSize.BIG),
   "errorLogMessage": (True, 0., 1, QueueSize.BIG),
   "extrinsicsCalibration": (True, 4., 4),

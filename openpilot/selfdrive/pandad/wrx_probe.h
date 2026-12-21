@@ -7,6 +7,7 @@
 #include <sys/random.h>
 #include <utility>
 
+#include "common/swaglog.h"
 #include "common/timing.h"
 #include "selfdrive/pandad/panda.h"
 
@@ -55,14 +56,14 @@ public:
     serial_ = last_camera_time_ = 0;
     uint64_t id = 0;
     if (getrandom(&id, sizeof(id), GRND_NONBLOCK) != sizeof(id) || !id) {
-      ++counts_.errors;
+      record_error("session ID unavailable");
       return;
     }
     session_ = id;
     shadow_time_ = nanos_since_boot();
     auto reply = request(WRX_OBS_OPEN, 0);
     if (!reply || reply->kind != WRX_OBS_OPENED || reply->age_us != 0) {
-      if (reply) ++counts_.errors;
+      if (reply) record_error("unexpected OPEN reply");
       // A lost or corrupt response can follow a successful board OPEN.
       // Close with the same ID unless the request was skipped or refused.
       if (busy_ || (reply && reply->kind == WRX_OBS_REJECTED)) {
@@ -80,7 +81,7 @@ public:
 
   void stop(bool error = false) {
     std::lock_guard lock(mutex_);
-    if (error && session_) ++counts_.errors;
+    if (error && session_) record_error("Panda health or observation worker unavailable");
     close();
   }
 
@@ -88,7 +89,7 @@ public:
     std::lock_guard lock(mutex_);
     if (!session_) return;
     if (!valid || !stamp) {
-      ++counts_.errors;
+      record_error("invalid CAN batch");
       close();
       return;
     }
@@ -107,7 +108,7 @@ public:
   void check_shadow(uint64_t now) {
     std::lock_guard lock(mutex_);
     if (session_ && now >= shadow_time_ && now - shadow_time_ >= 100000000ULL) {
-      ++counts_.errors;
+      record_error("no shadow update for 100 ms");
       close();
     }
   }
@@ -164,7 +165,7 @@ public:
         (measured && (interval < counts_.last_age || interval >= 40000U ||
                       ((interval <= previous_offset_us_ + 10000U) != (slot == WRX_OBS_SLOT_IN_TIME)))) ||
         (!measured && interval)) {
-      ++counts_.errors;
+      record_error("inconsistent camera interval or slot");
       close();
       return;
     }
@@ -179,7 +180,7 @@ public:
     } else if (reply->kind == WRX_OBS_REJECTED) {
       ++counts_.rejected;
     } else {
-      ++counts_.errors;
+      record_error("unexpected timing result or age");
       close();
       return;
     }
@@ -227,6 +228,11 @@ public:
   }
 
 private:
+  void record_error(const char *reason) {
+    ++counts_.errors;
+    LOGE("WRX passive timing failure (%s), checks=%u fresh=%u", reason, counts_.checks, counts_.fresh);
+  }
+
   void invalidate() {
     if (batch_time_) ++counts_.missed;
     batch_time_ = 0;
@@ -240,7 +246,7 @@ private:
     }
     if (closing_id_) {
       auto reply = request(WRX_OBS_CLOSE, 0);
-      if (reply && (reply->kind != WRX_OBS_CLOSED || reply->age_us)) ++counts_.errors;
+      if (reply && (reply->kind != WRX_OBS_CLOSED || reply->age_us)) record_error("unexpected CLOSE reply");
       // A lost reply leaves the board's state uncertain. Retry once with
       // the same ID, never OPEN again in this onroad interval.
       if (busy_) return;
@@ -259,7 +265,7 @@ private:
     if (busy_) {
       ++counts_.busy;
     } else if (!*ok || reply.magic != WRX_OBS_MAGIC || reply.session != id || reply.serial != serial || invalid_detail) {
-      ++counts_.errors;
+      record_error(*ok ? "unmatched or malformed SPI reply" : "failed SPI exchange");
     } else {
       return reply;
     }
