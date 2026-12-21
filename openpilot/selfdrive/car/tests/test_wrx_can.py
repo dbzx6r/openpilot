@@ -668,6 +668,60 @@ class TestWrxCan(unittest.TestCase):
         self.assertEqual(cmd, (origin, origin + 13_000_000, b"\x25" + bytes(7)))
         self.assertIsNone(self.decision(daemon, cs, cc, origin + 14_000_000)[1])
 
+  def test_wrx_state_reply_order(self):
+    # The carState send may wake controlsd before card gets another cycle.
+    # A prompt reply must follow this decision, including on the first
+    # eligible tick. Never advance the clock to stage an early proposal.
+    for offset, veto, initialized in ((9_999_999, False, True), (10_000_000, False, True), (11_000_000, True, True), (11_000_000, False, False)):
+      with self.subTest(offset=offset, veto=veto, initialized=initialized):
+        self._check_wrx_reply_order(offset, veto, initialized)
+
+  def _check_wrx_reply_order(self, offset, veto, initialized):
+    origin = 42_000_000_000
+    daemon, cs, cc = self.camera_session(origin)
+    self.decision(daemon, cs, cc, origin + 1_000_000)
+    daemon.pm.send.reset_mock()
+    daemon.sm.frame, daemon.rk, daemon.can_rcv_cum_timeout_counter = 1, MagicMock(remaining=0.), 0
+    daemon.sm.seen = {"onroadEvents": initialized}
+    daemon.sm.__getitem__.side_effect = {"onroadEvents": [], "carControl": cc, "carControlSP": custom.CarControlSP.new_message()}.__getitem__
+    daemon.sm.logMonoTime = {"carControl": origin + 8_000_000, "carControlSP": origin + 8_100_000}
+    daemon.wrx_monitor.logMonoTime = {"driverMonitoringState": origin + 7_000_000}
+    daemon.wrx_monitor["driverMonitoringState"].lockout = veto
+    gate = daemon.wrx_confirmation = MagicMock()
+    gate.pending = None
+    order = []
+    gate.begin.side_effect = lambda stamp: order.append("begin")
+
+    def send(name, msg):
+      order.append(name)
+      if name == "carState":
+        gate.begin.assert_called_once_with(msg.logMonoTime)
+        self.assertEqual(msg.carState.blockPcmEnable, veto)
+        if initialized:
+          self.assertEqual(daemon.wrx_control_after_ns, origin + 9_000_000)
+      if name == "sendcan":
+        with log.Event.from_bytes(msg) as event:
+          if not initialized:
+            self.assertFalse(event.valid)
+            self.assertFalse(event.wrxCommand.data)
+          elif not veto and offset == 10_000_000:
+            self.assertTrue(event.valid)
+            self.assertEqual(event.wrxCommand.decisionMonoTime, origin + offset)
+            self.assertEqual(gate.pending, msg)
+          else:
+            self.assertFalse(event._has("wrxCommand"))
+            self.assertIsNone(gate.pending)
+
+    daemon.pm.send.side_effect = send
+    with (patch.object(daemon, "state_update", return_value=(cs, custom.CarStateSP.new_message(), None)),
+          patch.object(card, "REPLAY", False), patch.object(card.time, "monotonic", return_value=(origin + 9_000_000) / 1e9),
+          patch.object(card.time, "CLOCK_BOOTTIME", 7, create=True), patch.object(card.time, "clock_gettime_ns", return_value=origin + offset, create=True)):
+      daemon.step()
+    expected = ["sendcan", "carState", "carStateSP"] if initialized else ["carState", "carStateSP", "sendcan"]
+    self.assertEqual(order, ["carOutput", "begin", *expected])
+    if initialized:
+      self.assertEqual(daemon.CC_prev.latActive, not veto)
+
   def test_candidate_frozen_decision_and_expiry(self):
     origin = 42_000_000_000
     for decision, publication, result in ((9_999_999, 10_000_000, "idle"), (10_000_000, 11_000_000, "proposal"),

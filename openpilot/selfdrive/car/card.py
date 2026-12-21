@@ -368,7 +368,7 @@ class Car:
 
     return CS, CS_SP, RD
 
-  def state_publish(self, CS: car.CarState, CS_SP: custom.CarStateSP, RD: structs.RadarDataT | None):
+  def state_publish(self, CS: car.CarState, CS_SP: custom.CarStateSP, RD: structs.RadarDataT | None, *, stage_wrx: bool = False):
     """carState and carParams publish loop"""
 
     # carParams - logged every 50 seconds (> 1 per segment)
@@ -388,14 +388,20 @@ class Car:
     cs_send = messaging.new_message('carState')
     cs_send.valid = CS.canValid
     cs_send.carState = CS
-    if self.wrx_monitor is not None and self.wrx_monitor_blocked:
+    was_blocked = self.wrx_monitor is not None and self.wrx_monitor_blocked
+    if self.wrx_confirmation is not None:
+      self.wrx_confirmation.begin(cs_send.logMonoTime)
+      if stage_wrx:
+        # A fast controlsd can answer as soon as carState is sent. Freeze
+        # the preceding decision first so that reply is strictly newer.
+        # STAGE alone is inert. Both later votes still require fresh inputs.
+        self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
+    if was_blocked or (self.wrx_monitor is not None and self.wrx_monitor_blocked):
       # A veto seen between the selfdrived and card samples must end
       # the session too. Preserve the decoder's original cancel bits.
       cs_send.carState.blockPcmEnable = True
     cs_send.carState.canErrorCounter = self.can_rcv_cum_timeout_counter
     cs_send.carState.cumLagMs = -self.rk.remaining * 1000.
-    if self.wrx_confirmation is not None:
-      self.wrx_confirmation.begin(cs_send.logMonoTime)
     self.pm.send('carState', cs_send)
 
     if RD is not None:
@@ -518,13 +524,15 @@ class Car:
   def step(self):
     CS, CS_SP, RD = self.state_update()
 
-    self.state_publish(CS, CS_SP, RD)
-
     initialized = (not any(e.name == EventName.selfdriveInitializing for e in self.sm['onroadEvents']) and
                    self.sm.seen['onroadEvents'])
-    if not self.CP.passive and initialized:
+    actuate = not self.CP.passive and initialized
+    stage_wrx = actuate and self.initialized_prev and self.wrx_confirmation is not None
+    self.state_publish(CS, CS_SP, RD, stage_wrx=stage_wrx)
+
+    if actuate and not stage_wrx:
       self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
-    elif self.wrx_monitor is not None and self.initialized_prev:
+    elif not actuate and self.wrx_monitor is not None and self.initialized_prev:
       self._retire_wrx()
 
     self.initialized_prev = initialized
