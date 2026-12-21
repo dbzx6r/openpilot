@@ -131,6 +131,7 @@ class SelfdriveD:
     self.CS_prev = car.CarState.new_message()
     self.last_wrx_can_ns = 0
     self.wrx_car_state_ns = 0
+    self.wrx_source_ns = 0
     self.wrx_panda_now_ns = 0
     self.AM = AlertManager()
     self.events = Events()
@@ -564,6 +565,11 @@ class SelfdriveD:
           stale.canTimeout = True
           CS = stale.as_reader()
 
+      # Preserve the actual MONOTONIC identity separately from the
+      # suspend-adjusted BOOTTIME value used to check Panda permission.
+      # CS_prev, a timeout or an invalid sample cannot sign a new pair.
+      self.wrx_source_ns = stamp if (_car_state and _car_state.valid and self.wrx_car_state_ns and CS.canValid and not CS.canTimeout) else 0
+
     self.sm.update(0)
     if self.CP.carFingerprint in WRX_CARS and not REPLAY:
       self.wrx_panda_now_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, "CLOCK_BOOTTIME") else time.monotonic_ns()
@@ -668,11 +674,40 @@ class SelfdriveD:
       self.AM.current_alert = copy.copy(self.AM.current_alert)
       self.AM.current_alert.alert_text_1 = "Factory Cruise Still Active"
 
+  def _publish_selfdrive_state_sp(self, source_ns: int):
+    # selfdriveStateSP
+    ss_sp_msg = messaging.new_message('selfdriveStateSP')
+    ss_sp_msg.valid = True
+    ss_sp = ss_sp_msg.selfdriveStateSP
+    if source_ns:
+      ss_sp.wrxCarStateMonoTime = source_ns
+    mads = ss_sp.mads
+    mads.state = self.mads.state_machine.state
+    mads.enabled = self.mads.enabled
+    mads.active = self.mads.active
+    mads.available = self.mads.enabled_toggle
+
+    icbm = ss_sp.intelligentCruiseButtonManagement
+    icbm.state = self.icbm.state
+    icbm.sendButton = self.icbm.cruise_button
+    icbm.vTarget = self.icbm.v_target
+
+    self.button_state_tracker.publish(ss_sp)
+
+    self.pm.send('selfdriveStateSP', ss_sp_msg)
+
   def publish_selfdriveState(self, CS):
-    # selfdriveState
+    # controlsd polls on selfdriveState. Publish the paired MADS result
+    # first on the WRX candidate only. Readers verify both identities.
+    source_ns = 0
+    if self.mads.wrx_candidate:
+      source_ns, self.wrx_source_ns = self.wrx_source_ns, 0
+      self._publish_selfdrive_state_sp(source_ns)
     ss_msg = messaging.new_message('selfdriveState')
     ss_msg.valid = True
     ss = ss_msg.selfdriveState
+    if source_ns:
+      ss.wrxCarStateMonoTime = source_ns
     ss.enabled = self.enabled
     ss.active = self.active
     ss.state = self.state_machine.state
@@ -697,24 +732,8 @@ class SelfdriveD:
       self.pm.send('onroadEvents', ce_send)
     self.events_prev = self.events.names.copy()
 
-    # selfdriveStateSP
-    ss_sp_msg = messaging.new_message('selfdriveStateSP')
-    ss_sp_msg.valid = True
-    ss_sp = ss_sp_msg.selfdriveStateSP
-    mads = ss_sp.mads
-    mads.state = self.mads.state_machine.state
-    mads.enabled = self.mads.enabled
-    mads.active = self.mads.active
-    mads.available = self.mads.enabled_toggle
-
-    icbm = ss_sp.intelligentCruiseButtonManagement
-    icbm.state = self.icbm.state
-    icbm.sendButton = self.icbm.cruise_button
-    icbm.vTarget = self.icbm.v_target
-
-    self.button_state_tracker.publish(ss_sp)
-
-    self.pm.send('selfdriveStateSP', ss_sp_msg)
+    if not self.mads.wrx_candidate:
+      self._publish_selfdrive_state_sp(0)
 
     # onroadEventsSP - logged every second or on change
     if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events_sp.names != self.events_sp_prev):

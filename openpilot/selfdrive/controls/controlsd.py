@@ -248,7 +248,7 @@ class Controls(ControlsExt):
       # the carState publication that accompanied the staged proposal.
       state_ns = self.sm.logMonoTime['carState']
       if (self.sm.all_checks(['carState', 'selfdriveState', 'driverMonitoringState']) and
-          0 < state_ns <= self.sm.logMonoTime['selfdriveState'] <= cc_send.logMonoTime):
+          0 < state_ns == self.wrx_control_state_ns <= self.sm.logMonoTime['selfdriveState'] <= cc_send.logMonoTime):
         cc_send.wrxControlStateMonoTime = state_ns
     self.pm.send('carControl', cc_send)
 

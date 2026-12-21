@@ -851,6 +851,8 @@ struct ExtrinsicsCalibration @0x96df70754d8390bc {
 }
 
 struct SelfdriveState {
+  wrxCarStateMonoTime @14 :UInt64;  # WRX candidate only. Original carState identity, zero on fallback.
+
   # high level system state
   state @0 :OpenpilotState;
   enabled @1 :Bool;

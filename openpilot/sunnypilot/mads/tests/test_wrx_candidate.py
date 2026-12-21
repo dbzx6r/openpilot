@@ -85,13 +85,75 @@ class TestWrxCandidate(unittest.TestCase):
     sd.mads.update(cs)
     sd.CS_prev = cs
     sm["selfdriveState"] = sd
-    sm["selfdriveStateSP"] = SimpleNamespace(mads=SimpleNamespace(active=sd.mads.active, available=sd.mads.enabled_toggle))
+    # Model a coherent pair at the simulated decision. The separate
+    # transport tests inject cross-cycle and missing identities.
+    sm.logMonoTime.update(carState=stamp, selfdriveStateSP=stamp, selfdriveState=stamp)
+    sd.wrxCarStateMonoTime = stamp
+    sm["selfdriveStateSP"] = SimpleNamespace(wrxCarStateMonoTime=stamp, mads=SimpleNamespace(active=sd.mads.active, available=sd.mads.enabled_toggle))
     sm["carState"] = cs
     cc = structs.CarControl(enabled=sd.enabled, latActive=self.ctrl.get_lat_active(sm))
     cc.cruiseControl.cancel = cs.cruiseState.enabled and not cc.enabled
     cc.actuators.steeringAngleDeg = 1.
     sm["carControl"] = cc
     return cc
+
+  def test_mixed_permission_samples_cannot_confirm(self):
+    for mads, acc in ((True, False), (True, True), (False, True)):
+      self.start(mads=mads)
+      for i in range(42):
+        self.integrated_step(i, main=i >= 12, cancel=i in (12, 14), acc=acc and i >= 24, brake=False)
+      sm = self.sd.sm
+      stamp = sm.logMonoTime["carState"]
+      sm.logMonoTime.update(selfdriveStateSP=stamp + 1, selfdriveState=stamp + 2)
+      self.assertTrue(self.ctrl.lat_active)
+      for service in ("selfdriveState", "selfdriveStateSP"):
+        for bad in (0, stamp - 1, stamp + 1):
+          with self.subTest(mads=mads, acc=acc, service=service, tag=bad):
+            self.assertTrue(self.ctrl.get_lat_active(sm))
+            self.assertEqual(self.ctrl.wrx_control_state_ns, stamp)
+            sm[service].wrxCarStateMonoTime = bad
+            self.assertFalse(self.ctrl.get_lat_active(sm))
+            self.assertEqual(self.ctrl.wrx_control_state_ns, 0)
+            sm[service].wrxCarStateMonoTime = stamp
+      for service, bad in (("carState", stamp + 1), ("selfdriveStateSP", stamp - 1), ("selfdriveState", stamp)):
+        with patch.dict(sm.logMonoTime, {service: bad}):
+          self.assertFalse(self.ctrl.get_lat_active(sm))
+          self.assertEqual(self.ctrl.wrx_control_state_ns, 0)
+
+  def test_pair_publication_order_and_single_use(self):
+    self.start()
+    state = self.sd
+    state.sm.frame = 1
+    state.active = False
+    state.events_prev = state.events.names.copy()
+    state.events_sp_prev = state.events_sp.names.copy()
+    state.AM = AlertManager()
+    state.personality = log.LongitudinalPersonality.standard
+    state.icbm = SimpleNamespace(state=0, cruise_button=0, v_target=0.)
+    state.button_state_tracker = MagicMock()
+    state.pm = MagicMock()
+    sd = SelfdriveD.__new__(SelfdriveD)
+    sd.__dict__.update(vars(state))
+
+    def message(service):
+      event = log.Event.new_message()
+      event.init(service)
+      return event
+
+    for candidate, expected in ((True, ["selfdriveStateSP", "selfdriveState"]), (False, ["selfdriveState", "selfdriveStateSP"])):
+      sd.mads.wrx_candidate = candidate
+      sd.wrx_source_ns = 1_234_567_890
+      with patch("openpilot.selfdrive.selfdrived.selfdrived.messaging.new_message", side_effect=message, create=True):
+        for tag in (sd.wrx_source_ns if candidate else 0, 0):
+          state.pm.reset_mock()
+          sd.publish_selfdriveState(state.CS_prev)
+          calls = state.pm.send.call_args_list
+          self.assertEqual([call.args[0] for call in calls], expected)
+          for call in calls:
+            service, msg = call.args
+            with log.Event.from_bytes(msg.to_bytes()) as event:
+              self.assertTrue(event.valid)
+              self.assertEqual(getattr(event, service).wrxCarStateMonoTime, tag)
 
   def test_delayed_set_and_cancel(self):
     # Inject timed health messages to test app denial paths separately

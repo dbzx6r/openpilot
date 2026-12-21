@@ -67,6 +67,7 @@ struct LeadData {
 }
 
 struct SelfdriveStateSP @0x81c2f05a394cf4af {
+  wrxCarStateMonoTime @4 :UInt64;  # Same consumed carState as the paired selfdriveState.
   mads @0 :ModularAssistiveDrivingSystem;
   intelligentCruiseButtonManagement @1 :IntelligentCruiseButtonManagement;
   buttonsPressed @2 :UInt16;

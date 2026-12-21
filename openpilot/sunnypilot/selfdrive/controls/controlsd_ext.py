@@ -31,6 +31,7 @@ class ControlsExt(ModelStateBase):
     self.blinker_pause_lateral = BlinkerPauseLateral()
     self.lat_active = False
     self.wrx_prev_acc: bool | None = None
+    self.wrx_control_state_ns = 0
     self._lead_frame = -1
     self._leads: tuple[dict, dict] = ({}, {})
 
@@ -56,6 +57,7 @@ class ControlsExt(ModelStateBase):
       self._param_update_time = time.monotonic()
 
   def get_lat_active(self, sm: messaging.SubMaster) -> bool:
+    self.wrx_control_state_ns = 0
     self.lat_active = self._get_lat_active(sm)
     return self.lat_active
 
@@ -85,10 +87,16 @@ class ControlsExt(ModelStateBase):
         if CS.carNotReady or CS.gearShifter != structs.CarState.GearShifter.drive:
           if not (self.lat_active and previous_acc == CS.cruiseState.enabled and wrx_shift_continuation(CS)):
             return False
-        # A new carState may precede both engagement messages. Wait for
-        # the base state to agree with the new source of permission.
+        # Publication order alone allows a delayed result computed from
+        # CS_prev to appear newer than carState. Require both consumers
+        # of the permission snapshot to refer to the same input.
         if not sm.all_checks(['selfdriveState', 'selfdriveStateSP', 'carState']):
           return False
+        source = sm.logMonoTime['carState']
+        if not (0 < source == sm['selfdriveState'].wrxCarStateMonoTime == sm['selfdriveStateSP'].wrxCarStateMonoTime and
+                source <= sm.logMonoTime['selfdriveStateSP'] <= sm.logMonoTime['selfdriveState']):
+          return False
+        self.wrx_control_state_ns = source
         if bool(sm['selfdriveState'].enabled) != (CS.cruiseState.enabled and not CS.brakePressed):
           return False
         if CS.brakePressed:

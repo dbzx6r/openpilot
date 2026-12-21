@@ -32,9 +32,13 @@ class TestWrxAlerts(unittest.TestCase):
          patch("time.monotonic_ns", return_value=stamp + 10_000_000), \
          patch("time.CLOCK_BOOTTIME", 7, create=True), \
          patch("time.clock_gettime_ns", return_value=3_010_000_000, create=True):
-      recv.return_value = SimpleNamespace(carState=cs.as_reader(), logMonoTime=stamp)
+      recv.return_value = SimpleNamespace(valid=True, carState=cs.as_reader(), logMonoTime=stamp)
       self.assertTrue(SelfdriveD.data_sample(cast(SelfdriveD, sd)).canValid)
       self.assertEqual(sd.wrx_car_state_ns, 3_000_000_000)
+      self.assertEqual(sd.wrx_source_ns, stamp)
+      recv.return_value.valid = False
+      SelfdriveD.data_sample(cast(SelfdriveD, sd))
+      self.assertEqual(sd.wrx_source_ns, 0)
       sd.events.add(test_wrx_mads.EventName.pcmEnable)
       sd.sm.updated = {"pandaStates": True}
       sd.sm.all_checks.return_value = True
@@ -46,9 +50,10 @@ class TestWrxAlerts(unittest.TestCase):
       sd.sm.logMonoTime = {"pandaStates": 2_800_000_000}
       self.assertFalse(policy.mads.wrx_panda_valid())
       for bad in (stamp - 200_000_000, stamp + 20_000_000):
-        recv.return_value = SimpleNamespace(carState=cs.as_reader(), logMonoTime=bad)
+        recv.return_value = SimpleNamespace(valid=True, carState=cs.as_reader(), logMonoTime=bad)
         self.assertFalse(SelfdriveD.data_sample(cast(SelfdriveD, sd)).canValid)
         self.assertEqual(sd.wrx_car_state_ns, 0)
+        self.assertEqual(sd.wrx_source_ns, 0)
 
   def test_socket_silence_cannot_keep_last_sample_valid(self):
     # card increments canErrorCounter when it publishes cached data after
@@ -77,9 +82,11 @@ class TestWrxAlerts(unittest.TestCase):
               cs.buttonEvents = [{"type": "mainCruise", "pressed": False}]
             cs.cruiseState.enabled = i >= 2
             cs.canErrorCounter = max(0, min(9, i - 2)) if missing == "can" else 0
-            recv.return_value = None if silent and missing == "carState" else SimpleNamespace(carState=cs.as_reader(), logMonoTime=clock.return_value)
+            sample_msg = SimpleNamespace(valid=True, carState=cs.as_reader(), logMonoTime=clock.return_value)
+            recv.return_value = None if silent and missing == "carState" else sample_msg
             sample = SelfdriveD.data_sample(cast(SelfdriveD, sd))
             self.assertEqual(sd.wrx_car_state_ns, 0 if silent else clock.return_value)
+            self.assertEqual(sd.wrx_source_ns, 0 if silent else clock.return_value)
             self.assertEqual(sample.canTimeout, 10 <= i < 12, i)
             self.assertEqual(sample.canValid, not (10 <= i < 12), i)
             self.assertTrue(cs.canValid)
