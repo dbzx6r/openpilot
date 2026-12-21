@@ -31,6 +31,59 @@ class TestWrxIntent(unittest.TestCase):
     self.assertTrue(slot.check(LAST, self.cc))
     return slot
 
+  def test_one_check_uses_only_past_inputs(self):
+    slot = self.prepare()
+    self.assertTrue(slot.publish(PUBLICATION, STATE, True, self.cc))
+    before = slot.intent
+    wake = slot.schedule_once(15, STATE, STATE + 300_000, 10_150, lead_ns=650_000)
+    self.assertEqual(wake, CAMERA - 650_000)
+    self.assertIs(before, slot.intent)
+    self.assertEqual(slot.checked_ns, 0)
+    self.assertEqual(slot.consume(CAMERA, 16, ORIGINAL, check_ns=wake, healthy=True), "no_recent_check")
+
+  def test_one_check_cannot_be_moved_or_renewed(self):
+    for why in ("reschedule", "early", "second", "cancel", "withdraw", "good"):
+      slot = self.prepare()
+      self.assertTrue(slot.publish(PUBLICATION, STATE, True, self.cc))
+      wake = slot.schedule_once(15, STATE, STATE + 300_000, 10_150, lead_ns=650_000)
+      if why == "reschedule":
+        self.assertFalse(slot.schedule_once(15, STATE, STATE + 300_000, 10_150, lead_ns=650_000))
+      elif why == "early":
+        self.assertFalse(slot.check(wake - 1, self.cc))
+      elif why == "cancel":
+        control = structs.CarControl(latActive=True)
+        control.cruiseControl.cancel = True
+        self.assertFalse(slot.check(wake, control))
+      else:
+        self.assertTrue(slot.check(wake, self.cc))
+        if why == "withdraw":
+          slot.withdraw()
+        elif why == "second":
+          self.assertFalse(slot.check(wake + 1, self.cc))
+      self.assertEqual(slot.consume(CAMERA, 16, ORIGINAL, check_ns=wake, healthy=True),
+                       "compare" if why == "good" else "withdrawn")
+
+  def test_no_early_check_or_retry(self):
+    for start in (STATE, LAST):
+      slot = self.prepare()
+      self.assertTrue(slot.publish(LAST, STATE, True, self.cc))
+      end = start + 400_000
+      wake = slot.schedule_once(15, start, end, 19_900, lead_ns=650_000)
+      self.assertEqual(wake, max(LAST, end))
+      self.assertTrue(slot.check(wake, self.cc))
+      self.assertEqual(slot.schedule_once(15, start, end, 19_900, lead_ns=650_000), 0)
+      self.assertEqual(slot.consume(CAMERA, 16, ORIGINAL, check_ns=wake, healthy=True), "withdrawn")
+
+  def test_receipt_does_not_extend_lifetime(self):
+    for serial, start, end, age, lead in ((14, STATE, STATE + 1, 11_000, 1), (15, STATE, STATE, 10_000, 1),
+                                          (15, STATE, STATE + WITHDRAWAL_NS, 10_500, 1),
+                                          (15, STATE, STATE + 1, 20_000, 1), (15, STATE, STATE + 1, 9_999, 1),
+                                          (15, STATE, STATE + 1, 10_000, 0), (15, STATE, STATE + 2, 10_000, 1)):
+      slot = self.prepare()
+      self.assertTrue(slot.publish(PUBLICATION, STATE, True, self.cc))
+      self.assertEqual(slot.schedule_once(serial, start, end, age, lead_ns=lead), 0)
+      self.assertIsNone(slot.intent)
+
   def test_one_shot_on_every_outcome(self):
     for serial, data, healthy, outcome in ((16, ORIGINAL, True, "compare"), (16, OFFER, True, "factory"),
                                            (16, ORIGINAL, False, "withdrawn"), (32, ORIGINAL, True, "withdrawn"),

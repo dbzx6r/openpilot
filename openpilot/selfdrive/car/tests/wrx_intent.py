@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 from opendbc.car.subaru.values import WRX_INPUT_TIMEOUT_NS
-from opendbc.car.subaru.wrx_controller import CONTROL_NS
+from opendbc.car.subaru.wrx_controller import CAMERA_NS, CONTROL_NS
 from openpilot.selfdrive.car.tests.wrx_rx_witness import _valid_proposal
 
 WITHDRAWAL_NS = 1_000_000
@@ -26,11 +26,11 @@ class Intent:
 class WrxIntent:
   def __init__(self):
     self.intent: Intent | None = None
-    self.checked_ns = self.published_ns = self.monitor_ns = self.last_state_ns = 0
+    self.scheduled_ns = self.checked_ns = self.published_ns = self.monitor_ns = self.last_state_ns = 0
 
   def withdraw(self):
     self.intent = None
-    self.checked_ns = self.published_ns = 0
+    self.scheduled_ns = self.checked_ns = self.published_ns = 0
 
   def monitor(self, now: int, valid: bool, dm):
     if (not valid or now <= self.monitor_ns or dm.lockout or dm.alwaysOnLockout or dm.noResponseForceDecel):
@@ -65,11 +65,33 @@ class WrxIntent:
     self.published_ns = now
     return True
 
+  def schedule_once(self, serial: int, start_ns: int, end_ns: int, age_us: int, *, lead_ns: int) -> int:
+    """Replay only. Schedule one veto check from a completed inert receipt.
+
+    The midpoint estimates the sample instant. It never establishes the
+    receipt's freshness, adjusts an input timestamp or authorizes a send.
+    A check delayed by scheduling must use its actual time in check().
+    """
+    intent = self.intent
+    if (intent is None or intent.serial != serial or not self.published_ns or self.checked_ns or self.scheduled_ns or
+        not intent.state_ns <= start_ns < end_ns or end_ns - start_ns >= WITHDRAWAL_NS or
+        not CONTROL_NS <= age_us * 1000 < CAMERA_NS or not 0 < lead_ns <= WITHDRAWAL_NS):
+      self.withdraw()
+      return 0
+    estimate = (start_ns + end_ns) // 2 + CAMERA_NS - age_us * 1000
+    wake = max(self.published_ns, end_ns, estimate - lead_ns)
+    if wake >= intent.state_ns + CONTROL_NS:
+      self.withdraw()
+      return 0
+    self.scheduled_ns = wake
+    return wake
+
   def check(self, now: int, cc) -> bool:
     # A veto check can only shorten the lifetime. Any missing host input,
     # superseding publication or intervening stop consumes this observation.
     intent = self.intent
     if (intent is None or not self.published_ns or now < self.published_ns or now <= self.checked_ns or not self._active(cc) or
+        (self.scheduled_ns and (now < self.scheduled_ns or self.checked_ns)) or
         cc.enabled != intent.enabled or cc.actuators.steeringAngleDeg != intent.target or now - intent.state_ns > CONTROL_NS or
         not self.monitor_ns or not 0 <= now - self.monitor_ns <= WRX_INPUT_TIMEOUT_NS):
       self.withdraw()
