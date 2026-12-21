@@ -30,7 +30,11 @@ std::vector<std::string> Panda::list() {
 }
 
 bool Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param, bool once) {
-  if (once) return handle->control_write_once(0xdc, (uint16_t)safety_model, safety_param);
+  if (once) {
+    using Wait = PandaSpiHandle::ReplyWait;
+    const auto wait = safety_model == cereal::CarParams::SafetyModel::SUBARU ? Wait::SAFETY_SETUP : Wait::NORMAL;
+    return handle->control_write_once(0xdc, (uint16_t)safety_model, safety_param, wait);
+  }
   return handle->control_write(0xdc, (uint16_t)safety_model, safety_param) == 0;
 }
 

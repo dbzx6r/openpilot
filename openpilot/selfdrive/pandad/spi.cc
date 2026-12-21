@@ -234,17 +234,22 @@ std::optional<bool> PandaSpiHandle::observe(wrx_obs_wire_t request, wrx_obs_wire
   // can finish clocking out an already submitted reply in the next ms.
   const int ret = spi_transfer(WRX_OBS_ENDPOINT, random_id(), reinterpret_cast<uint8_t *>(&request), sizeof(request),
                                reinterpret_cast<uint8_t *>(&reply), sizeof(reply), millis_since_boot() + 1.0,
-                               false, nullptr, request.kind == WRX_OBS_INTERVAL_CHECK);
+                               false, nullptr, request.kind == WRX_OBS_INTERVAL_CHECK ? ReplyWait::OBSERVATION : ReplyWait::NORMAL);
   if (ret == SpiError::BUSY) return std::nullopt;
   return ret == static_cast<int>(sizeof(reply));
 }
 
-bool PandaSpiHandle::control_write_once(uint8_t request, uint16_t param1, uint16_t param2) {
-  // The checked WRX session must see a failed configuration or heartbeat
-  // immediately. Reuse the command path's poll budget and no-resubmit rule.
+bool PandaSpiHandle::control_write_once(uint8_t request, uint16_t param1, uint16_t param2, ReplyWait wait) {
   ControlPacket_t packet = {.request = request, .param1 = param1, .param2 = param2, .length = 0};
-  return spi_transfer(0, random_id(), reinterpret_cast<uint8_t *>(&packet), sizeof(packet), nullptr, 0,
-                      millis_since_boot() + 1.0, true) == 0;
+  const double start = millis_since_boot();
+  const int ret = spi_transfer(0, random_id(), reinterpret_cast<uint8_t *>(&packet), sizeof(packet), nullptr, 0,
+                               start + 1.0, true, nullptr, wait);
+  if (wait == ReplyWait::SAFETY_SETUP) {
+    LOGW("WRX safety setup SPI result=%d elapsed=%.3f ms", ret, millis_since_boot() - start);
+  } else if (ret != 0 && request != 0xf3) {
+    LOGE("WRX SPI configuration request 0x%x failed (%d)", request, ret);
+  }
+  return ret == 0;
 }
 
 bool PandaSpiHandle::command(wrx_cmd_wire_t request, wrx_cmd_wire_t &reply, uint64_t expires_ns) {
@@ -381,7 +386,7 @@ int PandaSpiHandle::lltransfer(spi_ioc_transfer &t, bool once, bool *retried) {
 // or the deadline. Every transfer either sees all of what the panda queued from its first byte, or
 // nothing it can mistake for a response. Returns the response length, or a negative SpiError
 int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, double deadline, bool once,
-                                 bool *retried, bool interval_check) {
+                                 bool *retried, ReplyWait wait) {
   static const auto poll = [] {
     std::array<uint8_t, SPI_BUF_SIZE> p;
     p.fill(SPI_POLL);
@@ -395,7 +400,12 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
   if (command) deadline = std::min(deadline, millis_since_boot() + 1.0);
 
   const bool observation = endpoint == WRX_OBS_ENDPOINT;
-  const double poll_deadline = deadline + ((observation && interval_check && !command) ? 1.0 : 0.0);
+  // SET_SAFETY_MODE reinitializes all CAN controllers before replying. Only
+  // the initial checked Subaru mode change can use the normal SPI timeout
+  // for its ACK. Keep the submission deadline and never repeat the write.
+  const bool setup = once && endpoint == 0 && wait == ReplyWait::SAFETY_SETUP;
+  const bool interval = observation && wait == ReplyWait::OBSERVATION && !command;
+  const double poll_deadline = setup ? deadline - 1.0 + SPI_MIN_TIMEOUT : deadline + (interval ? 1.0 : 0.0);
   unsigned int polls = 0;
   auto timeout = [&](const char *phase) {
     if (observation) {
@@ -485,9 +495,9 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
           alive = millis_since_boot();
           break;
         }
-        // A passive check consumes a serial and the previous slot.
-        // Wait only on idle filler. Never submit it again to recover.
-        if (observation && !std::all_of(rx_buf, rx_buf + rx_len, [](uint8_t b) { return b == SPI_IDLE; })) {
+        // A passive check consumes a serial and the previous slot. A mode
+        // change may already have taken effect. Only idle filler can wait.
+        if ((observation || setup) && !std::all_of(rx_buf, rx_buf + rx_len, [](uint8_t b) { return b == SPI_IDLE; })) {
           return SpiError::INCOMPLETE;
         }
         // All-idle polls are an ordinary wait for this same response.

@@ -247,13 +247,17 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
   // set safety mode to NO_OUTPUT when car is off or we're not onroad. ELM327 is an alternative if we want to leverage athenad/connect
   bool should_close_relay = !ignition_local || !is_onroad;
   const bool wrx_board = WrxCommandRouter::board_profile(health);
-  if (should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
+  // The board can apply a mode change even if its ACK and the immediate
+  // disarm were lost. A later health report can request NO_OUTPUT again,
+  // but cannot authorize OPEN or restore the consumed ignition request.
+  const bool unbound = wrx_board && !eligible && commands.state() == WrxCommandRouter::State::UNAVAILABLE;
+  if ((should_close_relay || unbound) && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT, 0, wrx_board);
   }
 
   // OPEN requires a heartbeat in the *current* safety mode. A mode
   // transition resets the board binding, including its heartbeat flag.
-  const bool heartbeat = wrx_board && panda->send_heartbeat(engaged, engaged_mads, true);
+  const bool heartbeat = wrx_board && panda->send_heartbeat(!unbound && engaged, !unbound && engaged_mads, true);
   const auto status = commands.configure(is_onroad, eligible && ignition_local && heartbeat, cp, health, evt.getLogMonoTime());
   auto ps = pss[0];
   fill_panda_state(ps, panda->hw_type, health);
