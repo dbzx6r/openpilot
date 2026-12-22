@@ -51,7 +51,8 @@ class TestWrxMads(unittest.TestCase):
     self.mads = mode is not None
     self.tick = 0
 
-  def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True):
+  def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True,
+            disengage=False, skip_cruise=False):
     # A 20 Hz cruise sample spans five ordinary 100 Hz host updates.
     fields = {
       "Throttle": {"Engine_RPM": 2200, "Throttle_Pedal": 50 if gas else 0},
@@ -68,6 +69,8 @@ class TestWrxMads(unittest.TestCase):
       fields.setdefault(name, {}).update(values)
     specs = [(st.name, p.bus) for p in self.ci.can_parsers.values() for st in p.message_states.values()]
     specs += [("WRX_Cruise_Status", 1), ("ES_LKAS_ANGLE", 2)]
+    if skip_cruise:
+      specs = [(name, bus) for name, bus in specs if name not in self.ci.switch.MESSAGES]
     requests = []
     periods = {"Throttle": 1, "Wheel_Speeds": 2, "Steering_Torque": 2, "Steering_2": 2, "Brake_Status": 2,
                "ES_LKAS_ANGLE": 2, "ES_LKAS_State": 10, "ES_DashStatus": 10, "BodyInfo": 10}
@@ -83,7 +86,7 @@ class TestWrxMads(unittest.TestCase):
       event = {"main": self.ci.switch.main_available if self.mads else cs.cruiseState.available,
                "acc": cs.cruiseState.enabled, "brake": cs.brakePressed, "gas": cs.gasPressed, "gear": str(cs.gearShifter),
                "valid": cs.canValid and not cs.canTimeout, "steer_fault": cs.steerFaultTemporary or cs.steerFaultPermanent,
-               "steering_pressed": cs.steeringPressed, "steering_disengage": cs.steeringDisengage,
+               "steering_pressed": cs.steeringPressed, "steering_disengage": cs.steeringDisengage or disengage,
                "block_pcm": cs.blockPcmEnable, "allowed": lateral or ordinary, "speed": cs.vEgo}
       print(json.dumps(event), file=self.native.stdin, flush=True)
       self.intent = json.loads(self.native.stdout.readline())
@@ -183,13 +186,144 @@ class TestWrxMads(unittest.TestCase):
         self.assertFalse(any(self.cycle(True, extra={name: {signal: value}})))
         self.assertFalse(self.lib.safety_tx_hook(packet(active)))
 
-  def test_driver_takeover_requires_new_main_edge(self):
+  def test_driver_override(self):
     self.engage()
-    self.assertFalse(any(self.cycle(True, extra={"Steering_Torque": {"Steer_Torque_Sensor": 86}})))
+    for acc in (False, True):
+      for torque in (81, -81, 86, -86):
+        with self.subTest(acc=acc, torque=torque):
+          boundary = {"Steering_Torque": {"Steer_Torque_Sensor": 80 if torque > 0 else -80}}
+          self.assertTrue(all(self.cycle(True, acc=acc, extra=boundary)))
+          active = self.angle
+          for _ in range(3):
+            self.assertFalse(any(self.cycle(True, acc=acc, extra={"Steering_Torque": {"Steer_Torque_Sensor": torque}})))
+            self.assertTrue(self.intent["overriding"])
+            self.assertTrue(self.intent["mads_active"])
+            self.assertTrue(self.lib.get_controls_allowed_lateral())
+            self.assertEqual(self.lib.get_controls_allowed(), acc)
+            self.assertFalse(self.lib.safety_tx_hook(packet(active)))
+          self.assertTrue(all(self.cycle(True, acc=acc, extra=boundary)))
+          self.assertFalse(self.intent["overriding"])
+          self.assertEqual(self.intent["enabled"], acc)
+
+  def test_override_cannot_enable(self):
+    self.start()
+    for main in (True, False):
+      self.assertFalse(any(self.cycle(main, extra={"Steering_Torque": {"Steer_Torque_Sensor": 86}})))
+      self.assertFalse(any(self.cycle(main)))
+      self.assertFalse(self.lib.get_controls_allowed_lateral())
+
+  def test_override_at_main_on(self):
+    self.start()
+    held = {"Steering_Torque": {"Steer_Torque_Sensor": 86}}
+    for _ in range(3):
+      self.cycle(False, extra=held)
+    self.cycle(True, pulse=True, extra=held)
+    self.assertFalse(any(self.cycle(True, extra=held)))
+    self.assertFalse(any(self.cycle(True)))
+    self.assertFalse(self.intent["mads_active"])
     self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.main_on()
+
+  def test_override_and_release_between_requests(self):
+    self.engage()
+    active = self.angle
+    # Two samples in a single batch on a tick with no steering message.
+    frames = [self.pack("Steering_Torque", 0, {"Steer_Torque_Sensor": t}) for t in (86, 78)]
+    self.now += 10_000_000
+    self.lib.set_timer(self.now // 1000)
+    for f in frames:
+      self.assertTrue(self.lib.safety_rx_hook(packet(f)))
+      self.assertFalse(self.lib.safety_tx_hook(packet(active)))
+    # The previous request may also be rate-limited. Probe at the measured
+    # angle so a rate violation cannot hide a missing override check.
+    probe = CANPacker(DBC[PLATFORM][Bus.pt])
+    zero = probe.make_can_msg("ES_LKAS_ANGLE", 0, {"LKAS_Output": 0, "LKAS_Request": 1, "SET_3": 3})
+    self.assertFalse(self.lib.safety_tx_hook(packet(zero)))
+    cs = self.ci.update([(self.now, frames)])
+    self.assertTrue(cs.steeringPressed)
+    self.assertFalse(cs.steeringDisengage)
+    cc = structs.CarControl(latActive=True)
+    _, sends = self.ci.apply(cc.as_reader(), self.now)
+    self.assertFalse(any(f[0] == 0x124 for f in sends))
+    self.tick += 1
+    self.assertTrue(self.lib.get_controls_allowed_lateral())
+    self.assertEqual(self.cycle(True), [False, True, True])
+
+  def test_sustained_override(self):
+    self.engage()
+    held = {"Steering_Torque": {"Steer_Torque_Sensor": -86}, "Steering_2": {"Steering_Angle": 3}}
+    for _ in range(60):
+      self.assertFalse(any(self.cycle(True, extra=held)))
+      self.assertTrue(self.intent["overriding"])
+      self.assertTrue(self.lib.get_controls_allowed_lateral())
+    self.assertAlmostEqual(self.ci.CC.apply_angle_last, 3.0, places=2)
+    self.assertTrue(all(self.cycle(True, extra={"Steering_2": {"Steering_Angle": 3}})))
+    self.assertFalse(self.intent["overriding"])
+
+  def test_brake_held_on_override_release(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, brake=True)))
+    self.assertFalse(any(self.cycle(True, brake=True, extra={"Steering_Torque": {"Steer_Torque_Sensor": -86}})))
+    self.assertFalse(any(self.cycle(True, brake=True)))
+    self.assertTrue(all(self.cycle(True)))
+
+  def test_low_speed_on_override_release(self):
+    self.engage()
+    slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 29)}  # 18 mph
+    self.assertTrue(all(self.cycle(True, extra=slow)))
+    held = {**slow, "Steering_Torque": {"Steer_Torque_Sensor": 86}}
+    self.assertFalse(any(self.cycle(True, extra=held)))
+    self.assertFalse(any(self.cycle(True, extra=slow)))
+    self.assertTrue(self.lib.get_controls_allowed_lateral())
+
+  def test_disengage_during_override(self):
+    self.engage()
+    held = {"Steering_Torque": {"Steer_Torque_Sensor": 86}}
+    self.assertFalse(any(self.cycle(True, extra=held)))
+    # Inject the separate native event. Subaru has no known torque-based disengage signal.
+    self.assertFalse(any(self.cycle(True, extra=held, disengage=True)))
     self.assertFalse(self.intent["mads_active"])
     self.assertFalse(any(self.cycle(True)))
-    self.main_on()
+    for _ in range(3):
+      self.lib.safety_heartbeat_check()
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(any(self.cycle(True)))
+
+  def test_timeout_during_override(self):
+    self.engage()
+    self.assertFalse(any(self.cycle(True, extra={"Steering_Torque": {"Steer_Torque_Sensor": 86}})))
+    self.tick += 16
+    # A fresh sample after the gap cannot silently renew an expired session.
+    self.assertFalse(any(self.cycle(True)))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+
+  def test_revocation_during_override(self):
+    self.start()
+    for name, signal in (("Steering_Torque", "Steer_Error_1"), ("Steering_Torque", "Steer_Error_2"),
+                         ("Steering_Torque", "Steer_Warning"), ("ES_LKAS_ANGLE", "LKAS_Request"), ("WRX_Cruise_Status", "Cruise_On")):
+      with self.subTest(signal=signal):
+        self.main_on()
+        active = self.angle
+        held = {"Steering_Torque": {"Steer_Torque_Sensor": -86}}
+        self.assertFalse(any(self.cycle(True, extra=held)))
+        held.setdefault(name, {})[signal] = int(signal != "Cruise_On")
+        self.assertFalse(any(self.cycle(signal != "Cruise_On", extra=held)))
+        self.assertFalse(self.lib.get_controls_allowed_lateral())
+        self.assertFalse(any(self.cycle(True)))
+        self.assertFalse(self.lib.safety_tx_hook(packet(active)))
+
+  def test_acc_after_factory_takeover(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, acc=True)))
+    self.assertFalse(any(self.cycle(True, acc=True, extra={"ES_LKAS_State": {"LKAS_Dash_State": 1}})))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(any(self.cycle(True, acc=True)))
+    # EyeSight clears before the next complete cruise cycle. Ordinary ACC
+    # is still enabled, but the old cruise status predates the withdrawal.
+    self.assertFalse(any(self.cycle(True, acc=True, skip_cruise=True)))
+    self.assertTrue(self.lib.get_controls_allowed())
+    self.assertTrue(all(self.cycle(True, acc=True)))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
 
   def test_no_authority_after_main_off(self):
     self.engage()

@@ -64,9 +64,28 @@ The vehicle transport and command format are unchanged.
 
 The tests use synthetic CAN, a one-degree target, in-memory settings and
 explicit heartbeat states. Standby steering is inhibited during shifts.
-The WRX fixture treats steering torque above the existing steeringPressed
-threshold as a disengagement requiring a new main cycle. Upstream Subaru
-normally reports steeringPressed as an override. This stricter test behavior
-must be evaluated separately. The tests do not run the model, driver
-monitoring process, Panda transport or physical steering. They do not
-establish silent-host timeout, queue withdrawal, or factory handoff.
+
+## Driver override in the PC test
+
+The WRX uses the stock `steeringPressed` threshold (absolute sensor torque
+above 80). Native sunnypilot enters `overriding` and keeps the existing
+session active. The WRX fixture also suppresses angle requests during the
+override. The controller and C safety checks both require an inactive
+0x124 after an override interrupts active steering, even if the torque
+has already dropped by the next steering tick. This uses the existing
+periodic message. It does not confirm delivery to the steering rack.
+
+Releasing the wheel can resume an existing session only if ordinary
+steering checks pass. It cannot grant independent permission by itself.
+A main-on release while overriding cannot start a new independent session.
+After a withdrawal the usual entry speed applies and a held brake blocks
+a new request. Main off, steering faults, factory LKAS and stale inputs
+still revoke independent permission. After a hard withdrawal the host waits
+for a fresh, complete cruise cycle before resuming ordinary ACC steering.
+The test injects a separate native
+`steeringDisengage` event because the Subaru parser supplies no such
+driver-torque signal.
+
+These tests do not run the model, driver monitoring process, Panda
+transport or physical steering. They do not establish silent-host
+timeout, queue withdrawal or factory handoff.

@@ -46,6 +46,7 @@ def main() -> None:
                        initialized=True, enabled=False, active=False, CS_prev=structs.CarState(), sm={"pandaStates": [panda]})
   events, events_sp = CarEvents(cp), CarSpecificEventsSP(cp, cp_sp)
   mads = ModularAssistiveDrivingSystem(sd)
+  state_type = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
   controls = SimpleNamespace(blinker_pause_lateral=BlinkerPauseLateral())
   state = log.SelfdriveState.new_message()
   state_sp = custom.SelfdriveStateSP.new_message()
@@ -80,7 +81,8 @@ def main() -> None:
     lat = ControlsExt._get_lat_active(controls, {"carState": cs, "selfdriveState": state, "selfdriveStateSP": state_sp})
     sd.CS_prev = cs
     print(json.dumps({"enabled": sd.enabled, "active": sd.active, "mads_enabled": mads.enabled,
-                      "mads_active": mads.active, "lat_active": lat}), flush=True)
+                      "mads_active": mads.active, "overriding": mads.state_machine.state == state_type.overriding,
+                      "lat_active": lat}), flush=True)
 
 
 if __name__ == "__main__":
