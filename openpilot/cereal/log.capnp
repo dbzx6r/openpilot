@@ -571,7 +571,7 @@ struct PandaState @0xa7649e2575e4591e {
 
   controlsAllowedLateral @38 :Bool;      # ordinary or independent permission
   controlsAllowedLongitudinal @39 :Bool; # ordinary permission
-  controlsAllowedMads @42 :Bool;         # independent session only
+  controlsAllowedMads @42 :Bool;         # independent session with MADS heartbeat
 
   nmiReset @40 :Bool;
   hardfaultReset @41 :Bool;
@@ -817,6 +817,7 @@ struct SelfdriveState {
   enabled @1 :Bool;
   active @2 :Bool;
   engageable @9 :Bool;  # can OP be engaged?
+  wrxMadsEngaged @14 :Bool;  # driver monitoring, never an actuator permission
 
   # UI alerts
   alertText1 @3 :Text;

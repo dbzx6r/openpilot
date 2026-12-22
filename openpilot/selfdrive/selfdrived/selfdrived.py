@@ -21,6 +21,7 @@ from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
+from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES
 from openpilot.selfdrive.selfdrived.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -563,16 +564,19 @@ class SelfdriveD:
     ss.alertSound = self.AM.current_alert.audible_alert
     ss.alertHudVisual = self.AM.current_alert.visual_alert
 
-    self.pm.send('selfdriveState', ss_msg)
-
     if self.mads is not None:
-      sp = messaging.new_message('selfdriveStateSP', valid=self.mads.valid)
+      # Publish the matching session before waking controlsd on selfdriveState.
+      sp = messaging.new_message('selfdriveStateSP', valid=self.mads.valid, logMonoTime=ss_msg.logMonoTime)
       mads = sp.selfdriveStateSP.mads
       mads.state = self.mads.state_machine.state
       mads.enabled = self.mads.enabled
+      # Keep driver monitoring engaged during a brief override or pause.
+      ss.wrxMadsEngaged = self.mads.enabled and self.CP.alternativeExperience in WRX_MADS_MODES
       mads.active = self.mads.active
       mads.available = self.mads.enabled_toggle
       self.pm.send('selfdriveStateSP', sp)
+
+    self.pm.send('selfdriveState', ss_msg)
 
     # onroadEvents - logged every second or on change
     if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events.names != self.events_prev):

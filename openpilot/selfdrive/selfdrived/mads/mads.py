@@ -7,14 +7,13 @@ See the accompanying LICENSE.md for the custom license and attribution.
 
 from opendbc.car import structs
 from openpilot.cereal import log
+from openpilot.selfdrive.car.wrx_mads import IGNORED_SAFETY_MODES, panda_state_valid
 from openpilot.selfdrive.selfdrived.mads.events import EventNameSP, MadsEvents
 from openpilot.selfdrive.selfdrived.mads.state import GEARS_ALLOW_PAUSED_SILENT, State, StateMachine
 
 ButtonType = structs.CarState.ButtonEvent.Type
 EventName = log.OnroadEvent.EventName
 GearShifter = structs.CarState.GearShifter
-SafetyModel = structs.CarParams.SafetyModel
-IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
 
 class MadsSteeringModeOnBrake:
@@ -112,20 +111,9 @@ class ModularAssistiveDrivingSystem:
 
     self.events.difference_update((EventName.pcmDisable, EventName.buttonCancel, EventName.pedalPressed, EventName.wrongCruiseMode))
 
-  def panda_state_valid(self) -> bool:
-    sd = self.selfdrive
-    states = sd.sm['pandaStates']
-    if not (sd.sm.valid['pandaStates'] and sd.sm.alive['pandaStates'] and states and sd.CP.safetyConfigs):
-      return False
-    ps, cfg = states[0], sd.CP.safetyConfigs[0]
-    return (ps.safetyModel == cfg.safetyModel == SafetyModel.subaru and ps.safetyParam == cfg.safetyParam and
-            ps.alternativeExperience == sd.CP.alternativeExperience and not ps.safetyRxChecksInvalid and
-            not ps.heartbeatLost and not ps.faults and
-            all(p.safetyModel in IGNORED_SAFETY_MODES for i, p in enumerate(states) if i > 0))
-
   def update(self, CS: structs.CarState, car_state_valid: bool):
     sd = self.selfdrive
-    self.valid = car_state_valid and sd.initialized and not sd.CP.passive and self.panda_state_valid()
+    self.valid = car_state_valid and sd.initialized and not sd.CP.passive and panda_state_valid(sd.sm, sd.CP)
     if not (self.valid and self.enabled_toggle and CS.cruiseState.wrxMainQualified):
       self.enabled = self.active = False
       self.state_machine.state = State.disabled

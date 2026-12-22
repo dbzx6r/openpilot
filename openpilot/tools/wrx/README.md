@@ -14,8 +14,10 @@ of Panda request `0xf3`. The second parameter carries sunnypilot's
 offroad, without ignition or without valid, live state messages. Panda
 clears both inputs on heartbeat loss. A heartbeat cannot grant permission.
 
-Panda reports the independent session in bit 10 of the existing health
-flags. Both safety copies must agree and the redundancy fault must be clear.
+Panda reports independent lateral permission in bit 10 of the health
+flags. Both safety copies must have a grant and a MADS heartbeat, and
+the redundancy fault must be clear. This keeps the angle controller at
+the measured angle until the first heartbeat reaches Panda.
 `pandaStates.controlsAllowedMads` reports that bit alone.
 `controlsAllowedLateral` combines ordinary and independent permission, as
 in sunnypilot. `controlsAllowedLongitudinal` and the stock `controlsAllowed`
@@ -31,9 +33,8 @@ pause or disengage mode from the first tick.
 
 The publisher reads `Mads` (default off), `MadsMainCruiseAllowed`,
 `MadsUnifiedEngagementMode` and `MadsSteeringMode` at startup. An existing
-stored setting can carry across branch changes. There is no live switch or
-steering consumer in this increment. Neither `card` nor `controlsd` uses this
-session to command steering.
+stored setting can carry across branch changes. The device profile still
+selects ordinary ACC only. There is no live MADS switch.
 
 Native mismatch handling uses `pandaStates.controlsAllowedLateral`.
 While MADS is active and ordinary openpilot is disabled, a denial increments
@@ -49,6 +50,30 @@ publisher's state transitions and Panda feedback.
 The native `test_pandad_canprotocol` test covers the optional message,
 expiry, paused state and all four permission combinations without hardware.
 
+## Independent lateral control in offline integration
+
+With the exact manual WRX profile and a matching independent brake policy,
+`controlsd` consumes the MADS state from the same publication cycle as
+`selfdriveState`. It requires the independent Panda grant, a qualified main
+switch, fresh inputs, driver monitoring and the enabled lateral state. The
+stock angle control law computes the target. Ordinary `enabled`, cruise
+commands and `longActive` keep their existing sources. Driver monitoring
+uses `wrxMadsEngaged` to maintain supervision across a brief steering
+override or pause. This field conveys no steering permission.
+
+`carControl.wrxMadsMonoTime` carries the original state timestamp on
+independent commands. Ordinary commands have a zero timestamp. After
+processing the latest CAN batch, `card` rechecks the session and Panda
+permission. The WRX controller rejects repeated or expired requests,
+rechecks the current gear, override and factory inputs and uses the existing
+periodic 0x124 sender. An ACC transition cannot turn a tagged standby angle
+into an ACC request. The sender keeps its original angle and rate limits.
+
+The development firmware has no device selector for the independent
+policy. The positive test uses the compiled two-copy policy from the
+safety test library. Its approval still precedes the actual vehicle bus.
+Do not infer physical delivery, withdrawal or factory handoff from it.
+
 ## Cruise switch
 
 `WrxCruiseSwitch` observes bus 1 separately from the stock CAN parsers.
@@ -61,7 +86,7 @@ clears it immediately. The first sample after reconnect cannot arm it.
 The MADS state machine uses this for `MadsMainCruiseAllowed`. The separate
 `wrxStandbyDrive` flag confirms a forward gear in standby using the existing
 WRX checks. Only MADS can use this flag to interpret an unknown gear.
-Stock `gearShifter`, dashboard `cruiseState.available` and actual ACC
+On the stock path, `gearShifter`, dashboard `cruiseState.available` and actual ACC
 `cruiseState.enabled` (0x222) retain their original meanings. An older
 CarState recording omits the new fields, so replay the CAN inputs through
 the updated interface to reconstruct them.
@@ -74,9 +99,14 @@ format. The command reads local files and never opens a CAN connection.
 
 ```sh
 python -m openpilot.tools.wrx.replay /path/to/route-prefix--*--rlog.zst
+python -m unittest openpilot.selfdrive.controls.tests.test_wrx_lateral openpilot.selfdrive.selfdrived.tests.test_wrx_mads
 (cd opendbc_repo && python -m unittest discover -s opendbc/car/subaru/tests -t .)
 (cd opendbc_repo && python -m unittest opendbc.safety.tests.test_subaru.TestSubaruGen2AngleStockLongitudinalSafety.test_wrx_2024_acc_authority)
 ```
+
+The host tests supply synthetic state and permission reports to the actual
+controls and sender code. The separate compiled policy tests below exercise
+real safety decisions from CAN inputs.
 
 The replay compares every generated CAN list against recorded `sendcan`,
 including the counter, payload, bus, order and empty ticks. It reports active
@@ -114,7 +144,7 @@ explicit heartbeat states. Standby steering is inhibited during shifts.
 
 The WRX uses the stock `steeringPressed` threshold (absolute sensor torque
 above 80). Native sunnypilot enters `overriding` and keeps the existing
-session active. The WRX fixture also suppresses angle requests during the
+session active. The independent WRX controller suppresses angle requests during the
 override. The controller and C safety checks both require an inactive
 0x124 after an override interrupts active steering, even if the torque
 has already dropped by the next steering tick. This uses the existing

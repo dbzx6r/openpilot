@@ -10,7 +10,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
-from opendbc.car.subaru.tests.wrx_mads import WrxMadsInterface
+from opendbc.car.subaru.wrx_mads import WrxMadsInterface
 from opendbc.car.subaru.values import CAR, DBC
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -36,6 +36,7 @@ class TestWrxMads(unittest.TestCase):
           for (ecu, addr, _), versions in FW_VERSIONS[PLATFORM].items()]
     cp = CarInterface.get_params(PLATFORM, gen_empty_fingerprint(), fw, False, False, False)
     cp.carFw, cp.fingerprintSource = fw, "fw"
+    cp.alternativeExperience = experience
     self.ci = CarInterface(cp) if mode is None else WrxMadsInterface(cp)
     self.ci.update([])
     self.pack = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg
@@ -45,7 +46,7 @@ class TestWrxMads(unittest.TestCase):
     self.lib.init_tests()
     if mode is not None:
       self.assertTrue(self.lib.wrx_mads_init(experience, False))
-      self.ci.brake_mode = mode
+      self.assertEqual(self.ci.brake_mode, mode)
     else:
       self.assertEqual(experience, 0)
     self.mads = mode is not None
@@ -95,6 +96,8 @@ class TestWrxMads(unittest.TestCase):
         self.lib.safety_heartbeat_mads(heartbeat and self.intent["mads_enabled"])
         self.ci.mads_active, self.ci.lateral_allowed = self.intent["mads_active"], lateral
       cc = structs.CarControl(enabled=self.intent["enabled"], latActive=self.intent["lat_active"])
+      if self.mads and cc.latActive and not cc.enabled:
+        cc.wrxMadsMonoTime = self.now
       cc.cruiseControl.cancel = cancel
       # Known test stimulus. Standby logs do not contain a model steering target.
       cc.actuators.steeringAngleDeg = 1.0 if cc.latActive else cs.steeringAngleDeg
@@ -350,9 +353,22 @@ class TestWrxMads(unittest.TestCase):
     self.assertFalse(self.lib.get_controls_allowed_lateral())
     self.assertFalse(any(self.cycle(True)))
 
+  def test_first_permission_disagreement(self):
+    self.engage()
+    self.addCleanup(setattr, self.lib, "safety_redundancy_fault", False)
+    self.lib.wrx_test_drop_secondary_heartbeat()
+    self.assertFalse(self.lib.safety_controls_allowed_mads())
+    self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+    self.assertTrue(self.lib.safety_redundancy_fault)
+    self.assertFalse(self.lib.safety_controls_allowed_mads())
+    self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+
   def test_heartbeat_mismatch(self):
     self.engage()
+    self.assertTrue(self.lib.safety_controls_allowed_mads())
     self.lib.safety_heartbeat_mads(False)
+    self.assertTrue(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(self.lib.safety_controls_allowed_mads())
     self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
     for _ in range(3):
       self.lib.safety_heartbeat_check()
