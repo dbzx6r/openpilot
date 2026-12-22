@@ -412,6 +412,10 @@ struct CanData {
   dat     @2 :Data;
   src     @3 :UInt8;
 
+  # Host intent only, for active WRX bus 0 0x124 in sendcan. Both false on older logs.
+  wrxCruiseRequest @4 :Bool;
+  wrxMadsRequest @5 :Bool;
+
   deprecated :group {
     busTime @1 :UInt16;
   }

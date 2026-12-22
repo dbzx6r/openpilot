@@ -113,6 +113,7 @@ class Car:
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
     controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly and not self.CP.passive
     self.wrx_mads = controller_available and configure_wrx_mads(self.CI, self.params)
+    self.wrx_angle = getattr(self.CI, 'wrx_main_switch', None) is not None
     if self.wrx_mads:
       self.CI = WrxMadsInterface(self.CP)
     else:
@@ -251,7 +252,15 @@ class Car:
       if self.wrx_mads:
         update_permission(self.CI, self.sm, now_nanos)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
-      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
+      # Record the control actually consumed by apply. The latest carControl in
+      # the log can already be for the next tick when sendcan is published.
+      owner = None
+      if self.wrx_angle and CC.latActive:
+        if CC.enabled and CS.cruiseState.enabled and not CC.wrxMadsMonoTime:
+          owner = 'cruise'
+        elif self.wrx_mads and CC.wrxMadsMonoTime and not CC.enabled and not CS.cruiseState.enabled:
+          owner = 'mads'
+      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid, wrx_owner=owner))
 
       self.CC_prev = CC
 

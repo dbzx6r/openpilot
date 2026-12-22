@@ -26,13 +26,14 @@ def _get_writer_fields(schema):
   return _cached_writer_fields
 
 
-def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True):
+def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True, *, wrx_owner=None):
   """Convert list of CAN messages to Cap'n Proto serialized bytes.
 
   Args:
     can_msgs: List of tuples [(address, data_bytes, src), ...]
     msgtype: 'can' or 'sendcan'
     valid: Whether the event is valid
+    wrx_owner: Optional WRX steering source for logging only. Never part of the CAN payload.
 
   Returns:
     Cap'n Proto serialized bytes
@@ -53,6 +54,9 @@ def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True):
       f._set_by_field(addr_f, msg[0])
       f._set_by_field(dat_f, msg[1])
       f._set_by_field(src_f, msg[2])
+      if wrx_owner and msgtype == 'sendcan' and msg[0] == 0x124 and msg[2] == 0 and len(msg[1]) == 8 and msg[1][1] & 0x10:
+        f.wrxCruiseRequest = wrx_owner == 'cruise'
+        f.wrxMadsRequest = wrx_owner == 'mads'
 
   return dat.to_bytes()
 
