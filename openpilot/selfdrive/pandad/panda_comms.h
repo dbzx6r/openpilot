@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,12 +11,24 @@
 #define SPI_BUF_SIZE 4096
 
 
+// Read-only H7 validation request 0xa9. Both the H7 and Cuatro are little endian.
+struct WrxTxStats {
+  uint32_t submitted, cancel_requests, sent, cancelled, sent_despite_cancel;
+  uint32_t sent_without_cancel_flag, unknown, pending, last_cancel_observation_us;
+
+  bool consistent() const {
+    return pending <= 1U && submitted == sent + cancelled + sent_despite_cancel + sent_without_cancel_flag + unknown + pending;
+  }
+};
+static_assert(sizeof(WrxTxStats) == 36);
+
 class PandaSpiHandle {
 public:
   std::string hw_serial;
 
   PandaSpiHandle(std::string serial);
   ~PandaSpiHandle();
+  std::optional<WrxTxStats> read_wrx_tx(bool factory);
 
   int control_write(uint8_t request, uint16_t param1, uint16_t param2, unsigned int timeout=TIMEOUT);
   int control_read(uint8_t request, uint16_t param1, uint16_t param2, unsigned char *data, uint16_t length, unsigned int timeout=TIMEOUT);

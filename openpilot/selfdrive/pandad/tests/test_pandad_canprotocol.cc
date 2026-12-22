@@ -165,10 +165,63 @@ void test_panda_permissions() {
   }
 }
 
+void test_wrx_tx_reporting() {
+  const WrxTxStats sample{16, 6, 5, 3, 2, 1, 4, 1, 173};
+  CHECK(sample.consistent());
+  WrxTxStats invalid{};
+  invalid.submitted = 1;
+  CHECK(!invalid.consistent());
+  invalid.pending = invalid.submitted = 2;
+  CHECK(!invalid.consistent());
+  WrxTxStats wrapped{};
+  wrapped.sent = UINT32_MAX;
+  wrapped.cancelled = 1;
+  CHECK(wrapped.consistent());
+
+  using Type = cereal::PandaState::PandaType;
+  using Model = cereal::CarParams::SafetyModel;
+  for (Type type : {Type::CUATRO, Type::RED_PANDA}) {
+    for (Model model : {Model::SUBARU, Model::NO_OUTPUT}) {
+      for (uint16_t param : {9, 25, 0x109, 0x209}) {
+        health_t health{};
+        health.safety_mode_pkt = static_cast<uint8_t>(model);
+        health.safety_param_pkt = param;
+        MessageBuilder msg;
+        auto ps = msg.initEvent().initPeripheralState();
+        ps.setPandaType(type);
+        int reads = 0;
+        log_wrx_tx(ps, health, [&](bool factory) {
+          ++reads;
+          return factory ? WrxTxStats{} : sample;
+        });
+        const bool eligible = type == Type::CUATRO && model == Model::SUBARU && (param == 0x109 || param == 0x209);
+        CHECK(reads == (eligible ? 2 : 0));
+        CHECK(ps.hasWrxHostTx() == eligible);
+        CHECK(ps.hasWrxFactoryTx() == eligible);
+        if (!eligible) continue;
+        auto tx = ps.getWrxHostTx();
+        CHECK(tx.getSubmitted() == 16 && tx.getCancelRequests() == 6 && tx.getSent() == 5);
+        CHECK(tx.getCancelled() == 3 && tx.getSentDespiteCancel() == 2 && tx.getSentWithoutCancelFlag() == 1);
+        CHECK(tx.getUnknown() == 4 && tx.getPending() == 1 && tx.getLastCancelObservationUs() == 173);
+        CHECK(tx.getReadEndMonoTime() >= tx.getReadStartMonoTime());
+        CHECK(ps.getWrxFactoryTx().getSubmitted() == 0);
+
+        MessageBuilder partial;
+        auto snapshot = partial.initEvent().initPeripheralState();
+        snapshot.setPandaType(type);
+        log_wrx_tx(snapshot, health, [&](bool factory) { return factory ? std::make_optional(sample) : std::nullopt; });
+        CHECK(!snapshot.hasWrxHostTx() && snapshot.hasWrxFactoryTx());
+        CHECK(snapshot.getWrxFactoryTx().getSent() == 5);
+      }
+    }
+  }
+}
+
 int main() {
   return run_native_test([]() {
     test_can_protocol();
     test_mads_heartbeat();
     test_panda_permissions();
+    test_wrx_tx_reporting();
   });
 }

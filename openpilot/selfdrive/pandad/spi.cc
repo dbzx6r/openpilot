@@ -222,6 +222,18 @@ static bool check_crc(const uint8_t *data, uint32_t len) {
 }
 
 
+std::optional<WrxTxStats> PandaSpiHandle::read_wrx_tx(bool factory) {
+  // Diagnostic only. Skip a busy bus and avoid the normal unlimited retry loop.
+  std::unique_lock guard(hw_lock, std::try_to_lock);
+  if (!guard.owns_lock()) return std::nullopt;
+  WrxTxStats stats{};
+  ControlPacket_t packet{0xa9, static_cast<uint16_t>(factory ? 1 : 2), 0, sizeof(stats)};
+  int n = spi_transfer(0, random_id(), reinterpret_cast<uint8_t *>(&packet), sizeof(packet),
+                       reinterpret_cast<uint8_t *>(&stats), sizeof(stats), millis_since_boot() + 1.0);
+  if (n != static_cast<int>(sizeof(stats)) || !stats.consistent()) return std::nullopt;
+  return stats;
+}
+
 int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, unsigned int timeout) {
   // timeout of 0 means forever
   const double deadline = (timeout == 0) ? INFINITY : millis_since_boot() + std::max(timeout, SPI_MIN_TIMEOUT);

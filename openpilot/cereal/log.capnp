@@ -695,6 +695,25 @@ struct PeripheralState {
   current @2 :UInt32;
   fanSpeedRpm @3 :UInt16;
 
+  # Optional, non-atomic snapshots of the two dedicated WRX 0x124 buffers.
+  # A missing snapshot is not a zero count. No information about EPS acceptance.
+  wrxHostTx @5 :WrxTxStats;
+  wrxFactoryTx @6 :WrxTxStats;
+
+  struct WrxTxStats {
+    submitted @0 :UInt32;
+    cancelRequests @1 :UInt32;
+    sent @2 :UInt32;
+    cancelled @3 :UInt32;
+    sentDespiteCancel @4 :UInt32;
+    sentWithoutCancelFlag @5 :UInt32;
+    unknown @6 :UInt32;
+    pending @7 :UInt32;
+    lastCancelObservationUs @8 :UInt32;
+    readStartMonoTime @9 :UInt64;
+    readEndMonoTime @10 :UInt64;
+  }
+
   deprecated :group {
     usbPowerMode @4 :Deprecated.UsbPowerModeDEPRECATED;
   }

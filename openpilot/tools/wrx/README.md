@@ -166,6 +166,30 @@ modulo 2^32. Repeated reads do not clear the counts. The last observation
 interval starts at zero and may also be zero for immediate completion.
 It cannot establish physical withdrawal latency or steering rack response.
 
+On the Cuatro Subaru profiles 0x109 and 0x209, `pandad` samples these
+counters at 2 Hz in the existing `peripheralState` log. The two optional
+fields are `wrxHostTx` and `wrxFactoryTx`. Each has its own
+`readStartMonoTime` and `readEndMonoTime` in nanoseconds on the host.
+These bracket the read, not the transmission. They may follow the event
+timestamp. The samples are independent. A busy SPI mutex, failed read,
+short response or inconsistent total leaves the affected field absent.
+Check presence before reading it. An all-zero sample can be valid.
+Diagnostic reads use a 1 ms SPI retry deadline. Lock and kernel I/O time
+can exceed that deadline. Ordinary Subaru profile 9 skips these reads.
+
+Compare samples within the same Panda boot. Count completed transmissions
+using the change in `sent + sentDespiteCancel + sentWithoutCancelFlag`.
+Report the two cancellation races separately. A pending or unknown result
+is unresolved. Never count a returned CAN echo as a completion.
+
+The host counter includes inactive frames and ordinary ACC steering.
+To investigate an independent request, check the full rlog for the
+independent grant, ACC state, `sendcan`, camera 0x124, returned and
+rejected frames, and both counter snapshots. Compare the measured 0x11A
+angle with the requested angle alongside driver torque, EPS output and
+faults on 0x119. Mixed intervals cannot attribute a cancellation to a
+particular request. The counters do not show which ECU accepted a frame.
+
 ## Cruise switch
 
 `WrxCruiseSwitch` observes bus 1 separately from the stock CAN parsers.

@@ -226,6 +226,33 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
   return ignition_local;
 }
 
+void log_wrx_tx(cereal::PeripheralState::Builder &ps, const health_t &health,
+                const std::function<std::optional<WrxTxStats>(bool factory)> &read_stats) {
+  // Only the independent 2024 WRX development profiles have dedicated buffers.
+  if (ps.getPandaType() != cereal::PandaState::PandaType::CUATRO ||
+      health.safety_mode_pkt != static_cast<uint8_t>(cereal::CarParams::SafetyModel::SUBARU) ||
+      (health.safety_param_pkt != 0x109U && health.safety_param_pkt != 0x209U)) {
+    return;
+  }
+  for (bool factory : {false, true}) {
+    uint64_t start = nanos_since_boot();
+    auto stats = read_stats(factory);
+    if (!stats) continue;
+    auto tx = factory ? ps.initWrxFactoryTx() : ps.initWrxHostTx();
+    tx.setReadStartMonoTime(start);
+    tx.setReadEndMonoTime(nanos_since_boot());
+    tx.setSubmitted(stats->submitted);
+    tx.setCancelRequests(stats->cancel_requests);
+    tx.setSent(stats->sent);
+    tx.setCancelled(stats->cancelled);
+    tx.setSentDespiteCancel(stats->sent_despite_cancel);
+    tx.setSentWithoutCancelFlag(stats->sent_without_cancel_flag);
+    tx.setUnknown(stats->unknown);
+    tx.setPending(stats->pending);
+    tx.setLastCancelObservationUs(stats->last_cancel_observation_us);
+  }
+}
+
 void send_peripheral_state(Panda *panda, PubMaster *pm) {
   auto health_opt = panda->get_state();
   if (!health_opt) {
@@ -245,6 +272,7 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
 
   uint16_t fan_speed_rpm = panda->get_fan_speed();
   ps.setFanSpeedRpm(fan_speed_rpm);
+  log_wrx_tx(ps, health, [panda](bool factory) { return panda->get_wrx_tx(factory); });
 
   pm->send("peripheralState", msg);
 }
