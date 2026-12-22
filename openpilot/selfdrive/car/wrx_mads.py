@@ -1,8 +1,12 @@
 """A running WRX lateral session alone never authorizes an angle."""
+from pathlib import Path
+
 from opendbc.car import structs
 from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS
 from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES, wrx_mads_param
 from openpilot.cereal import custom, log
+from openpilot.common.basedir import BASEDIR
+from openpilot.common.hardware import HARDWARE
 
 SafetyModel = structs.CarParams.SafetyModel
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
@@ -10,16 +14,44 @@ State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 STATE_TIMEOUT_NS = 100_000_000
 
 
-def wrx_mads_configured(ci, params):
-  # The car interface must identify the exact WRX and supply a compatible
-  # safety profile. A stored toggle alone cannot select the policy.
-  cp = ci.CP
-  if (getattr(ci, 'wrx_main_switch', None) is None or cp.passive or cp.dashcamOnly or
-      cp.alternativeExperience not in WRX_MADS_MODES or not params.get_bool("Mads")):
+def wrx_mads_build() -> bool:
+  # Build selection only. pandad checks the installed firmware signature and
+  # standby steering still requires the live matching Panda readback.
+  if HARDWARE.get_device_type() != "mici":
     return False
-  mode = params.get("MadsSteeringMode", return_default=True)
-  return (mode in (0, 1, 2) and cp.alternativeExperience == WRX_MADS_MODES[mode] and len(cp.safetyConfigs) == 1 and
+  obj = Path(BASEDIR, "panda/board/obj")
+  try:
+    version = (obj / "version").read_bytes()
+    return version.endswith(b"-DEBUG-WRX-MADS") and version + b"\x00" in (obj / "panda_h7.bin.signed").read_bytes()
+  except OSError:
+    return False
+
+
+def wrx_mads_profile(cp, mode):
+  return (mode in (0, 1, 2) and cp.alternativeExperience == WRX_MADS_MODES[mode] and
+          not cp.passive and not cp.dashcamOnly and len(cp.safetyConfigs) == 1 and
           cp.safetyConfigs[0].safetyModel == SafetyModel.subaru and cp.safetyConfigs[0].safetyParam == wrx_mads_param(cp))
+
+
+def wrx_mads_configured(ci, params):
+  return (getattr(ci, 'wrx_main_switch', None) is not None and params.get_bool("WrxMads") and
+          wrx_mads_profile(ci.CP, params.get("MadsSteeringMode")))
+
+
+def configure_wrx_mads(ci, params):
+  # Only card may select a profile, once per ignition after firmware identification.
+  # Param 9 is shared with other cars. wrx_main_switch requires the exact 2024 6MT.
+  cp = ci.CP
+  if (getattr(ci, 'wrx_main_switch', None) is None or ci.CC is None or cp.passive or cp.dashcamOnly or
+      cp.alternativeExperience != 0 or len(cp.safetyConfigs) != 1 or cp.safetyConfigs[0].safetyModel != SafetyModel.subaru or
+      cp.safetyConfigs[0].safetyParam != 9 or not params.get_bool("WrxMads") or not wrx_mads_build()):
+    return False
+  mode = params.get("MadsSteeringMode")
+  if mode not in (0, 1, 2):
+    return False
+  cp.safetyConfigs[0].safetyParam = wrx_mads_param(cp)
+  cp.alternativeExperience = WRX_MADS_MODES[mode]
+  return True
 
 
 def panda_state_valid(sm, CP) -> bool:

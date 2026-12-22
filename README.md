@@ -1,6 +1,6 @@
 ## WRX development branch for comma four
 
-The [experimental MADS state publisher](openpilot/tools/wrx/README.md) uses [sunnypilot](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208/openpilot/sunnypilot/mads). It runs separately from the stock steering controller. [License](openpilot/selfdrive/selfdrived/mads/LICENSE.md)
+The [experimental WRX MADS integration](openpilot/tools/wrx/README.md) uses [sunnypilot](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208/openpilot/sunnypilot/mads). The ordinary branch build retains ACC-only steering. An isolated development build connects independent Panda permission to the WRX controller. It defaults off and has no vehicle validation. [License](openpilot/selfdrive/selfdrived/mads/LICENSE.md)
 
 This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
 This software is licensed under a custom license requiring permission for use.
@@ -10,7 +10,7 @@ Based on the [openpilot v1.0 source](https://github.com/commaai/openpilot/tree/8
 The Subaru changes adapt [TPNxl's manual WRX work](https://github.com/TPNxl/opendbc/commit/8177c7bd35e26954af35752d9642f1ef734124f6) to the v1.0 vehicle and safety APIs. Only the recorded 2024 6MT and donor 2026 tS 6MT firmware sets are recognized. There is no forced fingerprint. Neither profile has verified steering on this build.
 
 - Both manual profiles require matching EyeSight camera and ABS firmware. The engine query can time out on bus 1. If the engine replies, its firmware must also match. Transmission ECU or gear-message evidence keeps the profile passive.
-- Factory EyeSight controls speed. Experimental lateral control depends on engaged adaptive cruise and the development Panda angle checks. Release mode stays passive. The MADS state publisher cannot authorize steering.
+- Factory EyeSight controls speed. Ordinary lateral control depends on engaged adaptive cruise and the development Panda angle checks. Only the 2024 6MT can select independent authorization in the matched development build. Release mode stays passive.
 - The 2026 profile retains the donor's assumption of a forward gear. The 2024 profile uses the same cruise signal and withdraws its forward assumption on clutch, neutral, brake, cruise fault or stale input. A new cruise engagement is required after a shift. Entry requires at least 20 mph and control drops out below 16 mph.
 - Neither profile measures direction independently. The 2024 uses the donor's vehicle geometry. Hardware verification of the CAN fault, steering, relay isolation and disengagement is still required before active testing.
 

@@ -3,9 +3,31 @@
 This development branch starts at openpilot `d1f8aec` and opendbc `86f3731`.
 It keeps the stock angle sender, manual ACC shift logic, driver monitoring
 and `sendcan`. The matching Panda and opendbc revisions are pinned by this
-repository. The stock ACC requirement remains in force on a vehicle.
-The independent WRX safety policy runs in the PC tests and an explicit
-Cuatro H7 validation build. It is not enabled by a branch update.
+repository. Normal builds keep the ACC requirement. The hardware behavior of
+the independent policy is unverified. There is no live MADS release.
+
+## Comma four development build
+
+The local development build uses the standard `panda_h7` application, bootstub,
+signing step and updater. Only an explicit build with `WRX_MADS_BUILD=1`
+selects the independent policy. The release build rejects that option.
+The application version ends in `-DEBUG-WRX-MADS`. The body application
+and bootstubs retain their normal configuration. The development app
+reserves two TX slots and sets up the timer even when the switch is off.
+
+On a comma four with that build, Driving settings exposes **WRX MADS**
+while offroad. The persistent switch defaults off. A saved `Mads` setting
+from a different fork has no effect. The selection takes effect when
+`card` starts next time. It requires ordinary openpilot to be enabled and
+an exact, non-passive 2024 WRX manual firmware match. Steering can remain
+active under braking in mode 0. The UI treats a paused or overridden
+lateral session as engaged for restart protection.
+
+The local version and application are build identifiers. The usual
+`pandad` signature check, Panda configuration and live permission checks
+remain in force. The UI cannot grant permission. A normal build or an
+off switch leaves the stock Subaru parameter at 9 and sends no MADS
+heartbeat bit. A preselected independent profile is rejected at startup.
 
 ## MADS heartbeat and permission reporting
 
@@ -32,10 +54,9 @@ It keeps its events and timer separate from stock alerts. A hard disable
 wins over a simultaneous pause. A brake held at entry respects the selected
 pause or disengage mode from the first tick.
 
-The publisher reads `Mads` (default off), `MadsMainCruiseAllowed`,
-`MadsUnifiedEngagementMode` and `MadsSteeringMode` at startup. An existing
-stored setting can carry across branch changes. The device profile still
-selects ordinary ACC only. There is no live MADS switch.
+The publisher reads `WrxMads`, `MadsMainCruiseAllowed`,
+`MadsUnifiedEngagementMode` and `MadsSteeringMode` at startup. Both the
+publisher and controls require a matching profile and brake policy.
 
 Native mismatch handling uses `pandaStates.controlsAllowedLateral`.
 While MADS is active and ordinary openpilot is disabled, a denial increments
@@ -116,7 +137,7 @@ ordering under load, steering continuity or physical vehicle acceptance.
 
 ### Reading steering transmission outcomes
 
-The validation ELF exposes a read-only SPI request `0xa9`. The H7 test
+The dedicated ELF and matched development app expose a read-only SPI request `0xa9`. The H7 test
 uses `tx_stats(p, mask)` with mask 1 for EyeSight and 2 for the host.
 Index is zero. Each 36-byte response contains nine little-endian uint32
 fields in the order below. Existing health packets and submission echoes
@@ -170,7 +191,7 @@ format. The command reads local files and never opens a CAN connection.
 
 ```sh
 python -m openpilot.tools.wrx.replay /path/to/route-prefix--*--rlog.zst
-python -m unittest openpilot.selfdrive.controls.tests.test_wrx_lateral openpilot.selfdrive.selfdrived.tests.test_wrx_mads
+python -m unittest openpilot.selfdrive.car.tests.test_wrx_startup openpilot.selfdrive.controls.tests.test_wrx_lateral openpilot.selfdrive.selfdrived.tests.test_wrx_mads
 (cd opendbc_repo && python -m unittest discover -s opendbc/car/subaru/tests -t .)
 (cd opendbc_repo && python -m unittest opendbc.safety.tests.test_subaru.TestSubaruGen2AngleStockLongitudinalSafety.test_wrx_2024_acc_authority)
 ```

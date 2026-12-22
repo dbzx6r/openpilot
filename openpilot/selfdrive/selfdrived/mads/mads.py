@@ -7,7 +7,7 @@ See the accompanying LICENSE.md for the custom license and attribution.
 
 from opendbc.car import structs
 from openpilot.cereal import log
-from openpilot.selfdrive.car.wrx_mads import IGNORED_SAFETY_MODES, panda_state_valid
+from openpilot.selfdrive.car.wrx_mads import IGNORED_SAFETY_MODES, panda_state_valid, wrx_mads_profile
 from openpilot.selfdrive.selfdrived.mads.events import EventNameSP, MadsEvents
 from openpilot.selfdrive.selfdrived.mads.state import GEARS_ALLOW_PAUSED_SILENT, State, StateMachine
 
@@ -28,12 +28,10 @@ class ModularAssistiveDrivingSystem:
   def __init__(self, selfdrive):
     self.selfdrive = selfdrive
     params = selfdrive.params
-    self.enabled_toggle = params.get_bool("Mads")
     self.main_enabled_toggle = params.get("MadsMainCruiseAllowed", return_default=True)
     self.unified_engagement_mode = params.get("MadsUnifiedEngagementMode", return_default=True)
-    self.steering_mode_on_brake = params.get("MadsSteeringMode", return_default=True)
-    if self.steering_mode_on_brake not in (0, 1, 2):
-      self.enabled_toggle = False
+    self.steering_mode_on_brake = params.get("MadsSteeringMode")
+    self.enabled_toggle = params.get_bool("WrxMads") and wrx_mads_profile(selfdrive.CP, self.steering_mode_on_brake)
     self.events = MadsEvents()
     self.events_sp = MadsEvents()
     self.state_machine = StateMachine(self)

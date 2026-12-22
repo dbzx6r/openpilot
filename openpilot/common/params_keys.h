@@ -87,7 +87,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LateralManeuverMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"LongitudinalManeuverMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"LongitudinalPersonality", {PERSISTENT, INT, std::to_string(static_cast<int>(cereal::LongitudinalPersonality::STANDARD))}},
-    {"Mads", {PERSISTENT, BOOL, "0"}},
     {"MadsMainCruiseAllowed", {PERSISTENT, BOOL, "1"}},
     {"MadsSteeringMode", {PERSISTENT, INT, "0"}},
     {"MadsUnifiedEngagementMode", {PERSISTENT, BOOL, "1"}},
@@ -147,4 +146,5 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ChestnutLoading", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
     {"ChestnutRetry", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"Version", {PERSISTENT, STRING}},
+    {"WrxMads", {PERSISTENT, BOOL, "0"}},
 };

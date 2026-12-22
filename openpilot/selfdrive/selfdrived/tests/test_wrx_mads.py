@@ -20,16 +20,23 @@ class PandaSubscription(dict):
 
 class TestWrxMads(unittest.TestCase):
   def setUp(self):
-    settings = {"Mads": True, "MadsMainCruiseAllowed": True, "MadsUnifiedEngagementMode": True, "MadsSteeringMode": 0}
+    settings = {"WrxMads": True, "MadsMainCruiseAllowed": True, "MadsUnifiedEngagementMode": True, "MadsSteeringMode": 0}
     params = SimpleNamespace(get_bool=settings.get, get=lambda k, **kw: settings[k])
-    self.ps = log.PandaState.new_message(safetyModel="subaru", safetyParam=9, controlsAllowedLateral=True, controlsAllowedMads=True)
-    self.cp = car.CarParams.new_message(safetyConfigs=[{"safetyModel": "subaru", "safetyParam": 9}])
+    self.ps = log.PandaState.new_message(safetyModel="subaru", safetyParam=0x209, alternativeExperience=1024,
+                                         controlsAllowedLateral=True, controlsAllowedMads=True)
+    self.cp = car.CarParams.new_message(alternativeExperience=1024, safetyConfigs=[{"safetyModel": "subaru", "safetyParam": 0x209}])
     self.sm = PandaSubscription(self.ps)
     self.sd = SimpleNamespace(CP=self.cp, sm=self.sm, params=params, initialized=True, enabled=False, events=Events(),
                               state_machine=StateMachine(), disengage_on_accelerator=False, CS_prev=car.CarState.new_message())
     self.mads = ModularAssistiveDrivingSystem(self.sd)
     self.cs = car.CarState.new_message(canValid=True, vEgo=18., wrxStandbyDrive=True)
     self.cs.cruiseState.wrxMainQualified = True
+
+  def test_ordinary_profile_and_mode_mismatch_cannot_send_mads_heartbeat(self):
+    for param, alt in ((9, 0), (9, 1024), (0x109, 1024), (0x209, 5120)):
+      self.cp.safetyConfigs[0].safetyParam = param
+      self.cp.alternativeExperience = alt
+      self.assertFalse(ModularAssistiveDrivingSystem(self.sd).enabled_toggle)
 
   def tick(self, *extra, valid=True):
     self.sd.events.clear()

@@ -135,7 +135,8 @@ class UIState:
 
   @property
   def engaged(self) -> bool:
-    return self.started and self.sm["selfdriveState"].enabled
+    ss = self.sm["selfdriveState"]
+    return self.started and (ss.enabled or ss.wrxMadsEngaged)
 
   def is_onroad(self) -> bool:
     return self.started
@@ -202,6 +203,11 @@ class UIState:
 
       if state in (log.SelfdriveState.OpenpilotState.preEnabled, log.SelfdriveState.OpenpilotState.overriding):
         self.status = UIStatus.OVERRIDE
+      elif ss.wrxMadsEngaged and not ss.enabled:
+        # Keep a paused or overridden session distinct from a lateral request.
+        cc = self.sm["carControl"]
+        steering = self.sm.all_checks(["carControl"]) and cc.latActive and cc.wrxMadsMonoTime != 0
+        self.status = UIStatus.ENGAGED if steering else UIStatus.OVERRIDE
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
 

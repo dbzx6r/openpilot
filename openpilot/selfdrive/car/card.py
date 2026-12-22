@@ -21,7 +21,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from opendbc.car.subaru.wrx_mads import WrxMadsInterface
-from openpilot.selfdrive.car.wrx_mads import update_permission, wrx_mads_configured
+from openpilot.selfdrive.car.wrx_mads import configure_wrx_mads, update_permission
 
 REPLAY = "REPLAY" in os.environ
 
@@ -111,16 +111,20 @@ class Car:
       self.RI = RI
 
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
-    self.wrx_mads = openpilot_enabled_toggle and wrx_mads_configured(self.CI, self.params)
+    controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly and not self.CP.passive
+    self.wrx_mads = controller_available and configure_wrx_mads(self.CI, self.params)
     if self.wrx_mads:
       self.CI = WrxMadsInterface(self.CP)
     else:
+      # A profile supplied before startup did not pass the selection above.
+      if any(cfg.safetyModel == structs.CarParams.SafetyModel.subaru and cfg.safetyParam in (0x109, 0x209)
+             for cfg in self.CP.safetyConfigs):
+        controller_available = False
       self.CP.alternativeExperience = 0
     extra = ['selfdriveStateSP'] if self.wrx_mads else []
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + extra)
 
-    controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
-    self.CP.passive = not controller_available or self.CP.dashcamOnly
+    self.CP.passive = not controller_available
     if self.CP.passive:
       safety_config = structs.CarParams.SafetyConfig()
       safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput

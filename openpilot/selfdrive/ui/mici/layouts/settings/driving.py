@@ -1,4 +1,5 @@
 from openpilot.cereal import log
+from openpilot.selfdrive.car.wrx_mads import wrx_mads_build
 
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
@@ -43,6 +44,14 @@ class DrivingLayoutMici(NavScroller):
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
+
+    if wrx_mads_build():
+      wrx_mads = BigParamControl("WRX MADS", "WrxMads",
+                                 description="Experimental 2024 WRX manual. Takes effect next ignition.\n" +
+                                             "Steering can stay on without set cruise and while braking. Use cruise main to turn it off.")
+      wrx_mads.set_enabled(ui_state.is_offroad)
+      self._scroller.add_widgets([wrx_mads])
+      self._refresh_toggles += (("WrxMads", wrx_mads),)
 
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
