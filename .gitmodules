@@ -1,6 +1,6 @@
 [submodule "panda"]
   path = panda
-  url = ../../commaai/panda.git
+  url = https://github.com/dbzx6r/panda.git
 [submodule "opendbc"]
   path = opendbc_repo
   url = https://github.com/dbzx6r/opendbc.git

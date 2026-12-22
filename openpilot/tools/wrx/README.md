@@ -1,10 +1,31 @@
 # WRX stock steering reference
 
 This development branch starts at openpilot `d1f8aec` and opendbc `86f3731`.
-It keeps the stock angle sender, manual ACC shift logic, driver monitoring,
-`sendcan` and Panda source pin `2ac5253`. The Subaru safety hooks now support
-a separate lateral decision in the PC integration test. On a vehicle the
-stock ACC requirement remains in force. There is no live MADS switch.
+It keeps the stock angle sender, manual ACC shift logic, driver monitoring
+and `sendcan`. The matching Panda and opendbc revisions are pinned by this
+repository. The stock ACC requirement remains in force on a vehicle.
+Only the PC fixture selects the independent WRX safety policy.
+
+## MADS heartbeat and permission reporting
+
+At 10 Hz, `pandad` sends the ordinary engagement bit in the first parameter
+of Panda request `0xf3`. The second parameter carries sunnypilot's
+`selfdriveStateSP.mads.enabled`, including a paused session. It stays false
+offroad, without ignition or without valid, live state messages. Panda
+clears both inputs on heartbeat loss. A heartbeat cannot grant permission.
+
+Panda reports the independent session in bit 10 of the existing health
+flags. Both safety copies must agree and the redundancy fault must be clear.
+`pandaStates.controlsAllowedMads` reports that bit alone.
+`controlsAllowedLateral` combines ordinary and independent permission, as
+in sunnypilot. `controlsAllowedLongitudinal` and the stock `controlsAllowed`
+report only ordinary permission. Individual commands still pass through
+the TX checks.
+
+The stock `selfdrived` process does not yet publish `selfdriveStateSP`.
+This is an experimental communication path with no live MADS switch.
+The native `test_pandad_canprotocol` test covers the optional message,
+expiry, paused state and all four permission combinations without hardware.
 
 ## Cruise switch
 

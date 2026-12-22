@@ -2,7 +2,7 @@
 
 #include "common/tests/native_test.h"
 #include "openpilot/cereal/messaging/messaging.h"
-#include "selfdrive/pandad/panda.h"
+#include "selfdrive/pandad/pandad.h"
 
 struct PandaTest : public Panda {
   PandaTest(int can_list_size, cereal::PandaState::PandaType hw_type);
@@ -110,6 +110,65 @@ void test_can_protocol() {
   }
 }
 
+void test_mads_heartbeat() {
+  SubMaster sm({"selfdriveState", "selfdriveStateSP"});
+  const uint64_t now = 1000000000ULL;
+  MessageBuilder ordinary_msg, sp_msg;
+  auto ordinary = ordinary_msg.initEvent();
+  ordinary.setLogMonoTime(now);
+  ordinary.initSelfdriveState().setEnabled(false);
+  auto sp = sp_msg.initEvent();
+  sp.setLogMonoTime(now);
+  auto mads = sp.initSelfdriveStateSP().initMads();
+
+  sm.update_msgs(now, {{"selfdriveState", ordinary.asReader()}});
+  CHECK(!mads_engaged(sm, now));
+  auto update = [&]() {
+    sm.update_msgs(now, {{"selfdriveState", ordinary.asReader()}, {"selfdriveStateSP", sp.asReader()}});
+    return mads_engaged(sm, now);
+  };
+  CHECK(!update());
+  mads.setEnabled(true);
+  mads.setActive(false);  // paused
+  CHECK(update());
+  mads.setActive(true);
+  CHECK(update());
+  CHECK(!mads_engaged(sm, now + 100000000ULL));
+  sp.setLogMonoTime(now + 1);
+  CHECK(!update());
+  sp.setLogMonoTime(now);
+  sp.setValid(false);
+  CHECK(!update());
+  sp.setValid(true);
+  ordinary.setValid(false);
+  CHECK(!update());
+  ordinary.setValid(true);
+  ordinary.getSelfdriveState().setEnabled(true);
+  mads.setEnabled(false);
+  CHECK(!update());
+}
+
+void test_panda_permissions() {
+  for (bool ordinary : {false, true}) {
+    for (bool independent : {false, true}) {
+      health_t health{};
+      health.flags_pkt = (ordinary ? HEALTH_FLAG_CONTROLS_ALLOWED : 0U) |
+                         (independent ? HEALTH_FLAG_CONTROLS_ALLOWED_MADS : 0U);
+      MessageBuilder msg;
+      auto ps = msg.initEvent().initPandaStates(1)[0];
+      fill_panda_state(ps, cereal::PandaState::PandaType::CUATRO, health);
+      CHECK(ps.getControlsAllowed() == ordinary);
+      CHECK(ps.getControlsAllowedLongitudinal() == ordinary);
+      CHECK(ps.getControlsAllowedLateral() == (ordinary || independent));
+      CHECK(ps.getControlsAllowedMads() == independent);
+    }
+  }
+}
+
 int main() {
-  return run_native_test(test_can_protocol);
+  return run_native_test([]() {
+    test_can_protocol();
+    test_mads_heartbeat();
+    test_panda_permissions();
+  });
 }

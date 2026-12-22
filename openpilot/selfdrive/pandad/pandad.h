@@ -5,7 +5,11 @@
 #include "common/params.h"
 #include "selfdrive/pandad/panda.h"
 
+class SubMaster;
+
 void pandad_main_thread(std::string serial);
+bool mads_engaged(SubMaster &sm, uint64_t now);
+void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::PandaType hw_type, const health_t &health);
 
 class PandaSafety {
 public:

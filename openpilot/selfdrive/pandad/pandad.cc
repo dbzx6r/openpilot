@@ -101,7 +101,12 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setSafetyRxInvalid(health.safety_rx_invalid_pkt);
   ps.setIgnitionLine((health.flags_pkt & HEALTH_FLAG_IGNITION_LINE) != 0U);
   ps.setIgnitionCan((health.flags_pkt & HEALTH_FLAG_IGNITION_CAN) != 0U);
-  ps.setControlsAllowed((health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED) != 0U);
+  const bool ordinary = (health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED) != 0U;
+  const bool independent = (health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED_MADS) != 0U;
+  ps.setControlsAllowed(ordinary);
+  ps.setControlsAllowedLateral(ordinary || independent);
+  ps.setControlsAllowedLongitudinal(ordinary);
+  ps.setControlsAllowedMads(independent);
   ps.setTxBufferOverflow(health.tx_buffer_overflow_pkt);
   ps.setRxBufferOverflow(health.rx_buffer_overflow_pkt);
   ps.setPandaType(hw_type);
@@ -244,14 +249,27 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool is_onroad, bool spoofing_started) {
+// A paused MADS session is still enabled. An absent or stale publisher is not.
+bool mads_engaged(SubMaster &sm, uint64_t now) {
+  if (!sm.allAliveAndValid({"selfdriveState", "selfdriveStateSP"})) {
+    return false;
+  }
+  const auto state = sm["selfdriveStateSP"];
+  // Match SubMaster's ten-period validity window at 100 Hz, including time in transit.
+  constexpr uint64_t max_age_ns = 100000000ULL;
+  return state.isSelfdriveStateSP() && state.getLogMonoTime() <= now && (now - state.getLogMonoTime() < max_age_ns) &&
+         state.getSelfdriveStateSP().getMads().getEnabled();
+}
+
+void process_panda_state(Panda *panda, PubMaster *pm, SubMaster &sm, bool engaged, bool is_onroad, bool spoofing_started) {
   auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started);
   if (!ignition_opt) {
     LOGE("Failed to get ignition_opt");
     return;
   }
 
-  panda->send_heartbeat(engaged);
+  const bool engaged_mads = is_onroad && *ignition_opt && mads_engaged(sm, nanos_since_boot());
+  panda->send_heartbeat(engaged, engaged_mads);
 }
 
 void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, bool is_onroad) {
@@ -344,7 +362,7 @@ void pandad_run(Panda *panda) {
   std::thread send_thread(can_send_thread, panda, fake_send);
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState"});
+  SubMaster sm({"selfdriveState", "selfdriveStateSP", "deviceState"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
   bool engaged = false;
@@ -366,7 +384,7 @@ void pandad_run(Panda *panda) {
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
       }
-      process_panda_state(panda, &pm, engaged, is_onroad, spoofing_started);
+      process_panda_state(panda, &pm, sm, engaged, is_onroad, spoofing_started);
       panda_safety.configureSafetyMode(is_onroad);
     }
 
