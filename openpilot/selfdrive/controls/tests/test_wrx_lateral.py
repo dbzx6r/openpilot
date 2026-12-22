@@ -37,13 +37,14 @@ class TestWrxLateral(unittest.TestCase):
           for (ecu, addr, _), versions in FW_VERSIONS[model].items()]
     cp = CarInterface.get_params(model, gen_empty_fingerprint(), fw, False, False, False)
     cp.carFw, cp.fingerprintSource, cp.alternativeExperience = fw, "fw", 1024
+    cp.safetyConfigs[0].safetyParam = 0x209
     self.cp = cp
     self.ci = WrxMadsInterface(cp)
     self.ci.update([])
     self.ctrl = self.controls()
     sm = self.sm = self.ctrl.sm
     self.ps = sm['pandaStates'][0]
-    self.ps.safetyModel, self.ps.safetyParam, self.ps.alternativeExperience = 'subaru', 9, 1024
+    self.ps.safetyModel, self.ps.safetyParam, self.ps.alternativeExperience = 'subaru', 0x209, 1024
     self.ps.controlsAllowedMads = self.ps.controlsAllowedLateral = True
     self.mads = sm['selfdriveStateSP'].mads
     self.mads.enabled = self.mads.active = self.mads.available = True

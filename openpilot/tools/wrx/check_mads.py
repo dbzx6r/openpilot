@@ -37,6 +37,8 @@ class TestWrxMads(unittest.TestCase):
     cp = CarInterface.get_params(PLATFORM, gen_empty_fingerprint(), fw, False, False, False)
     cp.carFw, cp.fingerprintSource = fw, "fw"
     cp.alternativeExperience = experience
+    if mode is not None:
+      cp.safetyConfigs[0].safetyParam = 0x209
     self.ci = CarInterface(cp) if mode is None else WrxMadsInterface(cp)
     self.ci.update([])
     self.pack = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg
@@ -381,6 +383,9 @@ class TestWrxMads(unittest.TestCase):
     self.assertEqual(self.lib.set_safety_hooks(structs.CarParams.SafetyModel.subaru, 9), 0)
     self.assertFalse(self.lib.get_controls_allowed_lateral())
     self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+    self.assertFalse(self.lib.wrx_mads_init(1024, False))
+    self.assertEqual(self.lib.set_safety_hooks(structs.CarParams.SafetyModel.subaru, 0x209), 0)
+    self.assertFalse(self.lib.wrx_mads_init(1024, True))
     self.assertFalse(self.lib.wrx_mads_init(1024 | 2048 | 4096, False))
     self.assertEqual(self.lib.set_safety_hooks(structs.CarParams.SafetyModel.subaru, 1), 0)
     self.assertFalse(self.lib.wrx_mads_init(1024, False))

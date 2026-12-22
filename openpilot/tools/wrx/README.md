@@ -4,7 +4,8 @@ This development branch starts at openpilot `d1f8aec` and opendbc `86f3731`.
 It keeps the stock angle sender, manual ACC shift logic, driver monitoring
 and `sendcan`. The matching Panda and opendbc revisions are pinned by this
 repository. The stock ACC requirement remains in force on a vehicle.
-Only the PC fixture selects the independent WRX safety policy.
+The independent WRX safety policy runs in the PC tests and an explicit
+Cuatro H7 validation build. It is not enabled by a branch update.
 
 ## MADS heartbeat and permission reporting
 
@@ -69,10 +70,49 @@ rechecks the current gear, override and factory inputs and uses the existing
 periodic 0x124 sender. An ACC transition cannot turn a tagged standby angle
 into an ACC request. The sender keeps its original angle and rate limits.
 
-The development firmware has no device selector for the independent
-policy. The positive test uses the compiled two-copy policy from the
-safety test library. Its approval still precedes the actual vehicle bus.
-Do not infer physical delivery, withdrawal or factory handoff from it.
+## Cuatro H7 firmware validation
+
+The host and Panda use the existing alternative-experience and safety-mode
+requests. In the validation build, a non-car mode must precede a fresh
+alternative-experience selection. The next mode change consumes it once.
+Only Cuatro with the matching Subaru angle profile can configure independent
+permission. The test profiles distinguish the BSD input set (`0x109`) and
+the version without BSD (`0x209`). Both safety copies must agree before
+configuration. Existing MADS brake policies, heartbeat, input validation
+and per-command checks still apply. Ordinary Panda builds fall back to
+SILENT on either marked profile. Stock WRX discovery keeps parameter 9.
+
+The validation target reserves two dedicated transmit buffers, one per
+steering source. It removes two elements from the receive FIFO to fit in
+the same message RAM. A valid active EyeSight 0x124 takes priority, including
+its first inactive release. Host angles use the current inactive camera
+counter and a recomputed checksum. Both safety copies check the resulting
+payload. At most one host submission can use that camera interval. Steering
+never waits in the ordinary transmit ring in this profile.
+
+A new camera frame or a loss of authorization requests cancellation of
+pending host steering. TIM2 limits pending frames to the 20 ms camera
+interval even without further inputs. If a pending factory frame prevents
+submission of its release, Panda counts the overflow and waits for a fresh
+release. It never replays a missed request. A transmission already in
+progress may finish despite cancellation. Submission echoes cannot tell
+which frame reached the steering rack.
+
+To exercise the compiled firmware from the repository root, use the Panda
+build dependencies, ARM embedded toolchain, Unicorn 2 and pyelftools.
+Use a PC with the pinned submodules and no release environment variables.
+
+```sh
+export PYTHONPATH="$PWD/opendbc_repo:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+(cd panda && scons -j3 board/obj/wrx_mads_h7/main.elf)
+python panda/tests/wrx_mads/validate_h7.py panda/board/obj/wrx_mads_h7/main.elf
+```
+
+This explicit target builds an unsigned application ELF only. The tests
+execute the firmware handlers with simulated CAN registers and SPI DMA.
+They supply timer ticks, invoke the compare handler and model both outcomes
+of a cancellation race. They cannot establish interrupt latency, bus
+ordering under load, steering continuity or physical vehicle acceptance.
 
 ## Cruise switch
 
@@ -134,8 +174,8 @@ Cap'n Proto schemas during the test. The selector consumes the compiled
 safety state. The WRX interface checks the raw independent grant, the host
 intent and the current car inputs before calling the stock angle sender.
 The C hooks independently check each resulting request, including the
-vehicle-model limits. Only the test library configures this policy.
-The vehicle transport and command format are unchanged.
+vehicle-model limits. This PC test uses the same policy setup as the H7
+validation target. It leaves the on-device vehicle profile unchanged.
 
 The tests use synthetic CAN, a one-degree target, in-memory settings and
 explicit heartbeat states. Standby steering is inhibited during shifts.
@@ -161,6 +201,6 @@ The test injects a separate native
 `steeringDisengage` event because the Subaru parser supplies no such
 driver-torque signal.
 
-These tests do not run the model, driver monitoring process, Panda
-transport or physical steering. They do not establish silent-host
-timeout, queue withdrawal or factory handoff.
+These PC policy tests do not run the model, driver monitoring process,
+Panda transport or physical steering. The separate H7 validation tests
+above cover simulated withdrawal and factory handoff.

@@ -1,7 +1,7 @@
 """A running WRX lateral session alone never authorizes an angle."""
 from opendbc.car import structs
 from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS
-from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES
+from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES, wrx_mads_param
 from openpilot.cereal import custom, log
 
 SafetyModel = structs.CarParams.SafetyModel
@@ -19,7 +19,7 @@ def wrx_mads_configured(ci, params):
     return False
   mode = params.get("MadsSteeringMode", return_default=True)
   return (mode in (0, 1, 2) and cp.alternativeExperience == WRX_MADS_MODES[mode] and len(cp.safetyConfigs) == 1 and
-          cp.safetyConfigs[0].safetyModel == SafetyModel.subaru and cp.safetyConfigs[0].safetyParam == 9)
+          cp.safetyConfigs[0].safetyModel == SafetyModel.subaru and cp.safetyConfigs[0].safetyParam == wrx_mads_param(cp))
 
 
 def panda_state_valid(sm, CP) -> bool:
@@ -42,7 +42,7 @@ def mads_authorized(sm, CP, now):
   # controlsAllowedLateral includes ordinary ACC. Only the independent
   # readback may authorize a standby request, even during the mismatch grace.
   return (CP.alternativeExperience in WRX_MADS_MODES and not CP.passive and not CP.dashcamOnly and
-          len(CP.safetyConfigs) == 1 and CP.safetyConfigs[0].safetyParam == 9 and
+          len(CP.safetyConfigs) == 1 and CP.safetyConfigs[0].safetyParam == wrx_mads_param(CP) and
           panda_state_valid(sm, CP) and fresh(sm, 'pandaStates', now, WRX_INPUT_TIMEOUT_NS) and
           sm['pandaStates'][0].controlsAllowedMads and sm['pandaStates'][0].controlsAllowedLateral)
 
