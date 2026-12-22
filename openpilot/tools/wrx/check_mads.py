@@ -169,6 +169,30 @@ class TestWrxMads(unittest.TestCase):
     self.assertFalse(self.lib.get_controls_allowed())
     self.assertTrue(self.lib.get_controls_allowed_lateral())
 
+  def test_stop_and_go_in_neutral(self):
+    self.engage()
+    for _ in range(3):
+      stopped = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 0),
+                 "Cruise_Status": {"WRX_Gear_Indicator": 0, "Clutch_Depressed": 1}}
+      self.assertFalse(any(self.cycle(True, brake=True, extra=stopped)))
+      stopped["WRX_Direction"] = {"State_3": 3}
+      stopped["Throttle"] = {"Neutral": 1}
+      self.assertFalse(any(self.cycle(True, brake=True, extra=stopped)))
+      stopped["Cruise_Status"]["Clutch_Depressed"] = 0
+      for _ in range(80):  # Longer than the wrong-gear timeout
+        self.assertFalse(any(self.cycle(True, brake=True, extra=stopped)))
+        self.assertTrue(self.intent["mads_enabled"])
+        self.assertTrue(self.lib.safety_controls_allowed_mads())
+      stopped["Cruise_Status"]["Clutch_Depressed"] = 1
+      self.assertFalse(any(self.cycle(True, brake=True, extra=stopped)))
+      stopped["Throttle"]["Neutral"] = 0
+      del stopped["WRX_Direction"]
+      self.assertFalse(any(self.cycle(True, extra=stopped)))
+      slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 15), "Cruise_Status": {"WRX_Gear_Indicator": 1}}
+      self.assertFalse(any(self.cycle(True, extra=slow)))
+      self.assertTrue(all(self.cycle(True)))
+      self.assertFalse(self.intent["enabled"])
+
   def test_startup_and_host_cancel(self):
     self.start()
     for _ in range(4):

@@ -91,6 +91,37 @@ rechecks the current gear, override and factory inputs and uses the existing
 periodic 0x124 sender. An ACC transition cannot turn a tagged standby angle
 into an ACC request. The sender keeps its original angle and rate limits.
 
+## Manual stop and restart checklist
+
+MADS can stay enabled while steering is unavailable. Keep control of the
+wheel during shifts. The checked items below cover software tests.
+
+- [x] Preserve an existing session through repeated clutch releases at rest
+  in confirmed neutral. With mixed wheel directions, Panda requires zero
+  speed on every wheel, no gear indicated, and either the clutch down or the
+  neutral switch asserted. A zero gear indication alone is insufficient.
+- [x] Block steering at standstill and in neutral. Revoke on movement with
+  ambiguous direction, reverse, lost authorization or a hard fault. A restart
+  needs verified forward drive, fresh permission and at least 20 mph.
+  The 16 mph threshold only applies while already steering.
+- [x] Verify session retention through ordinary and double-clutch shifts.
+  Independent steering requests pause during these shifts. The three-second
+  wrong-gear timeout at speed still applies.
+- [ ] Address the steering gap during independent shifts. Stock WRX ACC
+  can continue requests during a recognized clutch-down shift. Independent
+  MADS requires a confirmed forward gear and released clutch. Evaluate
+  neutral intervals, driver override and how the driver sees a loss of
+  assistance before considering any change to that distinction.
+- [ ] Evaluate independent low-speed assistance around 5 mph offline.
+  Cover first gear, creeping traffic, hill starts and rollback. Keep
+  factory ACC limits separate.
+- [ ] Verify repeated stops and restarts on the matched hardware. Confirm
+  withdrawal and physical steering response separately from logged requests.
+
+Regression coverage lives in `TestWrxMadsStop` in the opendbc Subaru safety
+tests, `test_stop_and_go_in_neutral` in `check_mads.py` and the host session
+tests in `test_wrx_mads.py`.
+
 ## Cuatro H7 firmware validation
 
 The host and Panda use the existing alternative-experience and safety-mode

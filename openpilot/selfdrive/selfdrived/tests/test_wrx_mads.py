@@ -116,6 +116,26 @@ class TestWrxMads(unittest.TestCase):
     self.cs.vEgo = 10.
     self.assertEqual(self.tick(), State.disabled)
 
+  def test_manual_shifts_retain_session_without_a_new_main_edge(self):
+    self.cp.transmissionType = 'manual'
+    self.assertEqual(self.tick(), State.enabled)
+    # Normal shift and double-clutch, with a brief clutch-up neutral interval.
+    # This checks session continuity only. Angle permission is independent.
+    for phases in (((155, True),), ((100, True), (10, False), (125, True))):
+      self.cs.wrxStandbyDrive = False
+      self.cs.blockPcmEnable = True
+      for frames, clutch in phases:
+        self.cs.carNotReady = clutch
+        self.cs.gearShifter = 'unknown' if clutch else 'neutral'
+        events = (E.carNotReady,) if clutch else ()
+        for _ in range(frames):
+          self.assertEqual(self.tick(*events), State.softDisabling)
+          self.assertTrue(self.mads.enabled)
+      self.cs.gearShifter = 'unknown'
+      self.cs.wrxStandbyDrive = True
+      self.cs.blockPcmEnable = self.cs.carNotReady = False
+      self.assertEqual(self.tick(), State.enabled)
+
   def test_neutral_at_speed_still_times_out(self):
     self.cp.transmissionType = 'manual'
     self.assertEqual(self.tick(), State.enabled)
