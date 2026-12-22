@@ -114,6 +114,37 @@ They supply timer ticks, invoke the compare handler and model both outcomes
 of a cancellation race. They cannot establish interrupt latency, bus
 ordering under load, steering continuity or physical vehicle acceptance.
 
+### Reading steering transmission outcomes
+
+The validation ELF exposes a read-only SPI request `0xa9`. The H7 test
+uses `tx_stats(p, mask)` with mask 1 for EyeSight and 2 for the host.
+Index is zero. Each 36-byte response contains nine little-endian uint32
+fields in the order below. Existing health packets and submission echoes
+are unchanged. The ordinary and release targets omit this request.
+
+| Field | Meaning |
+| --- | --- |
+| submitted | Buffer submissions since firmware start |
+| cancel_requests | Submissions for which firmware requested cancellation at least once |
+| sent | Successful transmission without a cancellation request |
+| cancelled | Cancellation finished and no successful transmission occurred |
+| sent_despite_cancel | Both transmission and cancellation flags set |
+| sent_without_cancel_flag | Firmware requested cancellation and only transmission was confirmed |
+| unknown | The buffer was reused or reset before the outcome could be established |
+| pending | One submission awaits a result if this field is 1 |
+| last_cancel_observation_us | Time from the first cancel write to observation of the latest resolved cancellation attempt, including polling delay |
+
+Panda reads TXBTO and TXBCF after TXBRP clears on the original controller.
+Both flags together mean the frame was sent. The cancellation may have
+arrived during transmission or just after it finished. The flags cannot
+distinguish those two orderings. See the [Bosch M_CAN manual](https://www.bosch-semiconductors.com/media/ip_modules/pdf_2/m_can/mcan_users_manual_v331.pdf#page=52),
+sections 2.3.41–42 and 3.5.7.
+
+The five final outcomes and the pending count sum to the submissions
+modulo 2^32. Repeated reads do not clear the counts. The last observation
+interval starts at zero and may also be zero for immediate completion.
+It cannot establish physical withdrawal latency or steering rack response.
+
 ## Cruise switch
 
 `WrxCruiseSwitch` observes bus 1 separately from the stock CAN parsers.
