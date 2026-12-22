@@ -113,11 +113,23 @@ never waits in the ordinary transmit ring in this profile.
 
 A new camera frame or a loss of authorization requests cancellation of
 pending host steering. TIM2 enforces the earlier of the source deadline
-and the 20 ms camera deadline even without further inputs. If a pending factory frame prevents
-submission of its release, Panda counts the overflow and waits for a fresh
-release. It never replays a missed request. A transmission already in
-progress may finish despite cancellation. Submission echoes cannot tell
-which frame reached the steering rack.
+and the 20 ms camera deadline even without further inputs.
+
+If the previous EyeSight transmission is still completing or cancelling,
+Panda retains only the current valid camera frame, including a release.
+The buffer 0 completion interrupt and the existing pending checks can
+submit it once within its original 20 ms interval. A duplicate cannot
+extend that interval. A newer counter supersedes it. Invalid or
+conflicting data, a changed harness mapping, a controller reset or
+expiry invalidate the waiting frame. A discarded waiting frame increments
+the overflow counter. Host steering stays blocked until a fresh release
+has been submitted and a new inactive camera interval arrives. A reset
+during an unconfirmed release requires another fresh release.
+
+A transmission already underway can still complete during cancellation.
+The H7 tests exercise both outcomes with modeled interrupts. A blocked
+bus can still prevent delivery. Neither a submission echo nor a successful
+internal loopback establishes delivery to the WRX steering rack.
 
 To exercise the compiled firmware from the repository root, use the Panda
 build dependencies, ARM embedded toolchain, Unicorn 2 and pyelftools.
