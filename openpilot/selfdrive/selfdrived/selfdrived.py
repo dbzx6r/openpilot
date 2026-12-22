@@ -18,11 +18,13 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.wrx_mads import STATE_TIMEOUT_NS, fresh, mads_authorized
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES
 from openpilot.selfdrive.selfdrived.mads.mads import ModularAssistiveDrivingSystem
+from openpilot.selfdrive.selfdrived.mads.state import State as MadsState
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
@@ -47,6 +49,7 @@ AlertLevel = log.DriverMonitoringState.AlertLevel
 MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
+LANE_CHANGE_EVENTS = (EventName.preLaneChangeLeft, EventName.preLaneChangeRight, EventName.laneChangeBlocked, EventName.laneChange)
 
 
 class SelfdriveD:
@@ -544,6 +547,25 @@ class SelfdriveD:
                                                                                 self.state_machine.soft_disable_timer, pers])
     self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+
+    # Stock warnings expire normally while ACC is off. Only show a current
+    # lane prompt for an independently authorized, active WRX steering request.
+    if (self.mads is not None and self.mads.valid and self.mads.state_machine.state == MadsState.enabled and
+        not self.enabled and not CS.cruiseState.enabled):
+      # update_events emits at most one lane change event per frame.
+      event = next((e for e in self.events.names if e in LANE_CHANGE_EVENTS), None)
+      if event is None:
+        return
+      now = int(time.monotonic() * 1e9)
+      cc = self.sm['carControl']
+      if (cc.latActive and 0 < cc.wrxMadsMonoTime <= self.sm.logMonoTime['carControl'] and
+          now - cc.wrxMadsMonoTime < STATE_TIMEOUT_NS and
+          fresh(self.sm, 'carControl', now) and fresh(self.sm, 'modelV2', now) and mads_authorized(self.sm, self.CP, now)):
+        prompts = Events()
+        prompts.add(event)
+        for prompt in prompts.create_alerts([ET.WARNING]):
+          if prompt > self.AM.current_alert:
+            self.AM.current_alert = prompt
 
   def publish_selfdriveState(self, CS):
     # selfdriveState

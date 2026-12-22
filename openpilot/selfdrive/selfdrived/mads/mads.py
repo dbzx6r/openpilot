@@ -7,7 +7,9 @@ See the accompanying LICENSE.md for the custom license and attribution.
 
 from opendbc.car import structs
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.selfdrive.car.wrx_mads import IGNORED_SAFETY_MODES, panda_state_valid, wrx_mads_profile
+from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.selfdrive.selfdrived.mads.events import EventNameSP, MadsEvents
 from openpilot.selfdrive.selfdrived.mads.state import GEARS_ALLOW_PAUSED_SILENT, State, StateMachine
 
@@ -75,7 +77,15 @@ class ModularAssistiveDrivingSystem:
       if CS.standstill:
         self.pause_for(EventName.doorOpen, EventNameSP.silentDoorOpen)
         self.pause_for(EventName.seatbeltNotLatched, EventNameSP.silentSeatbeltNotLatched)
-      if CS.vEgo < 2.5 or CS.gearShifter == GearShifter.reverse:
+      # Coasting to a stop in neutral can outlast the wrong-gear timeout.
+      # Pause only an existing manual session below the WRX steering floor.
+      # Forward drive, starting speed and live Panda permission still gate TX.
+      stopping = (sd.CP.transmissionType == structs.CarParams.TransmissionType.manual and not CS.cruiseState.enabled and
+                  CS.canValid and not CS.canTimeout and CS.blockPcmEnable and not CS.wrxStandbyDrive and
+                  0 <= CS.vEgo < 16 * CV.MPH_TO_MS and
+                  (CS.gearShifter == GearShifter.neutral or (CS.gearShifter == GearShifter.unknown and CS.carNotReady)) and
+                  not MadsEvents(self.events - {EventName.wrongGear}).contains(ET.SOFT_DISABLE))
+      if CS.vEgo < 2.5 or CS.gearShifter == GearShifter.reverse or stopping:
         self.pause_for(EventName.wrongGear, EventNameSP.silentWrongGear)
       self.pause_for(EventName.reverseGear, EventNameSP.silentReverseGear)
       self.pause_for(EventName.brakeHold, EventNameSP.silentBrakeHold)

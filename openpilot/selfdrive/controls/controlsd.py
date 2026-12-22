@@ -13,7 +13,7 @@ from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
-from openpilot.selfdrive.car.wrx_mads import standby_source, wrx_mads_configured
+from openpilot.selfdrive.car.wrx_mads import STATE_TIMEOUT_NS, standby_status, wrx_mads_configured
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -29,6 +29,7 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 
 ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
+WRX_RELEASE_NS = 150_000_000  # require a sustained release between independent steering requests
 
 
 class Controls:
@@ -41,6 +42,9 @@ class Controls:
     self.CI = interfaces[self.CP.carFingerprint](self.CP)
 
     self.wrx_mads = wrx_mads_configured(self.CI, self.params)
+    self.wrx_release_start: int | None = None
+    self.wrx_release_last = 0
+    self.wrx_lane_change_override = False
     extra = ['selfdriveStateSP', 'pandaStates'] if self.wrx_mads else []
     self.sm = messaging.SubMaster(['lateralDelay', 'vehicleParameters', 'lateralTorqueParameters', 'modelV2', 'selfdriveState',
                                    'extrinsicsCalibration', 'deviceMotion', 'longitudinalPlan', 'lateralManeuverPlan', 'carState', 'carOutput',
@@ -103,9 +107,31 @@ class Controls:
     standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
     CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                    (not standstill or self.CP.steerAtStandstill)
-    if self.wrx_mads and not standstill and not CS.steerFaultTemporary and not CS.steerFaultPermanent:
-      CC.wrxMadsMonoTime = standby_source(self.sm, self.CP, int(time.monotonic() * 1e9))
-      CC.latActive |= bool(CC.wrxMadsMonoTime)
+    self.wrx_lane_change_override = False
+    if self.wrx_mads:
+      sd = self.sm['selfdriveState']
+      source, override = 0, False
+      if not standstill and not CS.steerFaultTemporary and not CS.steerFaultPermanent:
+        source, override = standby_status(self.sm, self.CP, int(time.monotonic() * 1e9))
+
+      # A momentary dip in driver torque is not a handback. Only consecutive,
+      # fresh independent control samples count. Never cache an angle or grant.
+      if not sd.wrxMadsEngaged or sd.enabled or CS.cruiseState.enabled:
+        self.wrx_release_start = None
+      elif CS.steeringPressed or (self.wrx_release_start is not None and not source):
+        self.wrx_release_start = 0
+      elif source and self.wrx_release_start is not None:
+        stamp = self.sm.logMonoTime['carState']
+        if not self.wrx_release_start or not 0 <= stamp - self.wrx_release_last < STATE_TIMEOUT_NS:
+          self.wrx_release_start = stamp
+        self.wrx_release_last = stamp
+        if stamp - self.wrx_release_start < WRX_RELEASE_NS:
+          source, override = 0, True
+        else:
+          self.wrx_release_start = None
+      self.wrx_lane_change_override = override and CS.leftBlinker != CS.rightBlinker
+      CC.wrxMadsMonoTime = source
+      CC.latActive |= bool(source)
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
 
     actuators = CC.actuators
@@ -131,6 +157,10 @@ class Controls:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
+    if self.wrx_release_start is not None and not CC.latActive:
+      # Track the driver's current wheel position during the override. A
+      # rate-limited target from before the override can lag far behind it.
+      self.desired_curvature = self.curvature
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
 
@@ -205,6 +235,7 @@ class Controls:
     cs.longitudinalPlanMonoTime = self.sm.logMonoTime['longitudinalPlan']
     cs.lateralPlanMonoTime = self.sm.logMonoTime['modelV2']
     cs.desiredCurvature = self.desired_curvature
+    cs.wrxLaneChangeOverride = self.wrx_lane_change_override
     cs.longControlState = self.LoC.long_control_state
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)

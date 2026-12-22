@@ -79,26 +79,47 @@ def mads_authorized(sm, CP, now):
           sm['pandaStates'][0].controlsAllowedMads and sm['pandaStates'][0].controlsAllowedLateral)
 
 
-def mads_active(sm, now):
+def mads_active(sm, now, expected=State.enabled):
   mads = sm['selfdriveStateSP'].mads
   return (fresh(sm, 'selfdriveStateSP', now) and mads.available and mads.enabled and mads.active and
-          mads.state == State.enabled)
+          mads.state == expected)
 
 
-def standby_source(sm, CP, now):
+def standby_status(sm, CP, now):
+  """Return a steering source timestamp or a planning-only driver override, never both."""
   cs, sd = sm['carState'], sm['selfdriveState']
   dm = sm['driverMonitoringState']
   if (sd.wrxMadsEngaged and not sd.enabled and not sd.active and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
       not cs.blockPcmEnable and not cs.stockLkas and not cs.invalidLkasSetting and not cs.stockAeb and
-      cs.wrxStandbyDrive and cs.canValid and not cs.canTimeout and not cs.steeringPressed and not cs.steeringDisengage and
+      cs.wrxStandbyDrive and cs.canValid and not cs.canTimeout and not cs.steeringDisengage and
       sm.updated['selfdriveState'] and sm.logMonoTime['selfdriveStateSP'] == sm.logMonoTime['selfdriveState'] and
       all(fresh(sm, service, now) for service in ('selfdriveState', 'carState', 'modelV2', 'driverMonitoringState')) and
       (not sm.valid['lateralManeuverPlan'] or fresh(sm, 'lateralManeuverPlan', now)) and
       not dm.lockout and not dm.alwaysOnLockout and not dm.noResponseForceDecel and
       dm.alertLevel != log.DriverMonitoringState.AlertLevel.three and
-      mads_active(sm, now) and mads_authorized(sm, CP, now)):
-    return sm.logMonoTime['selfdriveStateSP']
-  return 0
+      mads_active(sm, now, State.overriding if cs.steeringPressed else State.enabled) and mads_authorized(sm, CP, now)):
+    if cs.steeringPressed:
+      return 0, True
+    return sm.logMonoTime['selfdriveStateSP'], False
+  return 0, False
+
+
+def lane_change_inputs(sm, now, wrx_nudge=False):
+  """DesireHelper inputs only. The model's curvature reset still uses actual latActive."""
+  cc, cs = sm['carControl'], sm['carState']
+  override = sm['controlsState'].wrxLaneChangeOverride
+  if not (cc.wrxMadsMonoTime or override):
+    return cc.latActive and not wrx_nudge, False
+  if (cc.enabled or cs.cruiseState.enabled or not cs.cruiseState.wrxMainQualified or not cs.wrxStandbyDrive or cs.blockPcmEnable or
+      not cs.canValid or cs.canTimeout or cs.standstill or cs.invalidLkasSetting or cc.driverMonitoringEscalation or
+      cs.steerFaultTemporary or cs.steerFaultPermanent or cs.steeringDisengage or cs.stockLkas or cs.stockAeb or
+      not all(fresh(sm, k, now) for k in ('carControl', 'controlsState', 'carState'))):
+    return False, False
+  if cc.wrxMadsMonoTime:
+    if not (cc.wrxMadsMonoTime <= sm.logMonoTime['carControl'] and now - cc.wrxMadsMonoTime < STATE_TIMEOUT_NS):
+      return False, False
+    return cc.latActive and not cs.steeringPressed, cc.latActive and cs.steeringPressed
+  return False, override and not cc.latActive
 
 
 def update_permission(ci, sm, now):

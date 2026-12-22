@@ -75,6 +75,59 @@ class TestWrxMads(unittest.TestCase):
     self.assertEqual(self.tick(E.steerOverride, E.steerDisengage), State.disabled)
     self.assertEqual(self.tick(), State.disabled)
 
+  def test_manual_stop_before_wrong_gear_timeout(self):
+    self.cp.transmissionType = 'manual'
+    self.assertEqual(self.tick(), State.enabled)
+    self.cs.wrxStandbyDrive = False
+    self.cs.blockPcmEnable = self.cs.carNotReady = True
+    self.cs.vEgo = 9.5
+    self.assertEqual(self.tick(E.carNotReady), State.softDisabling)
+    self.cs.vEgo = 7.
+    self.assertEqual(self.tick(E.carNotReady), State.paused)
+    self.cs.carNotReady = False
+    self.cs.gearShifter = 'neutral'
+    for _ in range(310):
+      self.assertEqual(self.tick(), State.paused)
+    self.cs.standstill = True
+    self.cs.vEgo = 0.
+    self.assertEqual(self.tick(), State.paused)
+    self.assertTrue(self.mads.enabled)
+    self.assertFalse(self.mads.active)
+    self.cs.standstill = self.cs.blockPcmEnable = False
+    self.cs.wrxStandbyDrive = True
+    self.cs.gearShifter = 'unknown'
+    self.cs.vEgo = 10.
+    self.assertEqual(self.tick(), State.enabled)
+
+  def test_manual_stop_does_not_hide_faults_or_rearm(self):
+    self.cp.transmissionType = 'manual'
+    self.assertEqual(self.tick(), State.enabled)
+    self.cs.wrxStandbyDrive = False
+    self.cs.blockPcmEnable = True
+    self.cs.vEgo = 6.
+    self.assertEqual(self.tick(), State.softDisabling)  # unknown without clutch
+    self.cs.gearShifter = 'neutral'
+    self.assertEqual(self.tick(E.steerTempUnavailable), State.softDisabling)
+    self.assertEqual(self.tick(), State.paused)
+    self.assertEqual(self.tick(E.steerDisengage), State.disabled)
+    self.cs.wrxStandbyDrive = True
+    self.cs.blockPcmEnable = False
+    self.cs.gearShifter = 'unknown'
+    self.cs.vEgo = 10.
+    self.assertEqual(self.tick(), State.disabled)
+
+  def test_neutral_at_speed_still_times_out(self):
+    self.cp.transmissionType = 'manual'
+    self.assertEqual(self.tick(), State.enabled)
+    self.cs.wrxStandbyDrive = False
+    self.cs.blockPcmEnable = True
+    self.cs.gearShifter = 'neutral'
+    for _ in range(300):
+      self.assertEqual(self.tick(), State.softDisabling)
+    self.assertEqual(self.tick(), State.disabled)
+    self.cs.vEgo = 0.
+    self.assertEqual(self.tick(), State.disabled)
+
   def test_native_mismatch(self):
     self.assertEqual(self.tick(), State.enabled)
     self.ps.controlsAllowedLateral = self.ps.controlsAllowedMads = False

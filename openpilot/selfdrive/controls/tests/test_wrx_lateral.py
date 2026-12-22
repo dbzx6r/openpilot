@@ -10,8 +10,9 @@ from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR
 from opendbc.car.subaru.wrx_mads import WrxMadsInterface
 from openpilot.cereal import log, messaging
-from openpilot.selfdrive.car.wrx_mads import standby_source, update_permission
+from openpilot.selfdrive.car.wrx_mads import lane_change_inputs, standby_status, update_permission
 from openpilot.selfdrive.controls import controlsd
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.monitoring.policy import DriverMonitoring
 
 NOW = 1_000_000_000
@@ -68,13 +69,135 @@ class TestWrxLateral(unittest.TestCase):
          patch.object(messaging, 'PubMaster'):
       return controlsd.Controls()
 
-  def control(self):
-    with patch('time.monotonic', return_value=1.0):
+  def control(self, now=NOW):
+    with patch('time.monotonic', return_value=now / 1e9):
       cc, _ = self.ctrl.state_control()
     self.sm['carControl'] = cc
     self.sm.updated['carControl'] = self.sm.valid['carControl'] = self.sm.alive['carControl'] = True
-    self.sm.logMonoTime['carControl'] = NOW
+    self.sm.logMonoTime['carControl'] = now
     return cc
+
+  def tick(self, ms):
+    now = NOW + ms * 1_000_000
+    self.sm.logMonoTime = dict.fromkeys(self.sm, now)
+    return self.control(now)
+
+  def test_override_waits_for_stable_release(self):
+    self.assertTrue(self.control().latActive)
+    self.cs.steeringPressed, self.mads.state = True, 'overriding'
+    self.cs.steeringAngleDeg = 7.
+    self.assertFalse(self.tick(10).latActive)
+    self.assertAlmostEqual(self.ctrl.desired_curvature, self.ctrl.curvature)
+    self.cs.steeringPressed, self.mads.state = False, 'enabled'
+    for ms in (20, 70, 120, 160):
+      self.assertFalse(self.tick(ms).latActive)
+    self.cs.steeringPressed, self.mads.state = True, 'overriding'
+    self.assertFalse(self.tick(170).latActive)
+    self.cs.steeringPressed, self.mads.state = False, 'enabled'
+    for ms in (180, 230, 280, 329):
+      cc = self.tick(ms)
+      self.assertFalse(cc.latActive or cc.wrxMadsMonoTime)
+      self.assertEqual(cc.actuators.steeringAngleDeg, self.cs.steeringAngleDeg)
+    cc = self.tick(330)
+    self.assertTrue(cc.latActive)
+    self.assertEqual(cc.wrxMadsMonoTime, NOW + 330_000_000)
+    self.assertLess(abs(cc.actuators.steeringAngleDeg - self.cs.steeringAngleDeg), 1.)
+
+  def test_release_cannot_bridge_stale_data_or_authorize_itself(self):
+    self.cs.steeringPressed, self.mads.state = True, 'overriding'
+    self.assertFalse(self.tick(0).latActive)
+    self.cs.steeringPressed, self.mads.state = False, 'enabled'
+    for ms in (10, 60, 60, 60, 270, 320, 370):
+      self.assertFalse(self.tick(ms).latActive)
+    self.ps.controlsAllowedMads = False
+    self.assertFalse(self.tick(420).latActive)
+    self.ps.controlsAllowedMads = True
+    self.assertFalse(self.tick(430).latActive)
+    self.cs.cruiseState.enabled = True
+    self.sm['selfdriveState'].active = self.sm['selfdriveState'].enabled = True
+    cc = self.tick(440)
+    self.assertTrue(cc.latActive and cc.enabled)
+    self.assertFalse(cc.wrxMadsMonoTime or self.ctrl.wrx_lane_change_override)
+
+  def lane_inputs(self, helper):
+    cc = self.control()
+    self.sm['controlsState'] = log.ControlsState.new_message(wrxLaneChangeOverride=self.ctrl.wrx_lane_change_override)
+    self.sm.valid['controlsState'] = self.sm.alive['controlsState'] = True
+    self.sm.logMonoTime['controlsState'] = NOW
+    active, override = lane_change_inputs(self.sm, NOW, helper.wrx_nudge)
+    helper.update(self.cs, active, 0., wrx_override=override)
+    return cc
+
+  def test_lane_nudge_plans_once_without_steering(self):
+    for left in (False, True):
+      with self.subTest(left=left):
+        helper = DesireHelper()
+        self.cs.leftBlinker, self.cs.rightBlinker = left, not left
+        self.cs.steeringPressed, self.mads.state = False, 'enabled'
+        self.ctrl = self.controls()
+        self.ctrl.sm = self.sm
+        self.assertTrue(self.lane_inputs(helper).latActive)
+        self.assertEqual(helper.lane_change_state, log.LaneChangeState.preLaneChange)
+        self.cs.steeringTorque = 120 if left else -120
+        self.cs.steeringPressed, self.mads.state = True, 'overriding'
+        cc = self.lane_inputs(helper)
+        self.assertFalse(cc.latActive or cc.wrxMadsMonoTime)
+        self.assertTrue(self.ctrl.wrx_lane_change_override)
+        self.assertEqual(helper.desire, log.Desire.laneChangeLeft if left else log.Desire.laneChangeRight)
+        for _ in range(15):
+          self.assertFalse(self.lane_inputs(helper).latActive)
+        self.assertEqual(helper.desire, log.Desire.none)
+        self.cs.steeringPressed = False
+        helper.update(self.cs, True, 0.)
+        self.cs.steeringPressed = True
+        helper.update(self.cs, False, 0., wrx_override=True)
+        self.assertEqual(helper.lane_change_state, log.LaneChangeState.off)
+
+  def test_lane_override_vetoes(self):
+    self.cs.rightBlinker = True
+    self.cs.steeringTorque = -120
+    self.cs.steeringPressed, self.mads.state = True, 'overriding'
+    helper = DesireHelper()
+    self.lane_inputs(helper)  # no prior active signal
+    self.assertEqual(helper.lane_change_state, log.LaneChangeState.off)
+    for obj, key, value in ((self.cs, 'rightBlindspot', True), (self.cs, 'steeringTorque', 120),
+                            (self.cs, 'steeringTorque', -80), (self.cs, 'vEgo', 8.), (self.cs, 'leftBlinker', True),
+                            (self.ps, 'controlsAllowedMads', False), (self.cs, 'stockLkas', True),
+                            (self.mads, 'state', 'softDisabling'), (self.sm['driverMonitoringState'], 'lockout', True)):
+      with self.subTest(key=key):
+        helper = DesireHelper()
+        self.cs.steeringPressed = False
+        helper.update(self.cs, True, 0.)
+        self.cs.steeringPressed = True
+        old = getattr(obj, key)
+        setattr(obj, key, value)
+        cc = self.lane_inputs(helper)
+        self.assertFalse(cc.latActive or cc.wrxMadsMonoTime)
+        self.assertEqual(helper.desire, log.Desire.none)
+        setattr(obj, key, old)
+    self.lane_inputs(helper)
+    for service in ('carControl', 'controlsState', 'carState'):
+      self.sm.logMonoTime[service] -= 100_000_000
+      self.assertEqual(lane_change_inputs(self.sm, NOW), (False, False))
+      self.sm.logMonoTime[service] = NOW
+
+  def test_lane_nudge_aborts_on_veto_or_mode_change(self):
+    self.cs.leftBlinker = True
+    self.cs.steeringTorque = 120
+    helper = DesireHelper()
+    self.lane_inputs(helper)
+    self.cs.steeringPressed, self.mads.state = True, 'overriding'
+    self.lane_inputs(helper)
+    self.assertTrue(helper.wrx_nudge)
+    self.assertTrue(helper.wrx_change_valid(self.cs, True))
+    self.cs.leftBlindspot = True
+    self.assertFalse(helper.wrx_change_valid(self.cs, True))
+    self.cs.leftBlindspot = False
+    self.cs.cruiseState.enabled = True
+    self.sm['selfdriveState'].active = self.sm['selfdriveState'].enabled = True
+    self.assertTrue(self.lane_inputs(helper).latActive)
+    self.assertEqual(helper.desire, log.Desire.none)
+    self.assertFalse(self.ctrl.wrx_lane_change_override)
 
   def request(self, now=NOW):
     update_permission(self.ci, self.sm, now)
@@ -150,7 +273,7 @@ class TestWrxLateral(unittest.TestCase):
         setattr(obj, field, value)
         self.assertFalse(self.control().latActive)
         setattr(obj, field, original)
-        self.assertEqual(standby_source(self.sm, self.cp, NOW), NOW)
+        self.assertEqual(standby_status(self.sm, self.cp, NOW), (NOW, False))
 
   def test_stale_or_mismatched(self):
     for service in ('selfdriveStateSP', 'selfdriveState', 'carState', 'driverMonitoringState', 'pandaStates', 'modelV2'):
