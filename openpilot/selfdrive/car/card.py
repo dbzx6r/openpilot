@@ -255,12 +255,16 @@ class Car:
       # Record the control actually consumed by apply. The latest carControl in
       # the log can already be for the next tick when sendcan is published.
       owner = None
+      source_ns = None
       if self.wrx_angle and CC.latActive:
         if CC.enabled and CS.cruiseState.enabled and not CC.wrxMadsMonoTime:
           owner = 'cruise'
         elif self.wrx_mads and CC.wrxMadsMonoTime and not CC.enabled and not CS.cruiseState.enabled:
           owner = 'mads'
-      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid, wrx_owner=owner))
+      if self.wrx_mads:
+        source_ns = CC.wrxMadsMonoTime if owner == 'mads' else self.sm.logMonoTime['carControl']
+      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid,
+                                                    wrx_owner=owner, wrx_source_ns=source_ns))
 
       self.CC_prev = CC
 

@@ -74,7 +74,7 @@ public:
   void set_power_saving(bool power_saving);
   void send_heartbeat(bool engaged, bool engaged_mads = false);
   void set_can_fd_auto(uint16_t bus, bool enabled);
-  void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
+  void can_send(cereal::Event::Reader event);
   bool can_receive(std::vector<can_frame>& out_vec);
   void can_reset_communications();
 
@@ -85,7 +85,8 @@ protected:
 
   Panda() {}
   void pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data_list,
-                         std::function<void(uint8_t *, size_t)> write_func);
+                         std::function<void(uint8_t *, size_t)> write_func,
+                         std::function<void(cereal::CanData::Reader)> write_angle = {});
   bool unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec);
   uint8_t calculate_checksum(uint8_t *data, uint32_t len);
 };

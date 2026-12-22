@@ -112,8 +112,8 @@ payload. At most one host submission can use that camera interval. Steering
 never waits in the ordinary transmit ring in this profile.
 
 A new camera frame or a loss of authorization requests cancellation of
-pending host steering. TIM2 limits pending frames to the 20 ms camera
-interval even without further inputs. If a pending factory frame prevents
+pending host steering. TIM2 enforces the earlier of the source deadline
+and the 20 ms camera deadline even without further inputs. If a pending factory frame prevents
 submission of its release, Panda counts the overflow and waits for a fresh
 release. It never replays a missed request. A transmission already in
 progress may finish despite cancellation. Submission echoes cannot tell
@@ -210,19 +210,40 @@ python -m unittest openpilot.tools.wrx.test_steering_log
 | `peripheralState` counter pairs | Host and factory outcomes between the first and last valid reads of each buffer. |
 
 The two flags use spare Cap'n Proto bits. They describe the control consumed
-by `card`, even if the next `carControl` is already in the log. They do not
-change CAN bytes or carry a source or deadline through SPI. A late request
-can arrive after the vehicle changes cruise state. The current H7 checks
-the camera slot and current permission at admission. Neither check proves
-the age or original mode of the host request. Keep live independent testing
-on hold until the delayed delivery and cruise transition cases are resolved.
+by `card`, even if the next `carControl` is already in the log. On the
+independent profile, `Event.wrxControlAgeUsPlusOne` also records the time
+since the MADS source or consumed ACC control, rounded up to microseconds
+plus one. Zero selects ordinary transport. Invalid or expired sources
+carry 100001 and cannot start a new 100 ms window.
 
 Request and echo counts span the input files. `bufferDeltas` covers only
 the reported read windows. A reset or decreasing counter suppresses deltas.
 `reportsWithoutCounters` includes ordinary profiles, legacy software and
 samples where both reads failed. A missing pair cannot prove zero transmissions.
 
-#### Validation results with Panda `f0acd0ce` and opendbc `85de9fe7`
+### Command age and cruise changes
+
+Only the independent development profile uses SPI endpoint `0x83` for
+active host angles, including during ACC. Inactive requests, ordinary
+profile 9 and other messages keep their existing path. An active untagged
+angle is refused by the independent profile. The vehicle CAN format and
+angle limits are unchanged.
+
+Panda and pandad use the existing `0x81` CAN read as a common reference.
+Panda records its transaction ID and timer before the host receives the
+reply. The host measures source age at receipt with CLOCK_MONOTONIC.
+If the source was produced later, it counts from the read anyway. This
+can expire a command early. No extra clock request or confirmation is sent.
+
+The SPI payload is little-endian `<IIB8s` with the read ID, age in µs,
+owner (1 independent, 2 ACC) and original angle bytes. Retries retain the
+same payload. A newer read supersedes the old one. An angle decision
+consumes its reference. Both safety copies must agree on ACC and the
+source must postdate the last ACC transition. Panda checks the 100 ms
+limit before admission and again after staging the frame. A busy or
+superseded slot can result in a dropped command. No missed angles are replayed.
+
+#### Validation results with Panda `947543d3` and opendbc `85de9fe7`
 
 An ARM64 replay with the emulated H7 identified 92 independent and 162
 cruise requests. The ordinary profile and the development build with MADS
@@ -232,12 +253,13 @@ The cancellation test produced the same echoes as the baseline and one
 fewer completed transmission. The CAN payloads matched the pre-tagging
 build in all six runs, including a run with invalid counter reads.
 
-Two simulated cases remain open. Holding an original independent event for
-179.569 ms and retrying five SPI NACKs resulted in one stale submission.
-Delaying another independent event by 10.549 ms placed it after ACC engaged
-and the H7 accepted it in the same camera slot. A request already in the
-buffer before the transition was cancelled. These delays were injected.
-They do not estimate the rate of either event in a vehicle.
+In fault injection, pandad discarded an original independent event held
+for 179.569 ms. A separate fresh command survived five simulated NACKs
+and produced one submission. The H7 rejected an independent event delayed
+10.549 ms across ACC engagement in the same camera slot, cancelled a
+queued request on transition and admitted a new ACC request. These runs
+exercise simulated timing. They do not measure physical steering or
+communication latency on a vehicle.
 
 ## Cruise switch
 

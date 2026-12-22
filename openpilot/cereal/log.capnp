@@ -2568,6 +2568,9 @@ struct Touch {
 struct Event {
   logMonoTime @0 :UInt64;  # nanoseconds
   valid @67 :Bool = true;
+  # WRX validation sendcan only. Age of the consumed control at publication,
+  # rounded up in microseconds plus one. Zero selects ordinary CAN transport.
+  wrxControlAgeUsPlusOne @154 :UInt32;
 
   union {
     # *********** log metadata ***********

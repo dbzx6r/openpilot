@@ -234,6 +234,45 @@ std::optional<WrxTxStats> PandaSpiHandle::read_wrx_tx(bool factory) {
   return stats;
 }
 
+// Match the Python control timestamps, independently of the BOOTTIME SPI timeout.
+static uint64_t wrx_now_ns() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+void PandaSpiHandle::send_wrx_angle(const uint8_t *data, bool cruise, uint64_t source_ns) {
+  constexpr uint64_t max_age = 100000000ULL;
+  uint8_t packet[17];
+  double deadline;
+  {
+    std::lock_guard guard(hw_lock);
+    const double start = millis_since_boot();
+    const uint64_t now = wrx_now_ns();
+    if (!wrx_read_ns || source_ns <= wrx_last_source_ns || source_ns > now || now - source_ns >= max_age ||
+        wrx_read_ns > now || now - wrx_read_ns >= max_age) {
+      LOGW("WRX steering expired");
+      return;
+    }
+    wrx_last_source_ns = source_ns;
+    // Keep the original read reference through retries. If it predates the
+    // source, count that time as well rather than extending the deadline.
+    const uint32_t age_us = wrx_read_ns > source_ns ? (wrx_read_ns - source_ns + 999ULL) / 1000ULL : 0U;
+    memcpy(packet, &wrx_read_id, 4);
+    memcpy(packet + 4, &age_us, 4);
+    packet[8] = cruise ? 2 : 1;
+    memcpy(packet + 9, data, 8);
+    deadline = start + (max_age - (now - source_ns)) / 1e6;
+  }
+  // A NACK is the only definitive refusal. Never repeat an uncertain
+  // transfer after releasing the lock and allowing another transaction.
+  while (millis_since_boot() < deadline) {
+    int ret = spi_transfer(0x83, random_id(), packet, sizeof(packet), nullptr, 0, deadline);
+    if (ret != SpiError::NACK) return;
+    usleep(200);
+  }
+}
+
 int PandaSpiHandle::spi_transfer_retry(uint8_t endpoint, uint8_t *tx_data, uint16_t tx_len, uint8_t *rx_data, uint16_t max_rx_len, unsigned int timeout) {
   // timeout of 0 means forever
   const double deadline = (timeout == 0) ? INFINITY : millis_since_boot() + std::max(timeout, SPI_MIN_TIMEOUT);
@@ -351,6 +390,7 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
       memcpy(tx_buf + sizeof(header), tx_data, tx_len);
     }
     put_crc(tx_buf, req_len);
+    if (endpoint == 0x83 && millis_since_boot() >= deadline) return SpiError::ACK_TIMEOUT;
     // a failed transfer is sent again like any other, keeping the bus, so nothing can run in between
     if (xfer(tx_buf, req_len + SPI_CRC_SIZE) >= 0 && rx_buf[0] == SPI_SLAVE_READY) {
       alive = millis_since_boot();
@@ -373,6 +413,10 @@ int PandaSpiHandle::spi_transfer(uint8_t endpoint, uint32_t id, uint8_t *tx_data
             if (resp.status == SPI_NACK) {
               SPILOG(LOGD, "SPI: got NACK");
               return SpiError::NACK;
+            }
+            if (endpoint == 0x81) {
+              wrx_read_id = id;
+              wrx_read_ns = wrx_now_ns();
             }
             if (rx_data != NULL) {
               memcpy(rx_data, rx_buf + sizeof(resp), resp.len);

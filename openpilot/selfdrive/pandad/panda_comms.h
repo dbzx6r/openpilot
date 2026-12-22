@@ -29,6 +29,7 @@ public:
   PandaSpiHandle(std::string serial);
   ~PandaSpiHandle();
   std::optional<WrxTxStats> read_wrx_tx(bool factory);
+  void send_wrx_angle(const uint8_t *data, bool cruise, uint64_t source_ns);
 
   int control_write(uint8_t request, uint16_t param1, uint16_t param2, unsigned int timeout=TIMEOUT);
   int control_read(uint8_t request, uint16_t param1, uint16_t param2, unsigned char *data, uint16_t length, unsigned int timeout=TIMEOUT);
@@ -43,6 +44,9 @@ private:
   uint8_t tx_buf[SPI_BUF_SIZE];
   uint8_t rx_buf[SPI_BUF_SIZE];
   inline static std::recursive_mutex hw_lock;
+  uint32_t wrx_read_id = 0;
+  uint64_t wrx_read_ns = 0;
+  uint64_t wrx_last_source_ns = 0;
 
   struct __attribute__((packed)) spi_header {
     uint8_t endpoint;

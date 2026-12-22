@@ -29,6 +29,7 @@ def report(n, submitted, sent, cancelled=0):
 class TestSteeringLog(unittest.TestCase):
   def test_card(self):
     car = SimpleNamespace(initialized_prev=True, can_log_mono_time=200, sm=Mock(), pm=Mock(), CI=Mock())
+    car.sm.logMonoTime = {'carControl': 100}
     for enabled, cruise, stamp, policy, wrx, expected in (
       (False, False, 100, True, True, 'mads'),
       (True, True, 0, True, True, 'cruise'),
@@ -64,6 +65,21 @@ class TestSteeringLog(unittest.TestCase):
     self.assertEqual(result['eyeSightInputs'], {'active': 1, 'inactive': 1})
     self.assertEqual(result['echoes'], {'submitted_active': 1, 'rejected_active': 1})
     self.assertEqual(result['bufferDeltas'], {})
+
+  def test_control_age(self):
+    # Only active requests on the matched profile carry a source age.
+    with patch('openpilot.selfdrive.pandad.pandad_api_impl.time.monotonic', return_value=1.0):
+      for source, expected in [(None, 0), (1_000_000_000, 1), (999_999_999, 2), (990_000_000, 10_001),
+                               (900_000_000, 100_001), (1_000_000_001, 100_001), (0, 100_001)]:
+        for owner in ('cruise', 'mads'):
+          data = can_list_to_can_capnp([ACTIVE], 'sendcan', wrx_owner=owner, wrx_source_ns=source)
+          with log.Event.from_bytes(data) as msg:
+            self.assertEqual(msg.wrxControlAgeUsPlusOne, expected)
+            self.assertEqual(msg.sendcan[0].dat, ACTIVE[1])
+      for frame in (IDLE, (*ACTIVE[:2], 2), (0x123, ACTIVE[1], 0)):
+        data = can_list_to_can_capnp([frame], 'sendcan', wrx_owner='mads', wrx_source_ns=990_000_000)
+        with log.Event.from_bytes(data) as msg:
+          self.assertEqual(msg.wrxControlAgeUsPlusOne, 0)
 
   def test_outcomes(self):
     baseline = report(10, 50, 50)
