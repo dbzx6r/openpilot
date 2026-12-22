@@ -169,6 +169,30 @@ class TestWrxMads(unittest.TestCase):
     self.assertFalse(self.lib.get_controls_allowed())
     self.assertTrue(self.lib.get_controls_allowed_lateral())
 
+  def test_moving_shift_and_first_confirmed_gear(self):
+    self.engage()
+    # Keep the probe counter separate from the camera's rolling counter.
+    probe = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg("ES_LKAS_ANGLE", 0, {"LKAS_Output": 0, "LKAS_Request": 1, "SET_3": 3})
+    # 50 ms cruise samples. Include the initial stale gear, clutch-up
+    # neutral on a double clutch, and the display lag after final release.
+    for old, new, double in ((3, 4, False), (4, 3, True)):
+      self.assertTrue(all(self.cycle(True, extra={"Cruise_Status": {"WRX_Gear_Indicator": old}})))
+      phases = [(1, old, True, False), (4, 0, True, False), (3, 0, True, True)]
+      if double:
+        phases.extend([(2, 0, False, True), (5, 0, True, True)])
+      phases.extend([(28 if double else 19, 0, True, False), (4, 0, False, False)])
+      for count, gear, clutch, neutral in phases:
+        extra = {"Cruise_Status": {"WRX_Gear_Indicator": gear, "Clutch_Depressed": clutch}, "Throttle": {"Neutral": neutral}}
+        for _ in range(count):
+          self.assertFalse(any(self.cycle(True, extra=extra)))
+          self.assertTrue(self.intent["mads_enabled"], (self.tick, extra, self.intent))
+          self.assertTrue(self.lib.safety_controls_allowed_mads(), (self.tick, extra, self.intent))
+        # The host already withdrew. Check Panda's decision independently
+        # with a zero-error request at the current measured angle.
+        self.assertFalse(self.lib.safety_tx_hook(packet(probe)))
+      self.assertTrue(all(self.cycle(True, extra={"Cruise_Status": {"WRX_Gear_Indicator": new}})))
+      self.assertFalse(self.lib.get_controls_allowed())
+
   def test_stop_and_go_in_neutral(self):
     self.engage()
     for _ in range(3):

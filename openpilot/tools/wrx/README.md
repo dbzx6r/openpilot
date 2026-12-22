@@ -107,11 +107,13 @@ wheel during shifts. The checked items below cover software tests.
 - [x] Verify session retention through ordinary and double-clutch shifts.
   Independent steering requests pause during these shifts. The three-second
   wrong-gear timeout at speed still applies.
+- [x] Compare the stock shift timer with recorded gear changes and stops.
+  Exercise the ordinary and double-clutch sequences with the controller
+  and compiled Panda hooks in `test_moving_shift_and_first_confirmed_gear`.
 - [ ] Address the steering gap during independent shifts. Stock WRX ACC
-  can continue requests during a recognized clutch-down shift. Independent
-  MADS requires a confirmed forward gear and released clutch. Evaluate
-  neutral intervals, driver override and how the driver sees a loss of
-  assistance before considering any change to that distinction.
+  can continue requests during a recognized clutch-down shift with ACC
+  still active. Independent MADS requires a confirmed forward gear and
+  released clutch. The shift timer alone also matches entry into a stop.
 - [ ] Evaluate independent low-speed assistance around 5 mph offline.
   Cover first gear, creeping traffic, hill starts and rollback. Keep
   factory ACC limits separate.
@@ -121,6 +123,39 @@ wheel during shifts. The checked items below cover software tests.
 Regression coverage lives in `TestWrxMadsStop` in the opendbc Subaru safety
 tests, `test_stop_and_go_in_neutral` in `check_mads.py` and the host session
 tests in `test_wrx_mads.py`.
+
+### Compare manual shifts offline
+
+Run this on a PC with the pinned opendbc and consecutive full rlog
+segments from one BSM-equipped 2024 WRX manual route in numeric order.
+
+```sh
+python -m openpilot.tools.wrx.shift_log 0/rlog.zst 1/rlog.zst
+```
+
+Each interval starts at clutch press from a moving forward gear. It ends
+at the next positive gear indication with the clutch up and neutral clear,
+or when all wheels stop. Reverse, bad inputs and incomplete windows are
+excluded. The outcome is known only at the end.
+
+- `timerClutchDownMs` counts clutch-down time covered by the stock ACC
+  shift timer. `rawMotionClutchDownMs` also requires forward direction,
+  raw wheel speed of at least 16 mph and no brake from the preceding
+  sample onward. These are timing comparisons. Actual ACC also requires
+  active cruise, filtered speed and the other vehicle and controller checks.
+- `neutralClutchUpMs` measures time with the clutch released in neutral.
+  `gearWaitMs` measures the delay from final release to the gear indication.
+- `previousRequest` identifies the last host frame within 150 ms before
+  clutch press. An inactive frame can coexist with an enabled session.
+  `firstMadsAfterGearMs` measures the delay to the first tagged MADS request
+  within 150 ms of the indicated gear, for shifts preceded by such a request.
+  Neither measurement confirms steering response at the wheels.
+
+In four recorded shifts preceded by a tagged MADS request, all 381 host
+frames during the intervals were inactive. Gear indication lagged final
+release by about 200 ms. Active requests followed 12–23 ms later. One
+stop matched the timer and raw motion checks for 610 ms. Its preceding
+host request was inactive. A timing match does not establish driver intent.
 
 ## Cuatro H7 firmware validation
 
