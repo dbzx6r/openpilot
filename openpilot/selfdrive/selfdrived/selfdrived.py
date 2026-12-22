@@ -7,7 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.subaru.values import WRX_CARS
+from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -21,6 +21,7 @@ from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
+from openpilot.selfdrive.selfdrived.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
@@ -73,7 +74,9 @@ class SelfdriveD:
     self.big_model_ready_t = 0.
 
     # Setup sockets
-    self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'])
+    wrx_mads = (self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024 and
+                self.CP.transmissionType == car.CarParams.TransmissionType.manual and not self.CP.passive and not self.CP.dashcamOnly)
+    self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'] + (['selfdriveStateSP'] if wrx_mads else []))
 
     self.gps_location_service = get_gps_location_service(self.params)
     self.gps_packets = [self.gps_location_service]
@@ -133,6 +136,8 @@ class SelfdriveD:
     self.dm_lockout_set = False
     self.dm_uncertain_alerted = False
     self.state_machine = StateMachine()
+    self.mads = ModularAssistiveDrivingSystem(self) if wrx_mads else None
+    self.mads_car_state_valid = False
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
     # Determine startup event
@@ -478,6 +483,10 @@ class SelfdriveD:
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
     CS = _car_state.carState if _car_state else self.CS_prev
+    if self.mads is not None:
+      # Stock can reuse CS_prev on a socket timeout. Never renew MADS from it.
+      self.mads_car_state_valid = bool(_car_state and _car_state.valid and CS.canValid and not CS.canTimeout and
+                                       0 <= int(time.monotonic() * 1e9) - _car_state.logMonoTime < 100_000_000)
 
     self.sm.update(0)
 
@@ -556,6 +565,15 @@ class SelfdriveD:
 
     self.pm.send('selfdriveState', ss_msg)
 
+    if self.mads is not None:
+      sp = messaging.new_message('selfdriveStateSP', valid=self.mads.valid)
+      mads = sp.selfdriveStateSP.mads
+      mads.state = self.mads.state_machine.state
+      mads.enabled = self.mads.enabled
+      mads.active = self.mads.active
+      mads.available = self.mads.enabled_toggle
+      self.pm.send('selfdriveStateSP', sp)
+
     # onroadEvents - logged every second or on change
     if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events.names != self.events_prev):
       ce_send = messaging.new_message('onroadEvents', len(self.events))
@@ -573,6 +591,8 @@ class SelfdriveD:
       # Never claim EyeSight has canceled while it still reports active.
       if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and not self.enabled:
         self.events.add(EventName.wrxCruiseActive)
+    if self.mads is not None:
+      self.mads.update(CS, self.mads_car_state_valid)
     self.update_alerts(CS)
 
     self.publish_selfdriveState(CS)

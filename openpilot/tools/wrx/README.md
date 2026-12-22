@@ -22,25 +22,49 @@ in sunnypilot. `controlsAllowedLongitudinal` and the stock `controlsAllowed`
 report only ordinary permission. Individual commands still pass through
 the TX checks.
 
-The stock `selfdrived` process does not yet publish `selfdriveStateSP`.
-This is an experimental communication path with no live MADS switch.
+On the 2024 manual WRX, `selfdrived` now publishes `selfdriveStateSP`
+at 100 Hz. The [state machine](../../selfdrive/selfdrived/mads/) is adapted
+from [sunnypilot 5e47de5](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208/openpilot/sunnypilot/mads).
+It keeps its events and timer separate from stock alerts. A hard disable
+wins over a simultaneous pause. A brake held at entry respects the selected
+pause or disengage mode from the first tick.
+
+The publisher reads `Mads` (default off), `MadsMainCruiseAllowed`,
+`MadsUnifiedEngagementMode` and `MadsSteeringMode` at startup. An existing
+stored setting can carry across branch changes. There is no live switch or
+steering consumer in this increment. Neither `card` nor `controlsd` uses this
+session to command steering.
+
+Native mismatch handling uses `pandaStates.controlsAllowedLateral`.
+While MADS is active and ordinary openpilot is disabled, a denial increments
+the mismatch count each control tick. At 200 ticks the session disengages.
+Inactive MADS or enabled ordinary openpilot resets the count. This timing
+governs session reporting only. An invalid input, lost heartbeat or
+incompatible Panda state clears the reported session without waiting for
+that count. A positive report alone cannot engage MADS.
+
+The `test_wrx_mads` module in `selfdrive/selfdrived/tests` exercises this
+publisher's state transitions and Panda feedback.
+
 The native `test_pandad_canprotocol` test covers the optional message,
 expiry, paused state and all four permission combinations without hardware.
 
 ## Cruise switch
 
-`WrxCruiseSwitch` observes bus 1 independently of the stock CarInterface.
+`WrxCruiseSwitch` observes bus 1 separately from the stock CAN parsers.
 The shared switch produces a cancel pulse even when turning main on. The
 decoder pairs 0x22C, 0x222 and 0x221 by counter across CAN batches. Only
 a completed main-on pulse in standby raises `main_available`. Raw main off
 clears it immediately. The first sample after reconnect cannot arm it.
 
-In sunnypilot, the intended input to `MadsMainCruiseAllowed` is the rising
-edge of `cruiseState.available`. Keep `cruiseState.enabled` tied to actual
-ACC (0x222). Do not synthesize a second LKAS button press on release.
-The replay observes this distinction without changing either recorded field.
-The host cannot set a Panda steering permission. Each C safety copy
-independently qualifies the raw cruise messages.
+`card` carries the qualified edge in `cruiseState.wrxMainQualified`.
+The MADS state machine uses this for `MadsMainCruiseAllowed`. The separate
+`wrxStandbyDrive` flag confirms a forward gear in standby using the existing
+WRX checks. Only MADS can use this flag to interpret an unknown gear.
+Stock `gearShifter`, dashboard `cruiseState.available` and actual ACC
+`cruiseState.enabled` (0x222) retain their original meanings. An older
+CarState recording omits the new fields, so replay the CAN inputs through
+the updated interface to reconstruct them.
 
 ## Offline checks
 
