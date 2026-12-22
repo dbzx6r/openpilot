@@ -55,7 +55,7 @@ class TestWrxMads(unittest.TestCase):
     self.tick = 0
 
   def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True,
-            disengage=False, skip_cruise=False):
+            disengage=False, skip_cruise=False, feedback=()):
     # A 20 Hz cruise sample spans five ordinary 100 Hz host updates.
     fields = {
       "Throttle": {"Engine_RPM": 2200, "Throttle_Pedal": 50 if gas else 0},
@@ -83,6 +83,9 @@ class TestWrxMads(unittest.TestCase):
       frames = [self.pack(name, bus, fields.get(name, {})) for name, bus in specs if self.tick % periods.get(name, 5) == 0]
       for f in frames:
         self.assertTrue(self.lib.safety_rx_hook(packet(f)), hex(f[0]))
+      # Panda feedback is only visible to the host, never an incoming bus frame.
+      frames.extend(feedback)
+      feedback = ()
       cs = self.ci.update([(self.now, frames)])
       lateral = self.lib.get_controls_allowed_lateral()
       ordinary = self.lib.get_controls_allowed()
@@ -190,6 +193,44 @@ class TestWrxMads(unittest.TestCase):
         active = self.angle
         self.assertFalse(any(self.cycle(True, extra={name: {signal: value}})))
         self.assertFalse(self.lib.safety_tx_hook(packet(active)))
+
+  def test_rejected_angle_requires_inactive_submission(self):
+    self.engage()
+    for acc in (False, True):
+      with self.subTest(acc=acc):
+        self.assertTrue(all(self.cycle(True, acc=acc)))
+        addr, active, _ = self.angle
+        reject = (addr, active, 0xC0)
+        self.assertFalse(any(self.cycle(True, acc=acc, feedback=[reject])))
+        inactive = self.angle[1]
+        self.assertFalse(self.ci.CS.out.steeringPressed)
+        self.assertTrue(self.lib.get_controls_allowed_lateral())
+        # No feedback, a rejected withdrawal or a stale active echo cannot release the hold.
+        self.assertFalse(any(self.cycle(True, acc=acc)))
+        for frame in ((addr, inactive, 0xC0), (addr, active, 0x80), (addr, inactive[:-1], 0x80),
+                      (addr, bytes([inactive[0] ^ 1]) + inactive[1:], 0x80), (addr, inactive, 0x81)):
+          self.assertFalse(any(self.cycle(True, acc=acc, feedback=[frame])))
+        released = (addr, inactive, 0x80)
+        self.assertFalse(any(self.cycle(True, acc=acc, feedback=[released, reject])))
+        self.assertTrue(all(self.cycle(True, acc=acc, feedback=[released])))
+        self.assertTrue(all(self.cycle(True, acc=acc, feedback=[(0x321, inactive, 0xC0), (addr, active, 0xC1)])))
+        self.assertFalse(any(self.cycle(True, acc=acc, feedback=[(addr, inactive, 0xC0)])))
+        self.assertTrue(all(self.cycle(True, acc=acc, feedback=[released])))
+
+  def test_stock_acc_unchanged_by_mads_feedback(self):
+    self.engage(None)
+    self.assertTrue(all(self.cycle(True, acc=True)))
+    addr, active, _ = self.angle
+    self.assertTrue(all(self.cycle(True, acc=True, feedback=[(addr, active, 0xC0)])))
+    self.assertFalse(any(self.cycle(False)))
+
+  def test_inactive_echo_cannot_override_driver(self):
+    self.engage()
+    addr, active, _ = self.angle
+    self.assertFalse(any(self.cycle(True, feedback=[(addr, active, 0xC0)])))
+    self.assertFalse(any(self.cycle(True, feedback=[(addr, self.angle[1], 0x80)],
+                                    extra={"Steering_Torque": {"Steer_Torque_Sensor": 81}})))
+    self.assertTrue(self.intent["overriding"])
 
   def test_driver_override(self):
     self.engage()

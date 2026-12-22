@@ -115,6 +115,16 @@ A new camera frame or a loss of authorization requests cancellation of
 pending host steering. TIM2 enforces the earlier of the source deadline
 and the 20 ms camera deadline even without further inputs.
 
+After a cancellation Panda can require an inactive angle even while the
+MADS session remains authorized. If Panda rejects a bus 0 steering frame
+(`0x124` on source `0xC0`), the WRX MADS interface sends the measured
+angle with the request bit clear on each normal steering tick. It keeps
+doing so until a checksum-valid inactive submission returns on source
+`0x80`. This applies to both independent and cruise steering in the
+MADS profile. The echo indicates submission only. Panda still enforces
+withdrawal if the controller subsequently cancels that frame. The
+ordinary cruise-only profile is unchanged.
+
 If the previous EyeSight transmission is still completing or cancelling,
 Panda retains only the current valid camera frame, including a release.
 The buffer 0 completion interrupt and the existing pending checks can
