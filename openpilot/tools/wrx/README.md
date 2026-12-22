@@ -1,9 +1,10 @@
 # WRX stock steering reference
 
 This development branch starts at openpilot `d1f8aec` and opendbc `86f3731`.
-It keeps the stock angle controller, manual shift logic, driver monitoring,
-`sendcan`, Subaru safety hooks and Panda `2ac5253`. The vehicle still requires
-factory ACC for steering. There is no live MADS switch in this branch.
+It keeps the stock angle sender, manual ACC shift logic, driver monitoring,
+`sendcan` and Panda source pin `2ac5253`. The Subaru safety hooks now support
+a separate lateral decision in the PC integration test. On a vehicle the
+stock ACC requirement remains in force. There is no live MADS switch.
 
 ## Cruise switch
 
@@ -17,7 +18,8 @@ In sunnypilot, the intended input to `MadsMainCruiseAllowed` is the rising
 edge of `cruiseState.available`. Keep `cruiseState.enabled` tied to actual
 ACC (0x222). Do not synthesize a second LKAS button press on release.
 The replay observes this distinction without changing either recorded field.
-A main switch event supplies no Panda steering authority.
+The host cannot set a Panda steering permission. Each C safety copy
+independently qualifies the raw cruise messages.
 
 ## Offline checks
 
@@ -37,3 +39,34 @@ steering rejection echoes separately. The safety test uses CAN inputs to
 engage and drop ACC and checks the actual C hooks against the sender.
 Neither result establishes hardware delivery, EyeSight handoff or independent
 steering authorization. The stock angle profile blocks camera 0x124 forwarding.
+
+## Independent lateral integration test
+
+Use a separate clean sunnypilot checkout at `5e47de5` with its opendbc
+submodule at `4cae2ae` and the Python dependencies of both projects.
+From this stock repository with its own pinned opendbc on the import path,
+run the following in a PC environment.
+
+```sh
+SP=/path/to/clean/sunnypilot
+export WRX_NATIVE_PYTHONPATH="$SP/opendbc_repo:$SP"
+python -m openpilot.tools.wrx.check_mads -v
+```
+
+The native interpreter runs sunnypilot CarEvents, MADS and the lateral
+selector. Its standard input and output isolate the two incompatible
+Cap'n Proto schemas during the test. The selector consumes the compiled
+safety state. The WRX interface checks the raw independent grant, the host
+intent and the current car inputs before calling the stock angle sender.
+The C hooks independently check each resulting request, including the
+vehicle-model limits. Only the test library configures this policy.
+The vehicle transport and command format are unchanged.
+
+The tests use synthetic CAN, a one-degree target, in-memory settings and
+explicit heartbeat states. Standby steering is inhibited during shifts.
+The WRX fixture treats steering torque above the existing steeringPressed
+threshold as a disengagement requiring a new main cycle. Upstream Subaru
+normally reports steeringPressed as an override. This stricter test behavior
+must be evaluated separately. The tests do not run the model, driver
+monitoring process, Panda transport or physical steering. They do not
+establish silent-host timeout, queue withdrawal, or factory handoff.

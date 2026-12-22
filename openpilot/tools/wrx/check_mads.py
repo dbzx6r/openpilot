@@ -1,0 +1,262 @@
+"""Exercise the WRX controller and compiled Panda safety together, without a CAN device."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.subaru.fingerprints import FW_VERSIONS
+from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.tests.wrx_mads import WrxMadsInterface
+from opendbc.car.subaru.values import CAR, DBC
+from opendbc.safety.tests.libsafety import libsafety_py
+
+PLATFORM = CAR.SUBARU_WRX_2024
+
+
+def packet(frame):
+  addr, dat, bus = frame
+  return libsafety_py.make_CANPacket(addr, bus, dat)
+
+
+class TestWrxMads(unittest.TestCase):
+  def start(self, mode=0):
+    # Separate interpreters keep the stock and sunnypilot Cap'n Proto schemas apart.
+    cmd = [sys.executable, "-B", "-P", str(Path(__file__).with_name("native_mads.py"))]
+    if mode is not None:
+      cmd.extend(["--mads", "--brake-mode", str(mode)])
+    self.native = self.enterContext(subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    env={**os.environ, "PYTHONPATH": os.environ["WRX_NATIVE_PYTHONPATH"]}))
+    self.addCleanup(self.native.stdin.close)
+    experience = json.loads(self.native.stdout.readline())["alternativeExperience"]
+    fw = [structs.CarParams.CarFw(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
+          for (ecu, addr, _), versions in FW_VERSIONS[PLATFORM].items()]
+    cp = CarInterface.get_params(PLATFORM, gen_empty_fingerprint(), fw, False, False, False)
+    cp.carFw, cp.fingerprintSource = fw, "fw"
+    self.ci = CarInterface(cp) if mode is None else WrxMadsInterface(cp)
+    self.ci.update([])
+    self.pack = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg
+    self.lib = libsafety_py.libsafety
+    cfg = cp.safetyConfigs[0]
+    self.assertEqual(self.lib.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam), 0)
+    self.lib.init_tests()
+    if mode is not None:
+      self.assertTrue(self.lib.wrx_mads_init(experience, False))
+      self.ci.brake_mode = mode
+    else:
+      self.assertEqual(experience, 0)
+    self.mads = mode is not None
+    self.tick = 0
+
+  def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True):
+    # A 20 Hz cruise sample spans five ordinary 100 Hz host updates.
+    fields = {
+      "Throttle": {"Engine_RPM": 2200, "Throttle_Pedal": 50 if gas else 0},
+      "WRX_Direction": {f"State_{i}": 1 for i in range(1, 5)},
+      "Cruise_Status": {"WRX_Gear_Indicator": 4},
+      "Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 72),
+      "Brake_Status": {"Brake": brake},
+      "WRX_Cruise_Status": {"Cruise_On": main, "Cruise_Cancel": pulse},
+      "ES_Distance": {"Cruise_Cancel": pulse},
+      "ES_Status": {"Cruise_Activated": acc},
+      "ES_DashStatus": {"Cruise_On": main, "Display_Own_Car": main},
+    }
+    for name, values in (extra or {}).items():
+      fields.setdefault(name, {}).update(values)
+    specs = [(st.name, p.bus) for p in self.ci.can_parsers.values() for st in p.message_states.values()]
+    specs += [("WRX_Cruise_Status", 1), ("ES_LKAS_ANGLE", 2)]
+    requests = []
+    periods = {"Throttle": 1, "Wheel_Speeds": 2, "Steering_Torque": 2, "Steering_2": 2, "Brake_Status": 2,
+               "ES_LKAS_ANGLE": 2, "ES_LKAS_State": 10, "ES_DashStatus": 10, "BodyInfo": 10}
+    for _ in range(5):
+      self.now = (self.tick + 1) * 10_000_000
+      self.lib.set_timer(self.now // 1000)
+      frames = [self.pack(name, bus, fields.get(name, {})) for name, bus in specs if self.tick % periods.get(name, 5) == 0]
+      for f in frames:
+        self.assertTrue(self.lib.safety_rx_hook(packet(f)), hex(f[0]))
+      cs = self.ci.update([(self.now, frames)])
+      lateral = self.lib.get_controls_allowed_lateral()
+      ordinary = self.lib.get_controls_allowed()
+      event = {"main": self.ci.switch.main_available if self.mads else cs.cruiseState.available,
+               "acc": cs.cruiseState.enabled, "brake": cs.brakePressed, "gas": cs.gasPressed, "gear": str(cs.gearShifter),
+               "valid": cs.canValid and not cs.canTimeout, "steer_fault": cs.steerFaultTemporary or cs.steerFaultPermanent,
+               "steering_pressed": cs.steeringPressed, "steering_disengage": cs.steeringDisengage,
+               "block_pcm": cs.blockPcmEnable, "allowed": lateral or ordinary, "speed": cs.vEgo}
+      print(json.dumps(event), file=self.native.stdin, flush=True)
+      self.intent = json.loads(self.native.stdout.readline())
+      self.lib.safety_heartbeat(self.intent["enabled"])
+      if self.mads:
+        self.lib.safety_heartbeat_mads(heartbeat and self.intent["mads_enabled"])
+        self.ci.mads_active, self.ci.lateral_allowed = self.intent["mads_active"], lateral
+      cc = structs.CarControl(enabled=self.intent["enabled"], latActive=self.intent["lat_active"])
+      cc.cruiseControl.cancel = cancel
+      # Known test stimulus. Standby logs do not contain a model steering target.
+      cc.actuators.steeringAngleDeg = 1.0 if cc.latActive else cs.steeringAngleDeg
+      _, sends = self.ci.apply(cc.as_reader(), self.now)
+      angles = [f for f in sends if f[0] == 0x124]
+      self.assertEqual(len(angles), int(self.tick % 2 == 0))
+      for f in sends:
+        self.assertIn(f[0], (0x124, 0x321, 0x322, 0x323))
+        self.assertTrue(self.lib.safety_tx_hook(packet(f)), (self.tick, f, event, self.intent, ordinary, lateral))
+      if angles:
+        self.angle = angles[0]
+        requests.append(bool(self.angle[1][1] & 16))
+      if self.tick % 100 == 0:
+        self.lib.safety_tick()
+        self.lib.safety_heartbeat_check()
+      self.assertFalse(self.lib.safety_redundancy_fault)
+      self.tick += 1
+    return requests
+
+  def engage(self, mode=0):
+    self.start(mode)
+    self.main_on()
+
+  def main_on(self):
+    for _ in range(3 if self.tick % 10 == 0 else 4):
+      self.assertFalse(any(self.cycle(False)))
+    self.assertFalse(any(self.cycle(True, pulse=True)))
+    requests = self.cycle(True)
+    self.assertFalse(self.lib.get_controls_allowed())
+    self.assertEqual(self.lib.get_controls_allowed_lateral(), self.mads)
+    self.assertEqual(self.intent["lat_active"], self.mads)
+    self.assertEqual(set(requests), {self.mads}, self.intent)
+    if self.mads:
+      self.assertTrue(any(self.angle[1][5:7]))  # nonzero limited angle, not just the request bit
+      self.assertFalse(self.intent["enabled"])
+
+  def test_pedals(self):
+    for mode in (0, 1, 2):
+      with self.subTest(mode=mode):
+        self.engage(mode)
+        self.assertTrue(all(self.cycle(True, gas=True)))
+        for _ in range(2):
+          self.assertEqual(set(self.cycle(True, brake=True)), {mode == 0})
+        self.assertEqual(set(self.cycle(True)), {mode != 2})
+        self.assertFalse(self.lib.get_controls_allowed())
+
+  def test_brake_held_at_entry(self):
+    for mode in (0, 1, 2):
+      with self.subTest(mode=mode):
+        self.start(mode)
+        for _ in range(3):
+          self.cycle(False, brake=True)
+        self.cycle(True, pulse=True, brake=True)
+        self.assertFalse(any(self.cycle(True, brake=True)))
+        probe = self.pack("ES_LKAS_ANGLE", 0, {"LKAS_Output": 0, "LKAS_Request": 1, "SET_3": 3})
+        self.assertFalse(self.lib.safety_tx_hook(packet(probe)))
+        self.assertFalse(any(self.cycle(True)))
+        self.assertFalse(self.lib.get_controls_allowed_lateral())
+
+  def test_brake_from_acc(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, acc=True)))
+    self.assertTrue(all(self.cycle(True, brake=True)))
+    self.assertFalse(self.lib.get_controls_allowed())
+    self.assertTrue(self.lib.get_controls_allowed_lateral())
+
+  def test_startup_and_host_cancel(self):
+    self.start()
+    for _ in range(4):
+      self.assertFalse(any(self.cycle(True)))
+      self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.main_on()
+    self.assertFalse(any(self.cycle(True, cancel=True)))
+
+  def test_safety_vetoes(self):
+    self.start()
+    for name, signal, value in (("ES_LKAS_ANGLE", "LKAS_Request", 1), ("ES_LKAS_State", "LKAS_Dash_State", 2),
+                                ("ES_DashStatus", "Display_Own_Car", 0), ("ES_DashStatus", "Cruise_On", 0),
+                                ("ES_Brake", "AEB_Status", 8), ("Steering_Torque", "Steer_Torque_Sensor", 81),
+                                ("Steering_Torque", "Steer_Error_1", 1), ("BodyInfo", "WRX_Reverse", 1),
+                                ("WRX_Cruise_Status", "Cruise_Fault", 1), ("WRX_Direction", "State_2", 0),
+                                ("Cruise_Status", "Clutch_Depressed", 1), ("Throttle", "Neutral", 1),
+                                ("Cruise_Status", "WRX_Gear_Indicator", 7)):
+      with self.subTest(name=name, signal=signal):
+        self.main_on()
+        if self.tick % 10:
+          self.assertTrue(all(self.cycle(True)))
+        active = self.angle
+        self.assertFalse(any(self.cycle(True, extra={name: {signal: value}})))
+        self.assertFalse(self.lib.safety_tx_hook(packet(active)))
+
+  def test_driver_takeover_requires_new_main_edge(self):
+    self.engage()
+    self.assertFalse(any(self.cycle(True, extra={"Steering_Torque": {"Steer_Torque_Sensor": 86}})))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(self.intent["mads_active"])
+    self.assertFalse(any(self.cycle(True)))
+    self.main_on()
+
+  def test_no_authority_after_main_off(self):
+    self.engage()
+    earlier = self.angle
+    # Do not wait for either matching cruise frame or the next host tick.
+    self.assertTrue(self.lib.safety_rx_hook(packet(self.pack("WRX_Cruise_Status", 1, {"Cruise_On": 0}))))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(self.lib.safety_tx_hook(packet(earlier)))
+
+  def test_limits_and_longitudinal(self):
+    self.engage()
+    for name, bus in (("ES_Distance", 1), ("ES_Brake", 1), ("ES_Status", 1), ("Throttle", 0)):
+      self.assertFalse(self.lib.safety_tx_hook(packet(self.pack(name, bus, {}))))
+    self.lib.set_timer(self.now // 1000 + 20_000)
+    jump = self.pack("ES_LKAS_ANGLE", 0, {"LKAS_Output": 90, "LKAS_Request": 1, "SET_3": 3})
+    self.assertFalse(self.lib.safety_tx_hook(packet(jump)))
+    self.assertFalse(self.lib.get_controls_allowed())
+
+  def test_stale_inputs(self):
+    self.engage()
+    self.tick += 16
+    self.lib.set_timer(self.now // 1000 + 150_001)
+    self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(any(self.cycle(True)))
+
+  def test_heartbeat_mismatch(self):
+    self.engage()
+    self.lib.safety_heartbeat_mads(False)
+    self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+    for _ in range(3):
+      self.lib.safety_heartbeat_check()
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(any(self.cycle(True)))
+    self.assertTrue(self.intent["mads_active"])  # host has not yet reached its mismatch threshold
+
+  def test_safety_mode_reset(self):
+    self.engage()
+    self.assertEqual(self.lib.set_safety_hooks(structs.CarParams.SafetyModel.subaru, 9), 0)
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+    self.assertFalse(self.lib.wrx_mads_init(1024 | 2048 | 4096, False))
+    self.assertEqual(self.lib.set_safety_hooks(structs.CarParams.SafetyModel.subaru, 1), 0)
+    self.assertFalse(self.lib.wrx_mads_init(1024, False))
+
+  def test_corrupt_cruise_input(self):
+    self.engage()
+    f = packet(self.pack("WRX_Cruise_Status", 1, {"Cruise_On": 1}))
+    f[0].data[0] ^= 1
+    self.assertFalse(self.lib.safety_rx_hook(f))
+    self.assertFalse(self.lib.get_controls_allowed_lateral())
+    self.assertFalse(self.lib.safety_tx_hook(packet(self.angle)))
+    self.assertFalse(any(self.cycle(True)))
+
+  def test_transitions(self):
+    for mode in (None, 0):
+      with self.subTest(mode=mode):
+        self.engage(mode)
+        self.assertTrue(all(self.cycle(True, acc=True)))
+        self.assertTrue(self.lib.get_controls_allowed())
+        self.assertFalse(any(self.cycle(True, pulse=True)))
+        self.assertFalse(self.lib.get_controls_allowed())
+        self.assertEqual(set(self.cycle(True)), {self.mads})
+        self.assertFalse(any(self.cycle(False)))
+        self.assertFalse(self.lib.get_controls_allowed_lateral())
+        self.assertFalse(self.intent["lat_active"])
+
+
+if __name__ == "__main__":
+  unittest.main()
