@@ -1,7 +1,10 @@
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import zstandard
 
 from openpilot.cereal import log
 from openpilot.selfdrive.car import card
@@ -23,6 +26,16 @@ def report(n, submitted, sent, cancelled=0):
   peripheral = e.init('peripheralState')
   peripheral.wrxHostTx = {'submitted': submitted, 'sent': sent, 'cancelled': cancelled, 'readStartMonoTime': n, 'readEndMonoTime': n+1}
   peripheral.wrxFactoryTx = {'readStartMonoTime': n+2, 'readEndMonoTime': n+3}
+  return e
+
+
+def permission(uptime, ordinary, independent):
+  e = log.Event.new_message(valid=True)
+  ps = e.init('pandaStates', 1)[0]
+  ps.uptime, ps.safetyModel, ps.safetyParam, ps.alternativeExperience = uptime, 'subaru', 0x109, 1024
+  ps.controlsAllowed = ordinary
+  ps.controlsAllowedMads = independent
+  ps.controlsAllowedLateral = ordinary or independent
   return e
 
 
@@ -103,3 +116,38 @@ class TestSteeringLog(unittest.TestCase):
     self.assertEqual(result['issues'], {'invalid_sendcan_0x124': 2})
     with self.assertRaises(ValueError):
       list(events([Path('qlog.zst')]))
+
+  def test_full_log(self):
+    cruise = event([ACTIVE], owner='cruise')
+    mads = event([ACTIVE], owner='mads')
+    mads.wrxControlAgeUsPlusOne = 10000
+    expired = event([ACTIVE], owner='mads')
+    expired.wrxControlAgeUsPlusOne = 100001
+    last = report(20, 6, 2, 1)
+    tx = last.peripheralState.wrxHostTx
+    tx.cancelRequests, tx.sentDespiteCancel, tx.sentWithoutCancelFlag = 3, 1, 1
+    tx.pending, tx.lastCancelObservationUs = 1, 159
+    unhealthy = permission(4, False, False)
+    unhealthy.pandaStates[0].heartbeatLost = True
+    rows = [report(10, 0, 0), permission(1, True, False), cruise, permission(2, True, True),
+            permission(3, False, True), mads, expired, unhealthy, last]
+    with tempfile.TemporaryDirectory() as tmp:
+      path = Path(tmp) / 'rlog.zst'
+      path.write_bytes(zstandard.ZstdCompressor().compress(b''.join(row.to_bytes() for row in rows)))
+      result = analyze(events([path]))
+    self.assertEqual(result['pandaPermissionSamples']['subaru/0x109/1024'],
+                     {"samples": 4, "controlsAllowed": 2, "controlsAllowedMads": 2, "controlsAllowedLateral": 3, "both": 1, "unhealthy": 1})
+    self.assertEqual(result['requestAge'], {'cruise': {'untimed': 1}, 'mads': {'timed': 1, 'maxUs': 9999, 'expiredOrInvalid': 1}})
+    self.assertEqual(result['bufferDeltas']['wrxHostTx'],
+                     {"submitted": 6, "sent": 2, "cancelled": 1, "cancelRequests": 3, "sentDespiteCancel": 1, "sentWithoutCancelFlag": 1,
+                          "unknown": 0, "pendingStart": 0, "pendingEnd": 1, "startNs": 10, "endNs": 21, "lastCancelObservationUs": 159})
+
+  def test_primary_panda_restart(self):
+    before = permission(50, True, False)
+    invalid = permission(45, False, True)
+    invalid.valid = False
+    after = permission(1, False, False)
+    result = analyze([before, report(10, 0, 0), invalid, after, report(20, 1, 1)])
+    self.assertEqual(result['issues'], {'invalid_panda_states': 1, 'panda_restart': 1})
+    self.assertEqual(result['pandaPermissionSamples']['subaru/0x109/1024']['controlsAllowedMads'], 0)
+    self.assertFalse(result['bufferDeltas'])

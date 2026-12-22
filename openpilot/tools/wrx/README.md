@@ -207,6 +207,7 @@ python -m unittest openpilot.tools.wrx.test_steering_log
 | Neither tag or both on an active request | Unclassified. Older builds have no tags. |
 | Bus 2 `can` 0x124 | Camera input. In the independent profile, the factory buffer also handles the first inactive release. |
 | Bus 128 or 192 `can` 0x124 | Submission echo or rejection. Either source can produce a submission echo. |
+| Primary `pandaStates` flags | Sampled ordinary, independent and combined lateral permissions, grouped by safety profile. |
 | `peripheralState` counter pairs | Host and factory outcomes between the first and last valid reads of each buffer. |
 
 The two flags use spare Cap'n Proto bits. They describe the control consumed
@@ -216,8 +217,17 @@ since the MADS source or consumed ACC control, rounded up to microseconds
 plus one. Zero selects ordinary transport. Invalid or expired sources
 carry 100001 and cannot start a new 100 ms window.
 
+`requestAge` reports age at publication for active requests from each source.
+The maximum excludes untimed, expired and invalid samples. `pandaPermissionSamples`
+counts raw flags on valid primary Panda reports. The ordinary and independent
+counts overlap when both are set. The unhealthy count flags heartbeat loss,
+invalid receive checks or reported faults. These sampled flags cannot establish
+whether Panda admitted any individual request.
+
 Request and echo counts span the input files. `bufferDeltas` covers only
-the reported read windows. A reset or decreasing counter suppresses deltas.
+the reported read windows. A drop in primary Panda uptime or a decreasing
+counter suppresses deltas. `lastCancelObservationUs` is the last recorded
+observation at the end of that window and may predate the first sample.
 `reportsWithoutCounters` includes ordinary profiles, legacy software and
 samples where both reads failed. A missing pair cannot prove zero transmissions.
 

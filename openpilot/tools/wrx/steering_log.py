@@ -31,13 +31,32 @@ def source(frame):
 
 def analyze(messages):
   requests, camera, echoes, profiles, issues = (Counter() for _ in range(5))
+  permissions, ages = {}, {}
+  last_uptime = None
   first = last = None
   paired = absent = 0
   for event in messages:
     kind = event.which()
-    if kind == 'pandaStates' and event.valid:
-      for p in event.pandaStates:
-        profiles[f'{p.safetyModel}/{p.safetyParam:#x}/{p.alternativeExperience}'] += 1
+    if kind == 'pandaStates':
+      if not event.valid or not event.pandaStates:
+        issues['invalid_panda_states'] += 1
+        continue
+      for i, p in enumerate(event.pandaStates):
+        profile = f'{p.safetyModel}/{p.safetyParam:#x}/{p.alternativeExperience}'
+        profiles[profile] += 1
+        if i != 0:
+          continue
+        # card uses the primary Panda. Lateral alone also covers normal cruise.
+        flags = permissions.setdefault(profile, Counter())
+        flags['samples'] += 1
+        flags['controlsAllowed'] += p.controlsAllowed
+        flags['controlsAllowedMads'] += p.controlsAllowedMads
+        flags['controlsAllowedLateral'] += p.controlsAllowedLateral
+        flags['both'] += p.controlsAllowed and p.controlsAllowedMads
+        flags['unhealthy'] += bool(p.heartbeatLost or p.safetyRxChecksInvalid or p.faults)
+        if last_uptime is not None and p.uptime < last_uptime and first:
+          issues['panda_restart'] += 1
+        last_uptime = p.uptime
     elif kind == 'peripheralState':
       state = event.peripheralState
       present = [state._has(name) for name in BUFFERS]
@@ -66,7 +85,18 @@ def analyze(messages):
           continue
         active = bool(f.dat[1] & 0x10)
         if kind == 'sendcan':
-          requests[source(f)] += 1
+          owner = source(f)
+          requests[owner] += 1
+          if active:
+            age = event.wrxControlAgeUsPlusOne
+            stats = ages.setdefault(owner, Counter())
+            if not age:
+              stats['untimed'] += 1
+            elif age >= 100001:
+              stats['expiredOrInvalid'] += 1
+            else:
+              stats['timed'] += 1
+              stats['maxUs'] = max(stats['maxUs'], age - 1)
         elif f.src == 2:
           camera['active' if active else 'inactive'] += 1
         elif f.src == 128:
@@ -77,14 +107,15 @@ def analyze(messages):
   # Both modes and inactive traffic use the host buffer. Never allocate its
   # cancellations or completions to individual commands based on proximity.
   deltas = {}
-  if paired >= 2 and first and last and not issues['counter_reset_or_reordered']:
+  if paired >= 2 and first and last and not issues['counter_reset_or_reordered'] and not issues['panda_restart']:
     for name in BUFFERS:
       start, end = first[name], last[name]
       totals = {key: end[key] - start[key] for key in TOTALS}
-      totals.update(pendingStart=start['pending'], pendingEnd=end['pending'],
+      totals.update(pendingStart=start['pending'], pendingEnd=end['pending'], lastCancelObservationUs=end['lastCancelObservationUs'],
                     startNs=start['readStartMonoTime'], endNs=end['readEndMonoTime'])
       deltas[name] = totals
   return {'hostRequests': requests, 'eyeSightInputs': camera, 'echoes': echoes, 'pandaProfiles': profiles,
+          'pandaPermissionSamples': permissions, 'requestAge': ages,
           'pairedReads': paired, 'reportsWithoutCounters': absent, 'bufferDeltas': deltas, 'issues': issues}
 
 
