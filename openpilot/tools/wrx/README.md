@@ -29,6 +29,22 @@ remain in force. The UI cannot grant permission. A normal build or an
 off switch leaves the stock Subaru parameter at 9 and sends no MADS
 heartbeat bit. A preselected independent profile is rejected at startup.
 
+### Checking an existing development update
+
+The updater copies the installed checkout's local Panda selection. If the
+new commit changes Panda, the launcher sees the old pin and builds without
+WRX MADS. `check_update.py` checks the installed and finalized copies against
+three reviewed commit IDs (host, Panda, opendbc). By default it only reports
+whether the launcher's build selection matches. It also checks for modified
+sources and an overlay the launcher would skip.
+
+The explicit `--stage-pin` option requires exclusive access to the updater
+lock. It can carry an existing local selection to the reviewed Panda in
+the finalized copy only. It leaves the installed checkout, rollback pin,
+MADS switch and boot markers alone. It never builds, flashes or reboots.
+This check covers source selection only. It cannot establish physical
+steering behavior or enable the replay profile.
+
 ## MADS heartbeat and permission reporting
 
 At 10 Hz, `pandad` sends the ordinary engagement bit in the first parameter
@@ -148,6 +164,10 @@ wheel during shifts. The checked items below cover software tests.
 - [x] Evaluate independent low-speed assistance around 5 mph offline.
   The replay profile requires a fresh independent steering request and
   a subsequent moving wheel sample in the same session before the stop.
+  After any roll, each new stop must independently show zero wheel speeds
+  with no indicated gear and the clutch depressed or neutral selected.
+  The replay uses the gear and clutch reports available at each wheel sample,
+  even when several frames arrive in the same host update.
   It discards that history on loss of permission. An initial engagement
   still requires 20 mph. The device thresholds and ACC policy are unchanged.
 - [ ] Verify repeated stops and restarts on the matched hardware. Confirm

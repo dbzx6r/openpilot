@@ -153,6 +153,67 @@ class TestRestart(WrxMadsHarness):
         self.assertEqual(set(self.cycle(True, extra=wheels(12))), {allowed})
         self.assertEqual(self.probe_angle(True), allowed)
 
+  def test_second_stop_requires_its_own_confirmation(self):
+    for speed in (1, 12):
+      for clutch in (False, True):
+        with self.subTest(speed=speed, clutch=clutch):
+          self.stopped()
+          self.assertEqual(any(self.cycle(True, extra=wheels(speed))), speed == 12)
+          for _ in range(3):
+            self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, clutch))))
+          self.assertTrue(self.lib.safety_controls_allowed_mads())
+          self.assertEqual(self.ci.restart == Restart.STOPPED, clutch)
+          self.assertEqual(any(self.cycle(True, extra=wheels(12))), clutch)
+          self.assertEqual(self.probe_angle(True), clutch)
+
+  def moving(self, disconnected, neutral=False):
+    self.engage()
+    self.assertTrue(all(self.cycle(True)))
+    extra = wheels(12, 0 if disconnected or neutral else 1, disconnected, neutral)
+    self.assertFalse(any(self.cycle(True, extra=extra)))
+    self.assertEqual(self.ci.restart, Restart.MOVING)
+
+  def check_batch(self, frames, expected):
+    # Panda sees each frame immediately. The host drains them together
+    # between two regular control ticks, with no command in between.
+    stamp = self.now + 5_000_000
+    self.lib.set_timer(stamp // 1000)
+    for frame in frames:
+      self.assertTrue(self.lib.safety_rx_hook(packet(frame)))
+    self.assertTrue(self.ci.update([(stamp, frames)]).canValid)
+    self.assertTrue(self.lib.safety_controls_allowed_mads())
+    self.assertEqual(self.ci.restart, expected)
+
+    # Resume forward drive without another zero-speed sample.
+    qualified = expected in (Restart.STOPPED, Restart.LAUNCH)
+    self.assertEqual(set(self.cycle(True, extra=wheels(12))), {qualified})
+    self.assertEqual(self.probe_angle(True), qualified)
+
+  def test_clutch_change_and_zero_wheels(self):
+    for disconnected in (False, True):
+      for gear_first in (False, True):
+        with self.subTest(initially_disconnected=disconnected, gear_first=gear_first):
+          self.moving(disconnected)
+          change = self.pack("Cruise_Status", 1, wheels(0, int(disconnected), not disconnected)["Cruise_Status"])
+          zero = self.pack("Wheel_Speeds", 1, wheels(0)["Wheel_Speeds"])
+          disconnected_at_zero = not disconnected if gear_first else disconnected
+          self.check_batch([change, zero] if gear_first else [zero, change], Restart.STOPPED if disconnected_at_zero else Restart.MOVING)
+
+  def test_neutral_release_and_zero_wheels(self):
+    for neutral_first in (False, True):
+      with self.subTest(neutral_first=neutral_first):
+        self.moving(False, neutral=True)
+        release = self.pack("Throttle", 0, {"Engine_RPM": 1200, "Neutral": 0})
+        zero = self.pack("Wheel_Speeds", 1, wheels(0)["Wheel_Speeds"])
+        self.check_batch([release, zero] if neutral_first else [zero, release], Restart.MOVING if neutral_first else Restart.STOPPED)
+
+  def test_two_wheel_samples_in_one_batch(self):
+    for speeds, expected in (((0, 12), Restart.LAUNCH), ((12, 0), Restart.STOPPED)):
+      with self.subTest(speeds=speeds):
+        self.moving(disconnected=True)
+        frames = [self.pack("Wheel_Speeds", 1, wheels(kph)["Wheel_Speeds"]) for kph in speeds]
+        self.check_batch(frames, expected)
+
   def test_brake_disengage_discards_restart(self):
     self.engage(mode=2)
     self.assertTrue(all(self.cycle(True)))
