@@ -22,7 +22,12 @@ def packet(frame):
   return libsafety_py.make_CANPacket(addr, bus, dat)
 
 
-class TestWrxMads(unittest.TestCase):
+class WrxMadsHarness(unittest.TestCase):
+  mads_interface = WrxMadsInterface
+
+  def safety_library(self):
+    return libsafety_py.libsafety
+
   def start(self, mode=0):
     # Separate interpreters keep the stock and sunnypilot Cap'n Proto schemas apart.
     cmd = [sys.executable, "-B", "-P", str(Path(__file__).with_name("native_mads.py"))]
@@ -39,10 +44,10 @@ class TestWrxMads(unittest.TestCase):
     cp.alternativeExperience = experience
     if mode is not None:
       cp.safetyConfigs[0].safetyParam = 0x209
-    self.ci = CarInterface(cp) if mode is None else WrxMadsInterface(cp)
+    self.ci = CarInterface(cp) if mode is None else self.mads_interface(cp)
     self.ci.update([])
     self.pack = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg
-    self.lib = libsafety_py.libsafety
+    self.lib = self.safety_library()
     cfg = cp.safetyConfigs[0]
     self.assertEqual(self.lib.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam), 0)
     self.lib.init_tests()
@@ -53,6 +58,14 @@ class TestWrxMads(unittest.TestCase):
       self.assertEqual(experience, 0)
     self.mads = mode is not None
     self.tick = 0
+
+  def control(self, cs):
+    cc = structs.CarControl(enabled=self.intent["enabled"], latActive=self.intent["lat_active"])
+    if self.mads and cc.latActive and not cc.enabled:
+      cc.wrxMadsMonoTime = self.now
+    # Known test stimulus. Standby logs do not contain a model steering target.
+    cc.actuators.steeringAngleDeg = 1.0 if cc.latActive else cs.steeringAngleDeg
+    return cc
 
   def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True,
             disengage=False, skip_cruise=False, feedback=(), camera_phase=0, steer_phase=0, cancel_at=None):
@@ -101,12 +114,8 @@ class TestWrxMads(unittest.TestCase):
       if self.mads:
         self.lib.safety_heartbeat_mads(heartbeat and self.intent["mads_enabled"])
         self.ci.mads_active, self.ci.lateral_allowed = self.intent["mads_active"], lateral
-      cc = structs.CarControl(enabled=self.intent["enabled"], latActive=self.intent["lat_active"])
-      if self.mads and cc.latActive and not cc.enabled:
-        cc.wrxMadsMonoTime = self.now
+      cc = self.control(cs)
       cc.cruiseControl.cancel = cancel or self.tick == cancel_at
-      # Known test stimulus. Standby logs do not contain a model steering target.
-      cc.actuators.steeringAngleDeg = 1.0 if cc.latActive else cs.steeringAngleDeg
       _, sends = self.ci.apply(cc.as_reader(), self.now)
       angles = [f for f in sends if f[0] == 0x124]
       self.assertEqual(len(angles), int(self.tick % 2 == steer_phase))
@@ -142,6 +151,8 @@ class TestWrxMads(unittest.TestCase):
       self.assertTrue(any(self.angle[1][5:7]))  # nonzero limited angle, not just the request bit
       self.assertFalse(self.intent["enabled"])
 
+
+class TestWrxMads(WrxMadsHarness):
   def test_pedals(self):
     for mode in (0, 1, 2):
       with self.subTest(mode=mode):
