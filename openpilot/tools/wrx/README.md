@@ -162,14 +162,22 @@ wheel during shifts. The checked items below cover software tests.
   still active. Independent MADS requires a confirmed forward gear and
   released clutch. The shift timer alone also matches entry into a stop.
 - [x] Evaluate independent low-speed assistance around 5 mph offline.
-  The replay profile requires a fresh independent steering request and
-  a subsequent moving wheel sample in the same session before the stop.
+  The device interface and both Panda safety copies now track restart
+  history independently. The host observes an emitted steering request.
+  Panda observes an accepted request. Each requires a subsequent moving
+  wheel sample in the same independent session before the stop.
   After any roll, each new stop must independently show zero wheel speeds
   with no indicated gear and the clutch depressed or neutral selected.
-  The replay uses the gear and clutch reports available at each wheel sample,
-  even when several frames arrive in the same host update.
-  It discards that history on loss of permission. An initial engagement
-  still requires 20 mph. The device thresholds and ACC policy are unchanged.
+  Both sides use the gear and clutch reports available at each wheel sample,
+  even when several frames arrive in one host update. A withdrawn heartbeat
+  clears both Panda copies. A driver override pending before the first
+  moving sample invalidates the earlier request.
+  `CREEP` means rolling below 5 mph after a qualified stop. `LAUNCH`
+  means the raw speed has reached 5 mph and is still below 20 mph.
+  Neither state grants steering. Device entry and hold thresholds remain
+  20 and 16 mph. The offline subclass and test safety library alone apply
+  the lower threshold, with the host also checking filtered speed.
+  The ACC policy is unchanged.
 - [ ] Verify repeated stops and restarts on the matched hardware. Confirm
   withdrawal and physical steering response separately from logged requests.
 
@@ -185,6 +193,8 @@ SAFETY_WRX_RESTART_REPLAY=0 bash opendbc_repo/opendbc/safety/tests/test.sh
 SAFETY_WRX_RESTART_REPLAY=1 bash opendbc_repo/opendbc/safety/tests/test.sh
 ```
 
+Run `python -m openpilot.tools.wrx.check_restart` with the native test
+environment described below to exercise the device and replay interfaces.
 The WRX tests cover cruise decoding, profile setup, state transitions,
 receive faults and steering permission on both safety copies. The host tests
 in `check_mads.py` and `check_restart.py` also exercise the controller with

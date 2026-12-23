@@ -1,14 +1,16 @@
 """Exercise the experimental stop/restart policy without accessing a vehicle."""
 import unittest
+from unittest.mock import patch
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus
+from opendbc.car.subaru.wrx_mads import Restart, WrxMadsInterface
 from opendbc.car.subaru.values import DBC
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.selfdrive.car.wrx_mads import update_permission
 from openpilot.selfdrive.controls.tests import test_wrx_lateral
 from openpilot.tools.wrx.check_mads import WrxMadsHarness, packet
-from openpilot.tools.wrx.restart_replay import Restart, WrxRestartInterface
+from openpilot.tools.wrx.restart_replay import WrxRestartInterface
 
 BELOW = 141 * 0.057  # Last WRX wheel-speed code below 5 mph, in km/h
 ABOVE = 142 * 0.057
@@ -18,6 +20,62 @@ def wheels(speed, gear=1, clutch=False, neutral=False, direction=1):
   return {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), speed),
           "Cruise_Status": {"WRX_Gear_Indicator": gear, "Clutch_Depressed": int(clutch)},
           "Throttle": {"Neutral": int(neutral)}, "WRX_Direction": {f"State_{i}": direction for i in range(1, 5)}}
+
+
+class TestDeviceRestart(WrxMadsHarness):
+  """Exercise card's actual interface with both copies of device safety."""
+
+  @classmethod
+  def setUpClass(cls):
+    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_restart_replay=False))
+
+  def safety_library(self):
+    return self.safety
+
+  def assert_history(self, expected):
+    self.assertEqual(self.ci.restart, expected)
+    for state in (self.lib.safety_a.state, self.lib.safety_b.state):
+      self.assertEqual(state.wrx_restart, expected.value)
+
+  def test_launch_history_is_separate_from_authority(self):
+    self.engage()
+    self.assertIs(type(self.ci), WrxMadsInterface)
+    self.assertTrue(all(self.cycle(True)))
+    self.assert_history(Restart.MOVING)
+    for speed, gear, clutch, expected in ((0, 0, True, Restart.STOPPED), (BELOW, 1, False, Restart.CREEP),
+                                          (ABOVE, 1, False, Restart.LAUNCH), (12, 1, False, Restart.LAUNCH),
+                                          (0, 1, False, Restart.MOVING), (12, 1, False, Restart.MOVING),
+                                          (0, 0, True, Restart.STOPPED), (12, 1, False, Restart.LAUNCH)):
+      with self.subTest(speed=speed, gear=gear):
+        self.assertFalse(any(self.cycle(True, extra=wheels(speed, gear, clutch))))
+        self.assert_history(expected)
+    self.assertTrue(self.lib.safety_controls_allowed_mads())
+    self.assertFalse(self.ci.CC.standby)
+    self.assertFalse(any(self.cycle(False, extra=wheels(12))))
+    self.assert_history(Restart.WAIT)
+
+  def test_missing_decoded_sample(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True)))
+    self.assert_history(Restart.MOVING)
+    alt = self.ci.can_parsers[Bus.alt]
+    update = alt.update
+
+    for missing in (("FL",), ("FL", "FR", "RL", "RR")):
+      with self.subTest(missing=missing):
+        def drop_sample(*args, missing=missing, **kwargs):
+          parsed = update(*args, **kwargs)
+          for wheel in missing:
+            alt.vl_all["Wheel_Speeds"][wheel].clear()
+          return parsed
+
+        frame = self.pack("Wheel_Speeds", 1, wheels(72)["Wheel_Speeds"])
+        self.assertTrue(self.lib.safety_rx_hook(packet(frame)))
+        with patch.object(alt, "update", side_effect=drop_sample):
+          self.ci.update([(self.now + 5_000_000, [frame])])
+        self.assertEqual(self.ci.restart, Restart.WAIT)
+        self.assertTrue(all(self.cycle(True)))
+        self.assert_history(Restart.MOVING)
 
 
 class TestRestart(WrxMadsHarness):
