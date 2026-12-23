@@ -23,7 +23,7 @@ def wrx_mads_build(*, continuity=False) -> bool:
   obj = Path(BASEDIR, "panda/board/obj")
   try:
     version = (obj / "version").read_bytes()
-    suffix = b"-C1-DEBUG-WRX-MADS" if continuity else b"-DEBUG-WRX-MADS"
+    suffix = b"-C2-DEBUG-WRX-MADS" if continuity else b"-DEBUG-WRX-MADS"
     return version.endswith(suffix) and version + b"\x00" in (obj / "panda_h7.bin.signed").read_bytes()
   except OSError:
     return False

@@ -269,6 +269,23 @@ class TestWrxLateral(unittest.TestCase):
     self.ps.controlsAllowedMads = False
     self.assertFalse(self.request())
 
+  def test_low_speed_independent_control(self):
+    # The interface determines eligibility and reports it via blockPcmEnable.
+    # Feed the first wheel codes above 10 mph and 3 mph through controlsd.
+    for ms, code, blocked in ((0, 283, False), (10, 85, False), (20, 84, True), (30, 0, True), (40, 85, False)):
+      self.cs.vEgo = self.cs.vEgoRaw = code * 0.057 / 3.6
+      self.cs.standstill = code == 0
+      self.cs.blockPcmEnable = blocked
+      cc = self.tick(ms)
+      self.assertEqual(cc.latActive, not blocked)
+      self.assertEqual(cc.wrxMadsMonoTime, 0 if blocked else NOW + ms * 1_000_000)
+      self.assertFalse(cc.enabled or cc.longActive)
+    self.sm['driverMonitoringState'].alertLevel = 'three'
+    self.assertFalse(self.tick(50).latActive)
+    self.sm['driverMonitoringState'].alertLevel = 'none'
+    self.ps.controlsAllowedMads = False
+    self.assertFalse(self.tick(60).latActive)
+
   def test_invalid_cached_control(self):
     self.control()
     self.sm.updated['carControl'] = False

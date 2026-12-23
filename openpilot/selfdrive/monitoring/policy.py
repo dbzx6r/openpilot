@@ -514,7 +514,7 @@ class DriverMonitoring:
       wrong_gear = cs.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
       if sd.wrxMadsEngaged and (cs.wrxStandbyDrive or wrx_mads_shift(cs)):
         wrong_gear = False
-      # A qualified WRX restart can steer below the usual alert floor.
+      # A WRX in forward gear can hold steering or restart below the usual alert floor.
       # The interface checks both raw and filtered speed in blockPcmEnable.
       wrx_standby = (sd.wrxMadsEngaged and not sd.enabled and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
                      cs.wrxStandbyDrive and not cs.standstill and not cs.blockPcmEnable)

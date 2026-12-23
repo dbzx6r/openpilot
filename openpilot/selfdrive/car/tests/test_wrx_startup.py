@@ -64,7 +64,11 @@ class TestWrxStartup(unittest.TestCase):
 
   def test_continuity_requires_matching_firmware_and_opt_in(self):
     self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
-    version = b"DEV-12345678-C1-DEBUG-WRX-MADS"
+    previous = b"DEV-12345678-C1-DEBUG-WRX-MADS"
+    (self.obj / "version").write_bytes(previous)
+    (self.obj / "panda_h7.bin.signed").write_bytes(previous + b"\x00")
+    self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
+    version = b"DEV-12345678-C2-DEBUG-WRX-MADS"
     (self.obj / "version").write_bytes(version)
     self.assertIs(type(self.start(self.stock())), CarInterface)
     (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")

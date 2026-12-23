@@ -54,9 +54,8 @@ always_false = [False] * int(TEST_TIMESPAN / DT_DMON)
 
 class TestMonitoring(OpenpilotTestCase):
   @staticmethod
-  def _wrx_launch(driver):
-    # First wheel-speed code above 5 mph, below the standard low-speed alert threshold.
-    speed = 142 * 0.057 / 3.6
+  def _wrx_standby(driver, wheel_code):
+    speed = wheel_code * 0.057 / 3.6
     cs = car.CarState.new_message(vEgo=speed, vEgoRaw=speed, gearShifter="drive", wrxStandbyDrive=True)
     cs.cruiseState.wrxMainQualified = True
     model = log.ModelDataV2.new_message()
@@ -64,19 +63,22 @@ class TestMonitoring(OpenpilotTestCase):
     return {"carState": cs, "selfdriveState": log.SelfdriveState.new_message(wrxMadsEngaged=True),
             "driverStateV2": driver, "modelV2": model, "extrinsicsCalibration": log.ExtrinsicsCalibration.new_message(rpyCalib=[0., 0., 0.])}
 
-  def test_wrx_restart_monitoring(self):
-    for driver, timeout in ((msg_DISTRACTED, DISTRACTED_SECONDS_TO_RED), (msg_NO_FACE_DETECTED, INVISIBLE_SECONDS_TO_RED)):
-      dm = DriverMonitoring()
-      sm = self._wrx_launch(driver)
-      assert sm["carState"].vEgo < dm.settings._ALERT_MIN_SPEED
-      for _ in range(int(timeout / DT_DMON)):
-        dm.run_step(sm)
-      assert dm.alert_level == log.DriverMonitoringState.AlertLevel.three
+  def test_wrx_standby_monitoring(self):
+    # First wheel codes above 10 mph at entry and 3 mph on hold or qualified restart.
+    # Keep the original 5 mph coverage between them.
+    for code in (283, 142, 85):
+      for driver, timeout in ((msg_DISTRACTED, DISTRACTED_SECONDS_TO_RED), (msg_NO_FACE_DETECTED, INVISIBLE_SECONDS_TO_RED)):
+        dm = DriverMonitoring()
+        sm = self._wrx_standby(driver, code)
+        assert (sm["carState"].vEgo < dm.settings._ALERT_MIN_SPEED) == (code != 283)
+        for _ in range(int(timeout / DT_DMON)):
+          dm.run_step(sm)
+        assert dm.alert_level == log.DriverMonitoringState.AlertLevel.three, (code, timeout)
 
   def test_wrx_low_speed_exemption(self):
     for case in ("stopped", "blocked", "unqualified", "acc", "mads_off"):
       dm = DriverMonitoring()
-      sm = self._wrx_launch(msg_DISTRACTED)
+      sm = self._wrx_standby(msg_DISTRACTED, 85)
       cs, sd = sm["carState"], sm["selfdriveState"]
       if case == "stopped":
         cs.vEgo = cs.vEgoRaw = 0.

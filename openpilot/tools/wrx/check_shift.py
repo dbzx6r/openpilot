@@ -239,11 +239,46 @@ class TestRestartShift(ShiftHarness):
     for _ in range(3):
       self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
     self.assertEqual(self.ci.restart, Restart.STOPPED)
-    self.assertFalse(any(self.cycle(True, extra=wheels(7))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(28))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(4))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(12))))
     self.assertEqual(self.ci.restart, Restart.LAUNCH)
     for state in (self.lib.safety_a.state, self.lib.safety_b.state):
       self.assertEqual(state.wrx_restart, Restart.LAUNCH.value)
+
+  def test_entry_hold_and_unqualified_reentry(self):
+    self.start()
+    below, above = wheels(282 * 0.057), wheels(283 * 0.057)
+    for _ in range(3):
+      self.assertFalse(any(self.cycle(False, extra=below)))
+    self.assertFalse(any(self.cycle(True, pulse=True, extra=below)))
+    self.assertFalse(any(self.cycle(True, extra=below)))
+    self.assertEqual(self.ci.restart, Restart.WAIT)
+    for _ in range(10):
+      self.cycle(True, extra=above)
+    self.assertTrue(all(self.cycle(True, extra=above)))
+    self.assertTrue(all(self.cycle(True, extra=wheels(85 * 0.057), brake=True)))
+    self.assertFalse(any(self.cycle(True, extra=wheels(84 * 0.057))))
+    self.assertEqual(self.ci.restart, Restart.MOVING)
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    # Raw speed has crossed entry but the filtered estimate is still below it.
+    self.assertFalse(any(self.cycle(True, extra=wheels(18))))
+    self.assertGreater(self.ci.CS.out.vEgoRaw, self.ci.ENTRY_SPEED)
+    self.assertLess(self.ci.CS.out.vEgo, self.ci.ENTRY_SPEED)
+    self.cycle(True, extra=wheels(18))
+    self.assertTrue(all(self.cycle(True, extra=wheels(18))))
+
+  def test_launch_and_repeated_creep(self):
+    self.launch()
+    for _ in range(2):
+      self.assertFalse(any(self.cycle(True, extra=wheels(84 * 0.057))))
+      self.assertEqual(self.ci.restart, Restart.CREEP)
+      self.assertFalse(any(self.cycle(True, extra=wheels(85 * 0.057), brake=True)))
+      self.assertEqual(self.ci.restart, Restart.LAUNCH)
+      self.assertTrue(all(self.cycle(True, extra=wheels(9))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(18))))
+    self.assertEqual(self.ci.restart, Restart.MOVING)
+    self.assertFalse(any(self.cycle(True, extra=wheels(12, 0, True))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(12, 1))))
 
   def test_wheel_crossing_and_clutch_edge_order(self):
     for wheels_first in (False, True):
@@ -255,14 +290,15 @@ class TestRestartShift(ShiftHarness):
 
   def test_launch_is_not_a_rolling_shift(self):
     self.launch()
-    self.assertFalse(any(self.cycle(True, extra=wheels(28, 0, True))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(12, 0, True))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(12, 2))))
     self.assertTrue(all(self.cycle(True, extra=wheels(36, 2))))
     self.assertEqual(self.ci.restart, Restart.MOVING)
     self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
     self.assertTrue(all(self.cycle(True, extra=wheels(28, 0, True))))
     self.assertFalse(any(self.cycle(True, extra=wheels(28, 0))))
-    self.assertFalse(any(self.cycle(True, extra=wheels(28, 3))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(14, 3))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(28, 3))))
     self.assertTrue(all(self.cycle(True, extra=wheels(36, 3))))
 
 

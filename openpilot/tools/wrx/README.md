@@ -11,7 +11,7 @@ the independent policy is unverified. There is no live MADS release.
 The local development build uses the standard `panda_h7` application, bootstub,
 signing step and updater. Only an explicit build with `WRX_MADS_BUILD=1`
 selects the independent policy. The release build rejects that option.
-The development application version ends in `-C1-DEBUG-WRX-MADS`.
+The development application version ends in `-C2-DEBUG-WRX-MADS`.
 The existing offroad WRX MADS switch selects the combined policy only
 with this matching image. An earlier WRX development image keeps the
 previous interface. The body application
@@ -128,8 +128,8 @@ Cruise main off always ends the session.
 
 The host's 200-tick mismatch limit still applies across repeated denials
 while active. A restored permission report cannot restart a disabled
-session. A new steering request still requires at least 20 mph and all
-usual controller and Panda checks.
+session. A fresh entry on C2 requires at least 10 mph and all usual
+controller and Panda checks.
 
 ## Manual stop and restart checklist
 
@@ -147,8 +147,11 @@ wheel during shifts. The checked items below cover software tests.
   The H7 test `stopped_repeat` covers both harness orientations and rollback.
 - [x] Block steering at standstill and in clutch-up neutral. Revoke on
   movement with ambiguous direction, reverse, lost authorization or a
-  hard fault. Initial entry requires 20 mph. Only an active request can
-  use the 16 mph rolling hold threshold.
+  hard fault. Initial independent entry requires 10 mph. Continuous
+  in-gear steering can remain active down to 3 mph. After an interruption
+  such as a rolling dip below 3 mph without a qualifying stop, ordinary
+  entry again requires 10 mph. An ACC command or a lost heartbeat cannot
+  supply independent hold history. Stock ACC retains 20/16 mph.
 - [x] Check the first independent request against both the previous command
   and the current wheel angle. Panda enforces the WRX sender's 190° range
   and 5° step. If the wheel moved too far or the rate and acceleration
@@ -162,7 +165,7 @@ wheel during shifts. The checked items below cover software tests.
 - [x] Exercise clutch-down continuation offline with the stock shift
   timer, controlsd, WRX controller and independent Panda checks.
 - [ ] Validate shift delivery, measured steering response and withdrawal in the WRX.
-- [x] Evaluate independent low-speed assistance around 5 mph offline.
+- [x] Exercise the 3 mph in-gear floor and qualified restart offline.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
   Panda observes an accepted request. Each requires a subsequent moving
@@ -173,9 +176,9 @@ wheel during shifts. The checked items below cover software tests.
   even when several frames arrive in one host update. A withdrawn heartbeat
   clears both Panda copies. A driver override pending before the first
   moving sample invalidates the earlier request.
-  `CREEP` means rolling below 5 mph after a qualified stop. `LAUNCH`
-  means the raw speed has reached 5 mph and is still below 20 mph.
-  Neither state grants steering. Only LAUNCH permits the 5 mph minimum
+  `CREEP` means rolling below 3 mph after a qualified stop. `LAUNCH`
+  means the raw speed has reached 3 mph and is still below 10 mph.
+  Neither state grants steering. LAUNCH allows restarting at 3 mph
   with verified forward drive, clutch released and fresh independent
   permission. The host checks both raw and filtered speed. Full driver
   monitoring applies during an eligible restart. ACC uses its own policy.
@@ -214,20 +217,20 @@ acceptance and steering response require separate evidence.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
 environment. The combined test uses the same `WrxContinuityInterface`
-as card on the matched C1 development build. Panda compiles the
+as card on the matched C2 development build. Panda compiles the
 corresponding checks into both safety copies. Replay-only link symbols
 are absent from the device build.
 
 The candidate requires an active independent request in confirmed forward
 drive followed by a moving wheel sample before clutch-in. A request must
 remain fresh within 100 ms. The app and Panda each track the clutch edge.
-The existing 16 mph hold speed and three-second ACC shift timer apply.
+Clutch-down carry still requires 16 mph and uses the three-second ACC shift timer.
 The timer starts at clutch-in, even if an earlier gear report arrived
 in the same host update. Wheel speed has to qualify the session before
 that edge. A brake release without a fresh request cannot arm a shift.
 The combined restart and shift tests run both policies in the same
-session. While below the initial 20 mph threshold after a qualifying stop,
-the 5 mph restart policy alone does not permit clutch-down steering.
+session. The in-gear restart policy alone cannot allow clutch-down steering.
+The shift threshold applies independently of the lower in-gear hold limit.
 The actual clutch and gear readings remain visible. Driver monitoring
 continues throughout. Panda also caps the deadline of a pending request
 at shift expiry, even if the host stops sending.
@@ -335,8 +338,8 @@ session can stay enabled. Inactive frames continue on schedule while
 the brake is held. A pending timing adjustment survives a brake-only
 wait and is discarded on a shift, driver override, main off or fault.
 Restart still needs fresh control, Panda permission, confirmed forward
-drive and at least 20 mph. Pause and Disengage retain their own brake
-policies.
+drive and either 10 mph for normal entry or 3 mph for a qualified restart.
+Pause and Disengage retain their own brake policies.
 
 The dashboard waits for an active request before showing green. It can
 still clear immediately on a veto. The indicator does not confirm
