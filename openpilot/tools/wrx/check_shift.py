@@ -299,10 +299,117 @@ class TestRestartShift(ShiftHarness):
           self.assertTrue(all(self.cycle(True, extra=wheels(speed, 0, True, neutral=i == 6))))
           self.assertTrue(self.ci.CS.out.wrxStandbyShift)
           self.assertFalse(self.ci.CS.out.wrxStandbyDrive)
-        for _ in range(3):
-          self.assertFalse(any(self.cycle(True, extra=wheels(speed, 0))))
-          self.assertTrue(self.mads_session.enabled)
-        self.assertTrue(all(self.cycle(True, extra=wheels(speed, 2))))
+        self.check_release(speed, 3)
+        self.check_in_gear(speed)
+
+  def check_release(self, speed, cycles):
+    for _ in range(cycles):
+      self.assertTrue(all(self.cycle(True, extra=wheels(speed, 0))))
+      self.assertTrue(self.mads_session.enabled)
+      cs = self.ci.CS.out
+      self.assertTrue(cs.wrxStandbyShift)
+      self.assertTrue(cs.wrxShiftRelease)
+      self.assertFalse(cs.wrxShiftPause or cs.wrxStandbyDrive or cs.carNotReady)
+      self.assertEqual(cs.gearShifter, 'unknown')
+
+  def check_in_gear(self, speed):
+    self.assertTrue(all(self.cycle(True, extra=wheels(speed, 2))))
+    cs = self.ci.CS.out
+    self.assertTrue(cs.wrxStandbyDrive)
+    self.assertFalse(cs.wrxStandbyShift or cs.wrxShiftRelease or cs.wrxShiftPause)
+
+  def check_down(self, neutral):
+    self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True, neutral))))
+    cs = self.ci.CS.out
+    self.assertTrue(cs.wrxStandbyShift and cs.carNotReady)
+    self.assertFalse(cs.wrxStandbyDrive or cs.wrxShiftRelease or cs.wrxShiftPause)
+
+  def check_withdrawn(self, clutch=False, neutral=False, brake=False, gear=0):
+    self.assertFalse(any(self.cycle(True, extra=wheels(72, gear, clutch, neutral), brake=brake)))
+    cs = self.ci.CS.out
+    self.assertFalse(cs.wrxStandbyShift or cs.wrxShiftRelease or cs.wrxShiftPause)
+
+  def test_gear_indication_deadline(self):
+    self.moving()
+    for neutral in (False, True, False):
+      self.check_down(neutral)
+    self.check_release(72, 5)  # 0 through 240 ms following clutch release.
+    self.assertEqual(self.tick % 2, 0)  # 250 ms is an actual steering send.
+    self.check_withdrawn()
+    self.check_withdrawn(clutch=True)
+    self.check_in_gear(72)
+
+  def test_release_without_neutral_witness(self):
+    self.moving()
+    self.check_down(False)
+    self.check_withdrawn()
+    self.check_withdrawn(clutch=True, neutral=True)
+    self.check_withdrawn(clutch=True)
+    self.check_withdrawn()
+    self.check_in_gear(72)
+
+  def test_brake_during_release_prevents_rearm(self):
+    self.moving()
+    for neutral in (False, True, False):
+      self.check_down(neutral)
+    self.check_release(72, 1)
+    self.check_withdrawn(brake=True)
+    self.check_withdrawn()
+    self.check_withdrawn(clutch=True)
+    self.check_in_gear(72)
+
+  def check_neutral_pause(self, cycles):
+    for _ in range(cycles):
+      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0, False, True))))
+      self.assertTrue(self.mads_session.enabled)
+      self.assertFalse(self.fx.sm['carControl'].latActive)
+      cs = self.ci.CS.out
+      self.assertTrue(cs.wrxShiftPause and cs.blockPcmEnable)
+      self.assertEqual(cs.gearShifter, 'neutral')
+      self.assertFalse(cs.carNotReady or cs.wrxStandbyDrive or cs.wrxStandbyShift or cs.wrxShiftRelease)
+
+  def test_double_clutch_neutral_pause(self):
+    for gap in (50, 100):
+      with self.subTest(gap_ms=gap):
+        self.moving()
+        self.check_down(False)
+        self.check_down(True)
+        self.check_neutral_pause(gap // 50)
+        # The source timestamp trails CAN by 1 ms. A send on the second
+        # press itself must still be inactive until a newer publication.
+        same_tick_send = self.tick % 2 == 0
+        requests = self.cycle(True, extra=wheels(72, 0, True, True))
+        self.assertEqual(requests, [False, True, True] if same_tick_send else [True, True])
+        self.check_down(False)
+        self.check_release(72, 3)
+        self.check_in_gear(72)
+
+  def test_double_clutch_invalid_pause_cannot_rearm(self):
+    for reason in ('expired', 'gear_at_release', 'gear_at_press', 'neutral_cleared', 'brake'):
+      with self.subTest(reason=reason):
+        self.moving()
+        self.check_down(False)
+        self.check_down(True)
+        if reason == 'gear_at_release':
+          self.check_withdrawn(neutral=True, gear=2)
+        elif reason == 'brake':
+          self.check_withdrawn(neutral=True, brake=True)
+        else:
+          self.check_neutral_pause(3 if reason == 'expired' else 1)
+          if reason == 'neutral_cleared':
+            self.check_withdrawn()
+        self.check_withdrawn(clutch=True, neutral=True, gear=2 if reason == 'gear_at_press' else 0)
+        self.check_withdrawn(clutch=True)
+        self.check_withdrawn()
+
+  def test_double_clutch_requires_intervening_inactive_command(self):
+    self.moving()
+    self.check_down(False)
+    self.check_down(True)
+    # Two edges in the same drain cannot count as a completed withdrawal.
+    release = self.pack("Cruise_Status", 1, wheels(72, 0)["Cruise_Status"])
+    press = self.pack("Cruise_Status", 1, wheels(72, 0, True)["Cruise_Status"])
+    self.check_edge([release, press], False)
 
   def test_clutch_speed_boundary_and_no_rearm(self):
     for entered in (False, True):

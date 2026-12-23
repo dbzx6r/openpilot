@@ -344,6 +344,77 @@ class TestWrxLateral(unittest.TestCase):
       self.assertTrue(events.call_args.kwargs['wrong_gear'])
       self.assertFalse(self.control().latActive)
 
+  def test_shift_release_needs_a_consistent_state(self):
+    self.cs.gearShifter = 'unknown'
+    self.cs.wrxStandbyDrive = False
+    self.cs.wrxStandbyShift = True
+    self.assertFalse(self.cs.wrxShiftRelease)
+    self.assertFalse(self.control().latActive)
+    self.cs.wrxShiftRelease = True
+    self.sm['driverStateV2'] = log.DriverStateV2.new_message()
+    self.sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs = [0.]
+    dm = DriverMonitoring()
+    with patch.object(dm, '_update_states'), patch.object(dm, '_update_events') as events:
+      for field, value in (('gearShifter', 'neutral'), ('gearShifter', 'reverse'), ('carNotReady', True),
+                           ('wrxStandbyShift', False), ('brakePressed', True), ('blockPcmEnable', True)):
+        with self.subTest(field=field, value=value):
+          original = getattr(self.cs, field)
+          setattr(self.cs, field, value)
+          dm.run_step(self.sm)
+          self.assertTrue(events.call_args.kwargs['op_engaged'])
+          self.assertTrue(events.call_args.kwargs['wrong_gear'])
+          cc = self.control()
+          self.assertFalse(cc.latActive or cc.wrxMadsMonoTime)
+          setattr(self.cs, field, original)
+      dm.run_step(self.sm)
+      self.assertTrue(events.call_args.kwargs['op_engaged'])
+      self.assertFalse(events.call_args.kwargs['wrong_gear'])
+    cc = self.control()
+    self.assertTrue(cc.latActive)
+    self.assertEqual(cc.wrxMadsMonoTime, NOW)
+    self.assertFalse(cc.enabled or cc.longActive)
+
+  def test_shift_release_does_not_replace_live_permission(self):
+    self.cs.gearShifter = 'unknown'
+    self.cs.wrxStandbyDrive = False
+    self.cs.wrxStandbyShift = self.cs.wrxShiftRelease = True
+    self.assertTrue(self.control().latActive)
+    self.sm.logMonoTime['carState'] = NOW - 100_000_000
+    self.assertFalse(self.control().latActive)
+    self.sm.logMonoTime['carState'] = NOW
+    self.sm['driverMonitoringState'].lockout = True
+    self.assertFalse(self.control().latActive)
+    self.sm['driverMonitoringState'].lockout = False
+    self.ps.controlsAllowedMads = False
+    self.assertFalse(self.control().latActive)
+    self.ps.controlsAllowedMads = True
+    # Expired flags must be cleared before normal drive can replace the wait.
+    self.cs.gearShifter = 'drive'
+    self.cs.wrxStandbyDrive = True
+    self.assertFalse(self.control().latActive)
+    self.cs.wrxStandbyShift = False
+    self.assertFalse(self.control().latActive)
+    self.cs.wrxShiftRelease = False
+    self.assertTrue(self.control().latActive)
+
+  def test_shift_pause_cannot_authorize_steering(self):
+    self.cs.gearShifter = 'neutral'
+    self.cs.wrxStandbyDrive = False
+    self.cs.wrxShiftPause = True
+    self.cs.blockPcmEnable = True
+    self.assertFalse(self.control().latActive)
+    # A retained session cannot use conflicting shift or drive signals.
+    self.cs.blockPcmEnable = False
+    self.cs.gearShifter = 'unknown'
+    self.cs.wrxStandbyShift = self.cs.wrxShiftRelease = True
+    self.assertFalse(self.control().latActive)
+    self.cs.wrxStandbyShift = self.cs.wrxShiftRelease = False
+    self.cs.gearShifter = 'drive'
+    self.cs.wrxStandbyDrive = True
+    self.assertFalse(self.control().latActive)
+    self.cs.wrxShiftPause = False
+    self.assertTrue(self.control().latActive)
+
   def test_driver_monitoring_while_overriding(self):
     self.cs.gearShifter = 'unknown'
     self.mads.state = 'overriding'

@@ -4,7 +4,8 @@ from pathlib import Path
 from opendbc.car import structs
 from opendbc.car.subaru.values import wrx_mads_shift
 from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS
-from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES, WrxC2Interface, WrxContinuityInterface, WrxMadsInterface, wrx_mads_param
+from opendbc.car.subaru.wrx_mads import (WRX_MADS_MODES, WrxC2Interface, WrxC3Interface, WrxContinuityInterface,
+                                         WrxMadsInterface, wrx_mads_param)
 from openpilot.cereal import custom, log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.hardware import HARDWARE
@@ -27,8 +28,10 @@ def _wrx_build_interface() -> type[WrxMadsInterface] | None:
       return None
   except OSError:
     return None
-  if version.endswith(b"-C3-DEBUG-WRX-MADS"):
+  if version.endswith(b"-C4-DEBUG-WRX-MADS"):
     return WrxContinuityInterface
+  if version.endswith(b"-C3-DEBUG-WRX-MADS"):
+    return WrxC3Interface
   if version.endswith(b"-C2-DEBUG-WRX-MADS"):
     return WrxC2Interface
   return WrxMadsInterface
@@ -36,7 +39,7 @@ def _wrx_build_interface() -> type[WrxMadsInterface] | None:
 
 def wrx_mads_build(*, continuity=False) -> bool:
   interface = _wrx_build_interface()
-  return interface is not None and (not continuity or interface in (WrxC2Interface, WrxContinuityInterface))
+  return interface is not None and (not continuity or interface is not WrxMadsInterface)
 
 
 def wrx_mads_profile(cp, mode):
@@ -98,13 +101,18 @@ def mads_active(sm, now, expected=State.enabled):
           mads.state == expected)
 
 
+def _confirmed_drive(cs):
+  # A stale shift flag must not qualify through the ordinary in-gear path.
+  return cs.wrxStandbyDrive and not cs.wrxStandbyShift and not cs.wrxShiftRelease and not cs.wrxShiftPause
+
+
 def standby_status(sm, CP, now):
   """Return a steering source timestamp or a planning-only driver override, never both."""
   cs, sd = sm['carState'], sm['selfdriveState']
   dm = sm['driverMonitoringState']
   if (sd.wrxMadsEngaged and not sd.enabled and not sd.active and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
       not cs.blockPcmEnable and not cs.stockLkas and not cs.invalidLkasSetting and not cs.stockAeb and
-      (cs.wrxStandbyDrive or wrx_mads_shift(cs)) and cs.canValid and not cs.canTimeout and not cs.steeringDisengage and
+      (_confirmed_drive(cs) or wrx_mads_shift(cs)) and cs.canValid and not cs.canTimeout and not cs.steeringDisengage and
       sm.updated['selfdriveState'] and sm.logMonoTime['selfdriveStateSP'] == sm.logMonoTime['selfdriveState'] and
       all(fresh(sm, service, now) for service in ('selfdriveState', 'carState', 'modelV2', 'driverMonitoringState')) and
       (not sm.valid['lateralManeuverPlan'] or fresh(sm, 'lateralManeuverPlan', now)) and
@@ -123,7 +131,7 @@ def lane_change_inputs(sm, now, wrx_nudge=False):
   override = sm['controlsState'].wrxLaneChangeOverride
   if not (cc.wrxMadsMonoTime or override):
     return cc.latActive and not wrx_nudge, False
-  if (cc.enabled or cs.cruiseState.enabled or not cs.cruiseState.wrxMainQualified or not cs.wrxStandbyDrive or cs.blockPcmEnable or
+  if (cc.enabled or cs.cruiseState.enabled or not cs.cruiseState.wrxMainQualified or not _confirmed_drive(cs) or cs.blockPcmEnable or
       not cs.canValid or cs.canTimeout or cs.standstill or cs.invalidLkasSetting or cc.driverMonitoringEscalation or
       cs.steerFaultTemporary or cs.steerFaultPermanent or cs.steeringDisengage or cs.stockLkas or cs.stockAeb or
       not all(fresh(sm, k, now) for k in ('carControl', 'controlsState', 'carState'))):

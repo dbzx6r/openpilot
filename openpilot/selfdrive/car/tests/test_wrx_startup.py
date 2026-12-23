@@ -11,7 +11,7 @@ from opendbc.car.structs import car
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR
-from opendbc.car.subaru.wrx_mads import WrxC2Interface, WrxContinuityInterface, WrxMadsInterface
+from opendbc.car.subaru.wrx_mads import WrxC2Interface, WrxC3Interface, WrxContinuityInterface, WrxMadsInterface
 from openpilot.cereal import messaging
 from openpilot.selfdrive.car import card, wrx_mads
 
@@ -69,13 +69,15 @@ class TestWrxStartup(unittest.TestCase):
     (self.obj / "version").write_bytes(previous)
     (self.obj / "panda_h7.bin.signed").write_bytes(previous + b"\x00")
     self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
-    for marker, interface, shift_mph in (("C2", WrxC2Interface, 16), ("C3", WrxContinuityInterface, 10)):
+    for marker, interface, shift_mph in (("C2", WrxC2Interface, 16), ("C3", WrxC3Interface, 10), ("C4", WrxContinuityInterface, 10)):
       self.settings["WrxMads"] = True
       version = f"DEV-12345678-{marker}-DEBUG-WRX-MADS".encode()
       (self.obj / "version").write_bytes(version)
       # The signed image still belongs to the previous build.
       self.assertIs(type(self.start(self.stock())), CarInterface)
+      self.assertFalse(wrx_mads.wrx_mads_build(continuity=True))
       (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")
+      self.assertTrue(wrx_mads.wrx_mads_build(continuity=True))
       for bsd, param in ((False, 0x209), (True, 0x109)):
         ci = self.start(self.stock(bsd), (param, 1024))
         self.assertIs(type(ci), interface)

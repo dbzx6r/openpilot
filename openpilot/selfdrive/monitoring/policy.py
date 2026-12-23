@@ -512,7 +512,7 @@ class DriverMonitoring:
       car_speed = cs.vEgo
       enabled = sd.enabled or sd.wrxMadsEngaged
       wrong_gear = cs.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-      if sd.wrxMadsEngaged and (cs.wrxStandbyDrive or wrx_mads_shift(cs)):
+      if sd.wrxMadsEngaged and (cs.wrxStandbyDrive or wrx_mads_shift(cs) or cs.wrxShiftPause):
         wrong_gear = False
       # A WRX in forward gear can hold steering or restart below the usual alert floor.
       # The interface checks both raw and filtered speed in blockPcmEnable.

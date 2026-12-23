@@ -68,7 +68,8 @@ class ModularAssistiveDrivingSystem:
     # Adjust only the session's event copy. A shift may continue an active
     # independent session, never create a new one or reclassify the gear.
     confirmed_drive = not CS.cruiseState.enabled and CS.gearShifter == GearShifter.unknown and CS.wrxStandbyDrive
-    if confirmed_drive or (self.active and not sd.enabled and wrx_mads_shift(CS)):
+    neutral_pause = CS.wrxShiftPause and CS.blockPcmEnable and CS.gearShifter == GearShifter.neutral and not CS.carNotReady
+    if confirmed_drive or (self.active and not sd.enabled and (wrx_mads_shift(CS) or neutral_pause)):
       self.events.discard(EventName.wrongGear)
 
     pedal = EventName.pedalPressed in self.events and not (
