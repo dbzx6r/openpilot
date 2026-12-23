@@ -486,6 +486,40 @@ class TestWrxMads(unittest.TestCase):
         self.assertFalse(any(self.cycle(True)))
         self.assertFalse(self.lib.safety_tx_hook(packet(active)))
 
+  def test_restart_outside_angle_range(self):
+    self.engage()
+    for sign in (-1, 1):
+      stopped = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 0),
+                 "Cruise_Status": {"WRX_Gear_Indicator": 0, "Clutch_Depressed": 1}}
+      self.assertFalse(any(self.cycle(True, brake=True, extra=stopped)))
+      for angle in (218, 204.79, 190.01):
+        self.assertFalse(any(self.cycle(True, extra={"Steering_2": {"Steering_Angle": sign * angle}})))
+        self.assertTrue(self.ci.CS.out.blockPcmEnable)
+        self.assertTrue(self.lib.safety_controls_allowed_mads())
+      # Let the inactive sender follow the wheel back before resuming.
+      self.assertFalse(any(self.cycle(True, brake=True)))
+      self.assertTrue(all(self.cycle(True)))
+
+  def test_restart_follows_moving_wheel(self):
+    def sample(speed, angle):
+      return {"Steering_2": {"Steering_Angle": angle}, "Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), speed)}
+
+    self.engage()
+    for sign in (-1, 1):
+      self.assertFalse(any(self.cycle(True, brake=True, extra=sample(0, 0))))
+      for _ in range(25):
+        self.assertFalse(any(self.cycle(True, brake=True, extra=sample(33, sign * 179))))
+      # Inside the fixed sender range, but outside the model limit at 33 km/h.
+      self.assertFalse(any(self.cycle(True, extra=sample(33, sign * 179))))
+      self.assertTrue(self.lib.safety_controls_allowed_mads())
+      self.assertFalse(any(self.cycle(True, brake=True, extra=sample(33, sign * 9))))
+      # The previous inactive angle is 9 degrees from the new measurement.
+      # Send an inactive update first, then take a fresh bounded step.
+      requests = self.cycle(True, extra=sample(33, 0))
+      self.assertFalse(requests[0])
+      self.assertTrue(all(requests[1:]))
+      self.assertTrue(self.lib.safety_controls_allowed_mads())
+
   def test_low_speed_lkas_ready(self):
     self.engage()
     slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 14)}

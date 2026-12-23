@@ -125,6 +125,11 @@ wheel during shifts. The checked items below cover software tests.
   ambiguous direction, reverse, lost authorization or a hard fault. A restart
   needs verified forward drive, fresh permission and at least 20 mph.
   The 16 mph threshold only applies while already steering.
+- [x] Check the first independent request against both the previous command
+  and the current wheel angle. Panda enforces the WRX sender's 190° range
+  and 5° step. If the wheel moved too far or the rate and acceleration
+  limits conflict at restart, the sender follows the wheel with the request
+  bit clear and checks again on the next fresh control update.
 - [x] Verify session retention through ordinary and double-clutch shifts.
   Independent steering requests pause during these shifts. The three-second
   wrong-gear timeout at speed still applies.
@@ -136,8 +141,10 @@ wheel during shifts. The checked items below cover software tests.
   still active. Independent MADS requires a confirmed forward gear and
   released clutch. The shift timer alone also matches entry into a stop.
 - [ ] Evaluate independent low-speed assistance around 5 mph offline.
-  Cover first gear, creeping traffic, hill starts and rollback. Keep
-  factory ACC limits separate.
+  A simulation with synthetic first-gear inputs exercised forward starts,
+  rollback, neutral, clutch, driver override and EyeSight priority. It
+  cannot establish EPS response or behavior on a hill. The shipped
+  independent speed thresholds and the factory ACC policy are unchanged.
 - [ ] Verify repeated stops and restarts on the matched hardware. Confirm
   withdrawal and physical steering response separately from logged requests.
 
