@@ -10,7 +10,7 @@ from opendbc.car.structs import car
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR
-from opendbc.car.subaru.wrx_mads import WrxMadsInterface
+from opendbc.car.subaru.wrx_mads import WrxContinuityInterface, WrxMadsInterface
 from openpilot.cereal import messaging
 from openpilot.selfdrive.car import card, wrx_mads
 
@@ -59,6 +59,19 @@ class TestWrxStartup(unittest.TestCase):
       else:
         self.assertFalse(saved.passive)
         self.assertEqual(saved.safetyConfigs[0].safetyModel, car.CarParams.SafetyModel.subaru)
+
+    return device.CI
+
+  def test_continuity_requires_matching_firmware_and_opt_in(self):
+    self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
+    version = b"DEV-12345678-C1-DEBUG-WRX-MADS"
+    (self.obj / "version").write_bytes(version)
+    self.assertIs(type(self.start(self.stock())), CarInterface)
+    (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")
+    for bsd, param in ((False, 0x209), (True, 0x109)):
+      self.assertIs(type(self.start(self.stock(bsd), (param, 1024))), WrxContinuityInterface)
+    self.settings["WrxMads"] = False
+    self.assertIs(type(self.start(self.stock())), CarInterface)
 
   def test_bsd_and_brake_policy(self):
     for bsd, param in ((False, 0x209), (True, 0x109)):

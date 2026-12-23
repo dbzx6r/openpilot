@@ -11,7 +11,10 @@ the independent policy is unverified. There is no live MADS release.
 The local development build uses the standard `panda_h7` application, bootstub,
 signing step and updater. Only an explicit build with `WRX_MADS_BUILD=1`
 selects the independent policy. The release build rejects that option.
-The application version ends in `-DEBUG-WRX-MADS`. The body application
+The development application version ends in `-C1-DEBUG-WRX-MADS`.
+The existing offroad WRX MADS switch selects the combined policy only
+with this matching image. An earlier WRX development image keeps the
+previous interface. The body application
 and bootstubs retain their normal configuration. The development app
 reserves two TX slots and sets up the timer even when the switch is off.
 
@@ -142,25 +145,23 @@ wheel during shifts. The checked items below cover software tests.
   at this stop. A first withdrawal has no such exemption. Pending withdrawal
   still blocks every active command until a fresh inactive update succeeds.
   The H7 test `stopped_repeat` covers both harness orientations and rollback.
-- [x] Block steering at standstill and in neutral. Revoke on movement with
-  ambiguous direction, reverse, lost authorization or a hard fault. A restart
-  needs verified forward drive, fresh permission and at least 20 mph.
-  The 16 mph threshold only applies while already steering.
+- [x] Block steering at standstill and in clutch-up neutral. Revoke on
+  movement with ambiguous direction, reverse, lost authorization or a
+  hard fault. Initial entry requires 20 mph. Only an active request can
+  use the 16 mph rolling hold threshold.
 - [x] Check the first independent request against both the previous command
   and the current wheel angle. Panda enforces the WRX sender's 190° range
   and 5° step. If the wheel moved too far or the rate and acceleration
   limits conflict at restart, the sender follows the wheel with the request
   bit clear and checks again on the next fresh control update.
 - [x] Verify session retention through ordinary and double-clutch shifts.
-  Independent steering requests pause during these shifts. The three-second
-  wrong-gear timeout at speed still applies.
+  The three-second wrong-gear timeout at speed still applies.
 - [x] Compare the stock shift timer with recorded gear changes and stops.
   Exercise the ordinary and double-clutch sequences with the controller
   and compiled Panda hooks in `test_moving_shift_and_first_confirmed_gear`.
 - [x] Exercise clutch-down continuation offline with the stock shift
   timer, controlsd, WRX controller and independent Panda checks.
-- [ ] Validate shift delivery, measured steering response and withdrawal.
-  Device MADS still requires a confirmed forward gear and released clutch.
+- [ ] Validate shift delivery, measured steering response and withdrawal in the WRX.
 - [x] Evaluate independent low-speed assistance around 5 mph offline.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
@@ -174,21 +175,26 @@ wheel during shifts. The checked items below cover software tests.
   moving sample invalidates the earlier request.
   `CREEP` means rolling below 5 mph after a qualified stop. `LAUNCH`
   means the raw speed has reached 5 mph and is still below 20 mph.
-  Neither state grants steering. Device entry and hold thresholds remain
-  20 and 16 mph. The offline subclass and test safety library alone apply
-  the lower threshold, with the host also checking filtered speed.
-  The ACC policy is unchanged.
+  Neither state grants steering. Only LAUNCH permits the 5 mph minimum
+  with verified forward drive, clutch released and fresh independent
+  permission. The host checks both raw and filtered speed. Full driver
+  monitoring applies during an eligible restart. ACC uses its own policy.
+  A speed or gear interruption breaks the prior steering request even
+  if the inactive command is missing. Panda checks the wheel and brake
+  again at handback. An unconfirmed controller reset requires a fresh
+  inactive submission.
 - [ ] Verify repeated stops and restarts on the matched hardware. Confirm
   withdrawal and physical steering response separately from logged requests.
 
 ### Reproduce safety coverage
 
-Run the four profiles separately from the openpilot checkout. Each invocation
+Run the device configuration and four comparison profiles separately. Each invocation
 of the opendbc test script runs the full suite with undefined behavior checks,
 then measures coverage in a fresh build. These switches select the PC test
 library. Release checks always build with both replay options off.
 
 ```sh
+SAFETY_WRX_CONTINUITY=1 bash opendbc_repo/opendbc/safety/tests/test.sh || exit 1
 for restart in 0 1; do
   for shift in 0 1; do
     SAFETY_WRX_RESTART_REPLAY=$restart SAFETY_WRX_SHIFT_REPLAY=$shift bash opendbc_repo/opendbc/safety/tests/test.sh || exit 1
@@ -207,10 +213,10 @@ acceptance and steering response require separate evidence.
 ### Independent shift replay
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
-environment. Only `WrxShiftInterface` in the offline tools can set
-`wrxStandbyShift`. The device interface always returns false. The Panda
-experiment requires `WRX_SHIFT_REPLAY` and a test-only link symbol.
-Neither the dashboard switch nor the device build selects this experiment.
+environment. The combined test uses the same `WrxContinuityInterface`
+as card on the matched C1 development build. Panda compiles the
+corresponding checks into both safety copies. Replay-only link symbols
+are absent from the device build.
 
 The candidate requires an active independent request in confirmed forward
 drive followed by a moving wheel sample before clutch-in. A request must
@@ -274,7 +280,7 @@ hooks, seven followed the last logged camera packet by at least 20 ms.
 The maximum difference from the recorded wheel angle was 28.24° before
 a driver override. The recorded wheel never received these new targets.
 Neither the timing estimate nor this difference measures physical delivery
-or tracking error. The experiment remains offline.
+or tracking error. These observations came from offline tests.
 
 ## Cuatro H7 firmware validation
 
@@ -569,7 +575,8 @@ vehicle-model limits. This PC test uses the same policy setup as the H7
 validation target. It leaves the on-device vehicle profile unchanged.
 
 The tests use synthetic CAN, a one-degree target, in-memory settings and
-explicit heartbeat states. Standby steering is inhibited during shifts.
+explicit heartbeat states. The baseline interface inhibits shifts.
+The combined development tests cover eligible clutch-down continuation.
 
 ## Driver override in the PC test
 

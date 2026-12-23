@@ -2,7 +2,7 @@
 import unittest
 
 from opendbc.car import structs
-from opendbc.car.subaru.wrx_mads import Restart
+from opendbc.car.subaru.wrx_mads import Restart, WrxContinuityInterface
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.selfdrive.car.car_events import CarEvents
@@ -11,7 +11,6 @@ from openpilot.selfdrive.controls.tests import test_wrx_lateral
 from openpilot.selfdrive.selfdrived.tests import test_wrx_mads
 from openpilot.tools.wrx.check_mads import WrxMadsHarness, packet
 from openpilot.tools.wrx.check_restart import wheels
-from openpilot.tools.wrx.restart_replay import WrxRestartInterface
 from openpilot.tools.wrx.shift_replay import WrxShiftInterface
 
 E = log.OnroadEvent.EventName
@@ -225,8 +224,7 @@ class TestShift(ShiftHarness):
         self.assertFalse(self.ci.CS.out.wrxStandbyShift)
 
 
-class CombinedInterface(WrxShiftInterface, WrxRestartInterface):
-  """Use both offline policies on the same history and sender."""
+CombinedInterface = WrxContinuityInterface
 
 
 class TestRestartShift(ShiftHarness):
@@ -234,7 +232,7 @@ class TestRestartShift(ShiftHarness):
 
   @classmethod
   def setUpClass(cls):
-    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_shift_replay=True, wrx_restart_replay=True))
+    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_continuity=True))
 
   def launch(self):
     self.moving()

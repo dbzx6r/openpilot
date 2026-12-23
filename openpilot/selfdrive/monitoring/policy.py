@@ -508,15 +508,20 @@ class DriverMonitoring:
       steering_angle_deg = 0.0
       rpyCalib = [0., 0., 0.]
     else:
-      car_speed = sm['carState'].vEgo
-      enabled = sm['selfdriveState'].enabled or sm['selfdriveState'].wrxMadsEngaged
-      wrong_gear = sm['carState'].gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-      if sm['selfdriveState'].wrxMadsEngaged and (sm['carState'].wrxStandbyDrive or wrx_mads_shift(sm['carState'])):
+      cs, sd = sm['carState'], sm['selfdriveState']
+      car_speed = cs.vEgo
+      enabled = sd.enabled or sd.wrxMadsEngaged
+      wrong_gear = cs.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
+      if sd.wrxMadsEngaged and (cs.wrxStandbyDrive or wrx_mads_shift(cs)):
         wrong_gear = False
-      lowspeed = car_speed < self.settings._ALERT_MIN_SPEED
-      driver_engaged = sm['carState'].steeringPressed or sm['carState'].gasPressed
+      # A qualified WRX restart can steer below the usual alert floor.
+      # The interface checks both raw and filtered speed in blockPcmEnable.
+      wrx_standby = (sd.wrxMadsEngaged and not sd.enabled and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
+                     cs.wrxStandbyDrive and not cs.standstill and not cs.blockPcmEnable)
+      lowspeed = car_speed < self.settings._ALERT_MIN_SPEED and not wrx_standby
+      driver_engaged = cs.steeringPressed or cs.gasPressed
       brake_disengage_prob = sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs[0] # brake disengage prob in next 2s
-      steering_angle_deg = sm['carState'].steeringAngleDeg
+      steering_angle_deg = cs.steeringAngleDeg
       rpyCalib = sm['extrinsicsCalibration'].rpyCalib
 
     self._set_pose_strictness(
