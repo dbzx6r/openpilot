@@ -145,17 +145,31 @@ wheel during shifts. The checked items below cover software tests.
   can continue requests during a recognized clutch-down shift with ACC
   still active. Independent MADS requires a confirmed forward gear and
   released clutch. The shift timer alone also matches entry into a stop.
-- [ ] Evaluate independent low-speed assistance around 5 mph offline.
-  A simulation with synthetic first-gear inputs exercised forward starts,
-  rollback, neutral, clutch, driver override and EyeSight priority. It
-  cannot establish EPS response or behavior on a hill. The shipped
-  independent speed thresholds and the factory ACC policy are unchanged.
+- [x] Evaluate independent low-speed assistance around 5 mph offline.
+  The replay profile requires a fresh independent steering request and
+  a subsequent moving wheel sample in the same session before the stop.
+  It discards that history on loss of permission. An initial engagement
+  still requires 20 mph. The device thresholds and ACC policy are unchanged.
 - [ ] Verify repeated stops and restarts on the matched hardware. Confirm
   withdrawal and physical steering response separately from logged requests.
 
-Regression coverage lives in `TestWrxMadsStop` in the opendbc Subaru safety
-tests, `test_stop_and_go_in_neutral` in `check_mads.py` and the host session
-tests in `test_wrx_mads.py`.
+### Reproduce safety coverage
+
+Run the two profiles separately from the openpilot checkout. Each invocation
+of the opendbc test script runs the full suite with undefined behavior checks,
+then measures coverage in a fresh build. The second invocation selects the
+restart code only in the PC test library.
+
+```sh
+SAFETY_WRX_RESTART_REPLAY=0 bash opendbc_repo/opendbc/safety/tests/test.sh
+SAFETY_WRX_RESTART_REPLAY=1 bash opendbc_repo/opendbc/safety/tests/test.sh
+```
+
+The WRX tests cover cruise decoding, profile setup, state transitions,
+receive faults and steering permission on both safety copies. The host tests
+in `check_mads.py` and `check_restart.py` also exercise the controller with
+compiled safety hooks. Coverage measures which software paths ran. Vehicle
+acceptance and steering response require separate evidence.
 
 ### Compare manual shifts offline
 
