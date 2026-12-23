@@ -11,7 +11,7 @@ from opendbc.car.structs import car
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR
-from opendbc.car.subaru.wrx_mads import WrxC2Interface, WrxC3Interface, WrxContinuityInterface, WrxMadsInterface
+from opendbc.car.subaru.wrx_mads import WrxC2Interface, WrxC3Interface, WrxContinuityInterface, WrxMadsInterface, WrxTouchInterface
 from openpilot.cereal import messaging
 from openpilot.selfdrive.car import card, wrx_mads
 
@@ -69,7 +69,8 @@ class TestWrxStartup(unittest.TestCase):
     (self.obj / "version").write_bytes(previous)
     (self.obj / "panda_h7.bin.signed").write_bytes(previous + b"\x00")
     self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
-    for marker, interface, shift_mph in (("C2", WrxC2Interface, 16), ("C3", WrxC3Interface, 10), ("C4", WrxContinuityInterface, 10)):
+    for marker, interface, shift_mph in (("C2", WrxC2Interface, 16), ("C3", WrxC3Interface, 10), ("C4", WrxContinuityInterface, 10),
+                                         ("C5", WrxTouchInterface, 10)):
       self.settings["WrxMads"] = True
       version = f"DEV-12345678-{marker}-DEBUG-WRX-MADS".encode()
       (self.obj / "version").write_bytes(version)

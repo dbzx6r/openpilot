@@ -5,7 +5,7 @@ from opendbc.car import structs
 from opendbc.car.subaru.values import wrx_mads_shift
 from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS
 from opendbc.car.subaru.wrx_mads import (WRX_MADS_MODES, WrxC2Interface, WrxC3Interface, WrxContinuityInterface,
-                                         WrxMadsInterface, wrx_mads_param)
+                                         WrxMadsInterface, WrxTouchInterface, wrx_mads_param)
 from openpilot.cereal import custom, log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.hardware import HARDWARE
@@ -28,6 +28,8 @@ def _wrx_build_interface() -> type[WrxMadsInterface] | None:
       return None
   except OSError:
     return None
+  if version.endswith(b"-C5-DEBUG-WRX-MADS"):
+    return WrxTouchInterface
   if version.endswith(b"-C4-DEBUG-WRX-MADS"):
     return WrxContinuityInterface
   if version.endswith(b"-C3-DEBUG-WRX-MADS"):

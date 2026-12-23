@@ -11,11 +11,12 @@ the independent policy is unverified. There is no live MADS release.
 The local development build uses the standard `panda_h7` application, bootstub,
 signing step and updater. Only an explicit build with `WRX_MADS_BUILD=1`
 selects the independent policy. The release build rejects that option.
-The development application version ends in `-C4-DEBUG-WRX-MADS`.
+The development application version ends in `-C5-DEBUG-WRX-MADS`.
 With WRX MADS enabled, the host selects the shift policy that matches
 the firmware. C2 retains its 16 mph shift threshold. C3 lowers it to
 10 mph during clutch-down. C4 also handles delayed gear reports and
-a short neutral pause during a double clutch. The body application
+a short neutral pause during a double clutch. C5 adds the brief touch
+below. The body application
 and bootstubs retain their normal configuration. The development app
 reserves two TX slots and sets up the timer even when the switch is off.
 
@@ -129,7 +130,7 @@ Cruise main off always ends the session.
 
 The host's 200-tick mismatch limit still applies across repeated denials
 while active. A restored permission report cannot restart a disabled
-session. A fresh entry on C2 through C4 requires at least 10 mph and all usual
+session. A fresh entry on C2 through C5 requires at least 10 mph and all usual
 controller and Panda checks.
 
 ## Manual stop and restart checklist
@@ -218,14 +219,14 @@ acceptance and steering response require separate evidence.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
 environment. The combined test uses the same `WrxContinuityInterface`
-as card on the matched C4 development build. Panda compiles the
+as card on the matched C5 development build. Panda compiles the
 corresponding checks into both safety copies. Replay-only link symbols
 are absent from the device build.
 
 The candidate requires an active independent request in confirmed forward
 drive followed by a moving wheel sample before clutch-in. A request must
 remain fresh within 100 ms. The app and Panda each track the clutch edge.
-On C3 and C4, continuing a request through clutch-in uses the 10 mph independent
+On C3 through C5, continuing a request through clutch-in uses the 10 mph independent
 entry threshold and the three-second ACC shift timer. The app checks the
 wheel speed at clutch-in in CAN arrival order, then requires both raw and
 filtered speeds to stay above or at the threshold. Panda separately checks
@@ -277,7 +278,7 @@ excluded. The outcome is known only at the end.
   shift timer. `rawMotionClutchDownMs` also requires forward direction,
   raw wheel speed of at least 16 mph and no brake from the preceding
   sample onward. This compares against stock ACC timing, which retains
-  its own 16 mph threshold on C3 and C4. Actual ACC also requires
+  its own 16 mph threshold on C3 through C5. Actual ACC also requires
   active cruise, filtered speed and the other vehicle and controller checks.
 - `neutralClutchUpMs` measures time with the clutch released in neutral.
   `gearWaitMs` measures the delay from final release to the gear indication.
@@ -608,6 +609,17 @@ override. The controller and C safety checks both require an inactive
 0x124 after an override interrupts active steering, even if the torque
 has already dropped by the next steering tick. This uses the existing
 periodic message. It does not confirm delivery to the steering rack.
+
+On C5 a brief touch does not interrupt steering. Active steering in a
+confirmed gear continues for less than 100 ms while torque stays at or
+below 150, with ACC or without it. Repeated pushes share that deadline
+until torque has stayed at or below 80 for 100 ms. A harder push or the
+deadline withdraws as before. The host stops at 90 ms and Panda enforces
+100 ms on its own. Entry, shifts and resumption keep the first-sample
+withdrawal. The time and torque are engineering choices, not comma or
+Subaru requirements. The steering rack's response to an active request
+against the driver has only been recorded at small angles. A lane change
+nudge must also outlast the touch or exceed its torque limit.
 
 After an override, independent steering stays withdrawn until driver torque
 has been at or below 40 for 150 ms. Torque from 41 to 80 cannot start an

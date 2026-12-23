@@ -2,7 +2,7 @@
 import unittest
 
 from opendbc.car import structs
-from opendbc.car.subaru.wrx_mads import Restart, WrxContinuityInterface
+from opendbc.car.subaru.wrx_mads import Restart, WrxContinuityInterface, WrxTouchInterface
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.selfdrive.car.car_events import CarEvents
@@ -464,6 +464,80 @@ class TestRestartShift(ShiftHarness):
     self.assertFalse(any(self.cycle(True, extra=wheels(14, 3))))
     self.assertTrue(all(self.cycle(True, extra=wheels(28, 3))))
     self.assertTrue(all(self.cycle(True, extra=wheels(36, 3))))
+
+
+class TestTouchShift(TestRestartShift):
+  """Every shift and restart policy also holds for the interface that keeps brief touches."""
+  mads_interface = WrxTouchInterface
+
+
+class TestTouch(ShiftHarness):
+  mads_interface = WrxTouchInterface
+
+  @classmethod
+  def setUpClass(cls):
+    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_continuity=True))
+
+  def touch(self, torque, extra=None, acc=False):
+    return self.cycle(True, acc=acc, extra={"Steering_Torque": {"Steer_Torque_Sensor": torque}, **(extra or {})})
+
+  def test_brief_touch_keeps_steering(self):
+    # At 14:37:03 on route 2b, one light touch in a corner released the wheel.
+    # cycle() is 50 ms and checks every frame against both Panda copies.
+    for acc in (False, True):
+      for torque in (86, -86, 150, -150):
+        with self.subTest(acc=acc, torque=torque):
+          self.engage()
+          self.assertTrue(all(self.touch(0, acc=acc)))
+          self.assertTrue(all(self.touch(torque, acc=acc)))
+          self.assertFalse(self.ci.CS.out.steeringPressed)
+          self.assertTrue(all(self.touch(0, acc=acc)))
+
+  def test_sustained_touch_withdraws_before_the_panda_deadline(self):
+    self.engage()
+    for _ in range(2):  # the first 100 ms
+      self.assertTrue(all(self.touch(86)))
+    # cycle() fails on any rejected frame, so this is a clean withdrawal.
+    for _ in range(20):
+      self.assertFalse(any(self.touch(86)))
+      self.assertTrue(self.ci.CS.out.steeringPressed)
+    self.assertTrue(self.mads_session.active)
+
+  def test_hard_push_releases_at_once(self):
+    for first in (0, 86):
+      for sign in (1, -1):
+        with self.subTest(first=first, sign=sign):
+          self.engage()
+          self.assertTrue(all(self.touch(first * sign)))
+          self.assertFalse(any(self.touch(151 * sign)))
+          self.assertTrue(self.ci.CS.out.steeringPressed)
+
+  def test_repeated_touches_release(self):
+    self.engage()
+    results = [self.touch(torque) for torque in (86, 0, 86)]
+    self.assertTrue(all(results[0] + results[1]))
+    self.assertFalse(all(results[2]))
+
+  def test_touch_cannot_resume_after_release(self):
+    self.engage()
+    self.assertFalse(any(self.touch(151)))
+    for torque in (86, 81, 86, 41, 80):
+      self.assertFalse(any(self.touch(torque)))
+    for _ in range(3):
+      self.assertFalse(any(self.touch(0)))
+    self.assertTrue(any(self.touch(0)))
+    self.assertTrue(all(self.touch(0)))
+
+  def test_touch_without_confirmed_gear_withdraws_under_acc(self):
+    self.engage()
+    self.assertTrue(all(self.touch(0, acc=True)))
+    self.assertFalse(any(self.touch(86, {"Cruise_Status": {"WRX_Gear_Indicator": 0}}, acc=True)))
+
+  def test_touch_with_clutch_withdraws(self):
+    self.engage()
+    self.assertTrue(all(self.touch(86)))
+    clutch = {"Cruise_Status": {"WRX_Gear_Indicator": 4, "Clutch_Depressed": 1}}
+    self.assertFalse(any(self.touch(86, clutch)))
 
 
 if __name__ == "__main__":
