@@ -192,13 +192,23 @@ withdrawal if the controller subsequently cancels that frame. The
 ordinary cruise-only profile is unchanged.
 
 After a rejection, an inactive echo cannot release the hold while the
-last host request is still active. On the first steering tick after
-recovery, if independent steering is eligible and the camera frame
+last host request is still active. On the first eligible independent
+steering tick after recovery, if the camera frame
 arrived on the previous 100 Hz tick, the host waits one tick and resumes
 its 50 Hz cadence on the opposite tick. This gives a 30 ms interval
 after the inactive request. The next tick rechecks the current control
 and permissions. No angle is queued. Withdrawals and retries keep their
 scheduled ticks. A later ACC transition keeps the current cadence.
+
+In Remain Active mode, uninterrupted steering can continue through
+braking. If steering is withdrawn while braking, the WRX interface
+reports the restart block to controls until pedal release. The MADS
+session can stay enabled. Inactive frames continue on schedule while
+the brake is held. A pending timing adjustment survives a brake-only
+wait and is discarded on a shift, driver override, main off or fault.
+Restart still needs fresh control, Panda permission, confirmed forward
+drive and at least 20 mph. Pause and Disengage retain their own brake
+policies.
 
 The dashboard waits for an active request before showing green. It can
 still clear immediately on a veto. The indicator does not confirm

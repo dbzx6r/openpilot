@@ -295,6 +295,43 @@ class TestWrxMads(unittest.TestCase):
     old_echo = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg("ES_LKAS_ANGLE", 0x80, {"LKAS_Request": 0})
     self.assertFalse(any(self.cycle(True, camera_phase=1, feedback=[(addr, active, 0xC0), old_echo])))
     self.assertEqual(self.cycle(True, camera_phase=1, brake=True, feedback=[(addr, self.angle[1], 0x80)]), [False] * 3)
+    self.assertEqual(self.cycle(True, camera_phase=1, brake=True), [False, False])
+    # Inactive retries keep the old phase. The first eligible restart on
+    # release can still align to the current camera tick.
+    self.assertEqual(self.cycle(True, camera_phase=1, steer_phase=1), [True, True])
+
+  def test_brake_recovery_after_rejected_request(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, brake=True)))
+    self.assertFalse(self.ci.CS.out.blockPcmEnable)
+    addr, active, _ = self.angle
+    self.assertFalse(any(self.cycle(True, brake=True, feedback=[(addr, active, 0xC0)])))
+    self.assertTrue(self.ci.CS.out.blockPcmEnable)
+    # Reject the withdrawal as well, then acknowledge a later inactive one.
+    self.assertFalse(any(self.cycle(True, brake=True, feedback=[(addr, self.angle[1], 0xC0)])))
+    self.assertFalse(any(self.cycle(True, brake=True, feedback=[(addr, self.angle[1], 0x80)])))
+    self.assertTrue(self.ci.CS.out.blockPcmEnable)
+    self.assertTrue(self.intent["mads_enabled"] and self.lib.safety_controls_allowed_mads())
+    self.assertFalse(self.lib.safety_tx_hook(packet((addr, active, 0))))
+    self.assertTrue(all(self.cycle(True)))
+    self.assertFalse(self.ci.CS.out.blockPcmEnable)
+    self.assertFalse(self.lib.get_controls_allowed())
+
+  def test_release_during_shift_does_not_restart_steering(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, brake=True)))
+    addr, active, _ = self.angle
+    self.assertFalse(any(self.cycle(True, brake=True, feedback=[(addr, active, 0xC0)])))
+    self.assertFalse(any(self.cycle(True, brake=True, feedback=[(addr, self.angle[1], 0x80)])))
+    shift = {"Cruise_Status": {"WRX_Gear_Indicator": 0, "Clutch_Depressed": 1}}
+    self.assertFalse(any(self.cycle(True, brake=True, extra=shift)))
+    self.assertFalse(any(self.cycle(True, extra=shift)))
+    self.assertFalse(any(self.cycle(True, brake=True)))
+    slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 24)}  # 15 mph
+    self.assertFalse(any(self.cycle(True, extra=slow)))
+    self.assertTrue(self.intent["mads_enabled"] and self.lib.safety_controls_allowed_mads())
+    # The shift cleared the old timing correction, even with the camera
+    # on the opposite tick. Restart uses the current 50 Hz schedule.
     self.assertTrue(all(self.cycle(True, camera_phase=1)))
 
   def test_recovery_rechecks_control_on_shifted_tick(self):

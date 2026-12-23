@@ -103,6 +103,30 @@ class TestWrxLateral(unittest.TestCase):
     self.assertEqual(cc.wrxMadsMonoTime, NOW + 330_000_000)
     self.assertLess(abs(cc.actuators.steeringAngleDeg - self.cs.steeringAngleDeg), 1.)
 
+  def test_brake_interruption_needs_fresh_handback(self):
+    self.assertTrue(self.tick(0).latActive)
+    self.cs.brakePressed = True
+    self.assertTrue(self.tick(10).latActive)  # uninterrupted Remain Active
+    self.cs.blockPcmEnable = True  # sender withdrew the request under braking
+    self.cs.steeringAngleDeg = 4.
+    cc = self.tick(20)
+    self.assertFalse(cc.latActive or cc.wrxMadsMonoTime)
+    self.assertEqual(cc.actuators.steeringAngleDeg, self.cs.steeringAngleDeg)
+    self.cs.steeringPressed, self.mads.state = True, 'overriding'
+    self.assertFalse(self.tick(30).latActive)
+    self.cs.steeringPressed, self.mads.state = False, 'enabled'
+    # Rebraking after 60 ms interrupts the 150 ms handback.
+    self.cs.brakePressed = self.cs.blockPcmEnable = False
+    self.assertFalse(self.tick(40).latActive)
+    self.cs.brakePressed = self.cs.blockPcmEnable = True
+    self.assertFalse(self.tick(100).latActive)
+    self.cs.brakePressed = self.cs.blockPcmEnable = False
+    for ms in (110, 170, 210, 259):
+      self.assertFalse(self.tick(ms).latActive)
+    cc = self.tick(260)
+    self.assertTrue(cc.latActive)
+    self.assertEqual(cc.wrxMadsMonoTime, NOW + 260_000_000)
+
   def test_release_cannot_bridge_stale_data_or_authorize_itself(self):
     self.cs.steeringPressed, self.mads.state = True, 'overriding'
     self.assertFalse(self.tick(0).latActive)
