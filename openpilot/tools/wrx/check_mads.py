@@ -55,7 +55,7 @@ class TestWrxMads(unittest.TestCase):
     self.tick = 0
 
   def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True,
-            disengage=False, skip_cruise=False, feedback=()):
+            disengage=False, skip_cruise=False, feedback=(), camera_phase=0, steer_phase=0, cancel_at=None):
     # A 20 Hz cruise sample spans five ordinary 100 Hz host updates.
     fields = {
       "Throttle": {"Engine_RPM": 2200, "Throttle_Pedal": 50 if gas else 0},
@@ -80,7 +80,8 @@ class TestWrxMads(unittest.TestCase):
     for _ in range(5):
       self.now = (self.tick + 1) * 10_000_000
       self.lib.set_timer(self.now // 1000)
-      frames = [self.pack(name, bus, fields.get(name, {})) for name, bus in specs if self.tick % periods.get(name, 5) == 0]
+      frames = [self.pack(name, bus, fields.get(name, {})) for name, bus in specs
+                if self.tick % periods.get(name, 5) == (camera_phase if name == "ES_LKAS_ANGLE" else 0)]
       for f in frames:
         self.assertTrue(self.lib.safety_rx_hook(packet(f)), hex(f[0]))
       # Panda feedback is only visible to the host, never an incoming bus frame.
@@ -103,14 +104,16 @@ class TestWrxMads(unittest.TestCase):
       cc = structs.CarControl(enabled=self.intent["enabled"], latActive=self.intent["lat_active"])
       if self.mads and cc.latActive and not cc.enabled:
         cc.wrxMadsMonoTime = self.now
-      cc.cruiseControl.cancel = cancel
+      cc.cruiseControl.cancel = cancel or self.tick == cancel_at
       # Known test stimulus. Standby logs do not contain a model steering target.
       cc.actuators.steeringAngleDeg = 1.0 if cc.latActive else cs.steeringAngleDeg
       _, sends = self.ci.apply(cc.as_reader(), self.now)
       angles = [f for f in sends if f[0] == 0x124]
-      self.assertEqual(len(angles), int(self.tick % 2 == 0))
+      self.assertEqual(len(angles), int(self.tick % 2 == steer_phase))
       for f in sends:
         self.assertIn(f[0], (0x124, 0x321, 0x322, 0x323))
+        if f[0] == 0x322:
+          self.lkas_dash = (f[1][2] >> 2) & 3
         self.assertTrue(self.lib.safety_tx_hook(packet(f)), (self.tick, f, event, self.intent, ordinary, lateral))
       if angles:
         self.angle = angles[0]
@@ -264,6 +267,45 @@ class TestWrxMads(unittest.TestCase):
         self.assertTrue(all(self.cycle(True, acc=acc, feedback=[(0x321, inactive, 0xC0), (addr, active, 0xC1)])))
         self.assertFalse(any(self.cycle(True, acc=acc, feedback=[(addr, inactive, 0xC0)])))
         self.assertTrue(all(self.cycle(True, acc=acc, feedback=[released])))
+
+  def test_recover_on_camera_tick(self):
+    self.engage()
+    # The camera now arrives on odd ticks. Rejection must still withdraw
+    # on the original even ticks, including retries until an inactive echo.
+    addr, active, _ = self.angle
+    self.assertEqual(self.cycle(True, camera_phase=1, feedback=[(addr, active, 0xC0)]), [False, False])
+    inactive = self.angle[1]
+    # Last inactive on tick 28. Skip tick 30 once, then send on 31, 33...
+    echo = (addr, inactive, 0x80)
+    self.assertEqual(self.cycle(True, camera_phase=1, steer_phase=1, feedback=[echo]), [True, True])
+    self.assertEqual(self.lkas_dash, 0)  # tick 30 precedes the first restart request
+    self.assertEqual(self.cycle(True, camera_phase=1, steer_phase=1), [True, True, True])
+    # Drift alone must not change the schedule. A second rejection can
+    # move it back, again only after withdrawal on the current cadence.
+    self.assertEqual(self.cycle(True, steer_phase=1), [True, True])
+    self.assertEqual(self.lkas_dash, 2)
+    self.assertEqual(self.cycle(True, steer_phase=1), [True] * 3)
+    self.assertEqual(self.cycle(True, steer_phase=1, feedback=[(addr, self.angle[1], 0xC0)]), [False, False])
+    self.assertEqual(self.cycle(True, feedback=[(addr, self.angle[1], 0x80)]), [True, True])
+
+  def test_recovery_cannot_defer_withdrawal(self):
+    self.engage()
+    addr, active, _ = self.angle
+    # An old inactive echo cannot stand in for a withdrawal we have yet to issue.
+    old_echo = CANPacker(DBC[PLATFORM][Bus.pt]).make_can_msg("ES_LKAS_ANGLE", 0x80, {"LKAS_Request": 0})
+    self.assertFalse(any(self.cycle(True, camera_phase=1, feedback=[(addr, active, 0xC0), old_echo])))
+    self.assertEqual(self.cycle(True, camera_phase=1, brake=True, feedback=[(addr, self.angle[1], 0x80)]), [False] * 3)
+    self.assertTrue(all(self.cycle(True, camera_phase=1)))
+
+  def test_recovery_rechecks_control_on_shifted_tick(self):
+    self.engage()
+    addr, active, _ = self.angle
+    self.assertFalse(any(self.cycle(True, camera_phase=1, feedback=[(addr, active, 0xC0)])))
+    # Cancel arrived during the one-tick wait. Never replay tick 30's target.
+    echo = (addr, self.angle[1], 0x80)
+    self.assertEqual(self.cycle(True, camera_phase=1, steer_phase=1, feedback=[echo], cancel_at=31), [False, True])
+    self.assertEqual(self.cycle(True, acc=True, camera_phase=1, steer_phase=1), [True] * 3)
+    self.assertEqual(self.cycle(True, acc=True, camera_phase=1, steer_phase=1, cancel=True), [False, False])
 
   def test_stock_acc_unchanged_by_mads_feedback(self):
     self.engage(None)

@@ -191,6 +191,20 @@ MADS profile. The echo indicates submission only. Panda still enforces
 withdrawal if the controller subsequently cancels that frame. The
 ordinary cruise-only profile is unchanged.
 
+After a rejection, an inactive echo cannot release the hold while the
+last host request is still active. On the first steering tick after
+recovery, if independent steering is eligible and the camera frame
+arrived on the previous 100 Hz tick, the host waits one tick and resumes
+its 50 Hz cadence on the opposite tick. This gives a 30 ms interval
+after the inactive request. The next tick rechecks the current control
+and permissions. No angle is queued. Withdrawals and retries keep their
+scheduled ticks. A later ACC transition keeps the current cadence.
+
+The dashboard waits for an active request before showing green. It can
+still clear immediately on a veto. The indicator does not confirm
+transmission. The timing change targets repeated rejections at the camera
+boundary. It cannot prevent an initial rejection or guarantee delivery.
+
 If the previous EyeSight transmission is still completing or cancelling,
 Panda retains only the current valid camera frame, including a release.
 The buffer 0 completion interrupt and the existing pending checks can
