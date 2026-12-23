@@ -59,6 +59,10 @@ class WrxMadsHarness(unittest.TestCase):
     self.mads = mode is not None
     self.tick = 0
 
+  def session(self, cs, event):
+    print(json.dumps(event), file=self.native.stdin, flush=True)
+    return json.loads(self.native.stdout.readline())
+
   def control(self, cs):
     cc = structs.CarControl(enabled=self.intent["enabled"], latActive=self.intent["lat_active"])
     if self.mads and cc.latActive and not cc.enabled:
@@ -108,8 +112,7 @@ class WrxMadsHarness(unittest.TestCase):
                "valid": cs.canValid and not cs.canTimeout, "steer_fault": cs.steerFaultTemporary or cs.steerFaultPermanent,
                "steering_pressed": cs.steeringPressed, "steering_disengage": cs.steeringDisengage or disengage,
                "block_pcm": cs.blockPcmEnable, "allowed": lateral or ordinary, "speed": cs.vEgo}
-      print(json.dumps(event), file=self.native.stdin, flush=True)
-      self.intent = json.loads(self.native.stdout.readline())
+      self.intent = self.session(cs, event)
       self.lib.safety_heartbeat(self.intent["enabled"])
       if self.mads:
         self.lib.safety_heartbeat_mads(heartbeat and self.intent["mads_enabled"])

@@ -311,6 +311,22 @@ class TestWrxLateral(unittest.TestCase):
     self.sm.logMonoTime['selfdriveStateSP'] -= 1
     self.assertFalse(self.control().latActive)
 
+  def test_monitoring_during_independent_shift(self):
+    self.cs.gearShifter = 'neutral'
+    self.cs.wrxStandbyDrive = False
+    self.cs.carNotReady = self.cs.wrxStandbyShift = True
+    self.sm['driverStateV2'] = log.DriverStateV2.new_message()
+    self.sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs = [0.]
+    dm = DriverMonitoring()
+    with patch.object(dm, '_update_states'), patch.object(dm, '_update_events') as events:
+      dm.run_step(self.sm)
+      self.assertTrue(events.call_args.kwargs['op_engaged'])
+      self.assertFalse(events.call_args.kwargs['wrong_gear'])
+      self.cs.carNotReady = False
+      dm.run_step(self.sm)
+      self.assertTrue(events.call_args.kwargs['wrong_gear'])
+      self.assertFalse(self.control().latActive)
+
   def test_driver_monitoring_while_overriding(self):
     self.cs.gearShifter = 'unknown'
     self.mads.state = 'overriding'

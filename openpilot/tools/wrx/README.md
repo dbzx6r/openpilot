@@ -157,10 +157,10 @@ wheel during shifts. The checked items below cover software tests.
 - [x] Compare the stock shift timer with recorded gear changes and stops.
   Exercise the ordinary and double-clutch sequences with the controller
   and compiled Panda hooks in `test_moving_shift_and_first_confirmed_gear`.
-- [ ] Address the steering gap during independent shifts. Stock WRX ACC
-  can continue requests during a recognized clutch-down shift with ACC
-  still active. Independent MADS requires a confirmed forward gear and
-  released clutch. The shift timer alone also matches entry into a stop.
+- [x] Exercise clutch-down continuation offline with the stock shift
+  timer, controlsd, WRX controller and independent Panda checks.
+- [ ] Validate shift delivery, measured steering response and withdrawal.
+  Device MADS still requires a confirmed forward gear and released clutch.
 - [x] Evaluate independent low-speed assistance around 5 mph offline.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
@@ -183,14 +183,17 @@ wheel during shifts. The checked items below cover software tests.
 
 ### Reproduce safety coverage
 
-Run the two profiles separately from the openpilot checkout. Each invocation
+Run the four profiles separately from the openpilot checkout. Each invocation
 of the opendbc test script runs the full suite with undefined behavior checks,
-then measures coverage in a fresh build. The second invocation selects the
-restart code only in the PC test library.
+then measures coverage in a fresh build. These switches select the PC test
+library. Release checks always build with both replay options off.
 
 ```sh
-SAFETY_WRX_RESTART_REPLAY=0 bash opendbc_repo/opendbc/safety/tests/test.sh
-SAFETY_WRX_RESTART_REPLAY=1 bash opendbc_repo/opendbc/safety/tests/test.sh
+for restart in 0 1; do
+  for shift in 0 1; do
+    SAFETY_WRX_RESTART_REPLAY=$restart SAFETY_WRX_SHIFT_REPLAY=$shift bash opendbc_repo/opendbc/safety/tests/test.sh || exit 1
+  done
+done
 ```
 
 Run `python -m openpilot.tools.wrx.check_restart` with the native test
@@ -200,6 +203,29 @@ receive faults and steering permission on both safety copies. The host tests
 in `check_mads.py` and `check_restart.py` also exercise the controller with
 compiled safety hooks. Coverage measures which software paths ran. Vehicle
 acceptance and steering response require separate evidence.
+
+### Independent shift replay
+
+Run `python -m openpilot.tools.wrx.check_shift` in the native test
+environment. Only `WrxShiftInterface` in the offline tools can set
+`wrxStandbyShift`. The device interface always returns false. The Panda
+experiment requires `WRX_SHIFT_REPLAY` and a test-only link symbol.
+Neither the dashboard switch nor the device build selects this experiment.
+
+The candidate requires an active independent request in confirmed forward
+drive followed by a moving wheel sample before clutch-in. A request must
+remain fresh within 100 ms. The app and Panda each track the clutch edge.
+The existing 16 mph hold speed and three-second ACC shift timer apply.
+The actual clutch and gear readings remain visible. Driver monitoring
+continues throughout. Panda also caps the deadline of a pending request
+at shift expiry, even if the host stops sending.
+
+Braking at clutch-in, override, lost permission, rejection or clutch
+release ends continuation. A clutch-up neutral gap in a double clutch
+ends the request. A second press cannot start it again. Steering waits
+for confirmed drive and the usual entry checks. This leaves a gap when
+the gear indication trails release. A clutch press while coasting toward
+a stop can initially look like a shift. The timer cannot resolve intent.
 
 ### Compare manual shifts offline
 
@@ -228,11 +254,21 @@ excluded. The outcome is known only at the end.
   within 150 ms of the indicated gear, for shifts preceded by such a request.
   Neither measurement confirms steering response at the wheels.
 
-In four recorded shifts preceded by a tagged MADS request, all 381 host
-frames during the intervals were inactive. Gear indication lagged final
-release by about 200 ms. Active requests followed 12–23 ms later. One
-stop matched the timer and raw motion checks for 610 ms. Its preceding
-host request was inactive. A timing match does not establish driver intent.
+In 18 recorded shifts preceded by a tagged MADS request, all 1,705
+host frames during the intervals were inactive. Gear indication lagged
+final release by 150–209 ms. One stop matched the timer and raw motion
+checks for 610 ms. Its preceding host request was inactive.
+
+Four full route replays used recorded CAN, model inputs, events and
+feedback. The experiment recomputed MADS state during eligible shifts,
+then ran controlsd, the angle sender and both C safety copies. Requests
+continued into 13 shifts. Two entries were blocked by recent braking and
+three by recorded rejections. Of 792 shift requests accepted by the C
+hooks, seven followed the last logged camera packet by at least 20 ms.
+The maximum difference from the recorded wheel angle was 28.24° before
+a driver override. The recorded wheel never received these new targets.
+Neither the timing estimate nor this difference measures physical delivery
+or tracking error. The experiment remains offline.
 
 ## Cuatro H7 firmware validation
 

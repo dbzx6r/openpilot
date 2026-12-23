@@ -6,6 +6,7 @@ See the accompanying LICENSE.md for the custom license and attribution.
 """
 
 from opendbc.car import structs
+from opendbc.car.subaru.values import wrx_mads_shift
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.wrx_mads import IGNORED_SAFETY_MODES, panda_state_valid, wrx_mads_profile
@@ -64,9 +65,10 @@ class ModularAssistiveDrivingSystem:
 
   def update_events(self, CS: structs.CarState):
     sd = self.selfdrive
-    # Reclassify only the stock WRX's unknown standby gear after the
-    # interface independently confirms a forward gear. Never change CS.
-    if not CS.cruiseState.enabled and CS.gearShifter == GearShifter.unknown and CS.wrxStandbyDrive:
+    # Adjust only the session's event copy. A shift may continue an active
+    # independent session, never create a new one or reclassify the gear.
+    confirmed_drive = not CS.cruiseState.enabled and CS.gearShifter == GearShifter.unknown and CS.wrxStandbyDrive
+    if confirmed_drive or (self.active and not sd.enabled and wrx_mads_shift(CS)):
       self.events.discard(EventName.wrongGear)
 
     pedal = EventName.pedalPressed in self.events and not (

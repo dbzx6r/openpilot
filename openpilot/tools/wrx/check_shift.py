@@ -1,0 +1,186 @@
+"""Replay through the WRX session, controlsd, angle controller and both C safety copies."""
+import unittest
+
+from opendbc.car import structs
+from opendbc.safety.tests.libsafety import libsafety_py
+from openpilot.cereal import log
+from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.wrx_mads import update_permission
+from openpilot.selfdrive.controls.tests import test_wrx_lateral
+from openpilot.selfdrive.selfdrived.tests import test_wrx_mads
+from openpilot.tools.wrx.check_mads import WrxMadsHarness
+from openpilot.tools.wrx.check_restart import wheels
+from openpilot.tools.wrx.shift_replay import WrxShiftInterface
+
+E = log.OnroadEvent.EventName
+
+
+class TestShift(WrxMadsHarness):
+  mads_interface = WrxShiftInterface
+
+  @classmethod
+  def setUpClass(cls):
+    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_shift_replay=True))
+
+  def safety_library(self):
+    return self.safety
+
+  def start(self, mode=0):
+    super().start(mode)
+    self.fx = test_wrx_lateral.TestWrxLateral()
+    self.fx.setUp()
+    session = test_wrx_mads.TestWrxMads()
+    session.setUp()
+    self.sd, self.mads_session = session.sd, session.mads
+    self.sd.CP = self.ci.CP
+    self.sd.sm['pandaStates'] = [self.fx.ps]
+    self.car_events = CarEvents(self.sd.CP)
+
+  def session(self, cs, event):
+    sd, mads = self.sd, self.mads_session
+    self.fx.ps.controlsAllowedLateral = self.lib.get_controls_allowed_lateral()
+    self.fx.ps.controlsAllowedMads = self.lib.safety_controls_allowed_mads()
+    sd.events = self.car_events.update(cs, sd.CS_prev, structs.CarControl())
+    if cs.brakePressed:
+      sd.events.add(E.pedalPressed)
+    if cs.steeringPressed:
+      sd.events.add(E.steerOverride)
+    if event['steering_disengage']:
+      sd.events.add(E.steerDisengage)
+    sd.enabled, sd.active = sd.state_machine.update(sd.events)
+    mads.update(cs, event['valid'])
+    sd.CS_prev = cs
+    return {"enabled": sd.enabled, "mads_enabled": mads.enabled, "mads_active": mads.active, "lat_active": mads.active}
+
+  def control(self, cs):
+    fx, session = self.fx, self.mads_session
+    # Use the independent readback following this tick's heartbeat.
+    fx.ps.controlsAllowedLateral = self.lib.get_controls_allowed_lateral()
+    fx.ps.controlsAllowedMads = self.lib.safety_controls_allowed_mads()
+    sm = fx.sm
+    sm['carState'] = cs
+    sm['selfdriveState'].wrxMadsEngaged = fx.mads.enabled = session.enabled
+    sm['selfdriveState'].enabled, sm['selfdriveState'].active = self.sd.enabled, self.sd.active
+    fx.mads.active, fx.mads.state = session.active, session.state_machine.state
+    # Publication precedes controlsd. A zero-latency float clock can round
+    # 2.01 seconds down to 2,009,999,999 ns and create a spurious future packet.
+    sm.logMonoTime = dict.fromkeys(sm, self.now - 1_000_000)
+    cc = fx.control(self.now)
+    update_permission(self.ci, sm, self.now)
+    return cc
+
+  def moving(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, extra=wheels(72, 3))))
+
+  def test_shift(self):
+    self.moving()
+    for gear, neutral in [(3, False), (0, False), (0, True), (0, False)]:
+      for _ in range(6):
+        self.assertTrue(all(self.cycle(True, extra=wheels(72, gear, True, neutral))))
+        self.assertNotEqual(self.ci.CS.out.gearShifter, 'drive')
+        self.assertFalse(self.ci.CS.out.wrxStandbyDrive)
+        self.assertTrue(self.ci.CS.out.wrxStandbyShift)
+        self.assertIn(E.wrongGear, self.sd.events.names)
+        self.assertFalse(self.lib.get_controls_allowed())
+        self.assertTrue(any(self.angle[1][5:7]))
+    self.assertTrue(all(self.cycle(True, extra=wheels(72, 4))))
+    self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
+  def test_clutch_release_waits_for_indicated_gear(self):
+    self.moving()
+    self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True))))
+    for _ in range(4):
+      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0))))
+      self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+      self.assertTrue(self.mads_session.enabled)
+    self.assertTrue(all(self.cycle(True, extra=wheels(72, 4))))
+
+  def test_double_clutch_no_second_start(self):
+    self.moving()
+    for neutral in (False, True):
+      self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True, neutral))))
+    for clutch, neutral in ((False, True), (False, True), (True, True), (True, False), (False, False)):
+      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0, clutch, neutral))))
+      self.assertTrue(self.mads_session.enabled)
+    self.assertTrue(all(self.cycle(True, extra=wheels(72, 2))))
+
+  def test_timeout(self):
+    self.moving()
+    for _ in range(60):
+      self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True))))
+    for _ in range(4):
+      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0, True))))
+
+  def test_no_prior_request(self):
+    self.start()
+    for _ in range(3):
+      self.cycle(False)
+    down = wheels(72, 0, True)
+    self.cycle(True, pulse=True, extra=down)
+    for _ in range(5):
+      self.assertFalse(any(self.cycle(True, extra=down)))
+      self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
+  def test_clutch_to_stop(self):
+    self.moving()
+    self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(28, 0, True))))
+    for speed in (25, 28, 0, 36):
+      self.assertFalse(any(self.cycle(True, extra=wheels(speed, 0, True))))
+      self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
+  def test_rejected_angle_requires_recovery_in_gear(self):
+    for at_entry in (True, False):
+      with self.subTest(at_entry=at_entry):
+        self.moving()
+        down = wheels(72, 0, True)
+        if not at_entry:
+          self.assertTrue(all(self.cycle(True, extra=down)))
+        self.assertFalse(any(self.cycle(True, extra=down, feedback=[(0x124, self.angle[1], 0xC0)])))
+        self.assertFalse(any(self.cycle(True, extra=down, feedback=[(0x124, self.angle[1], 0x80)])))
+        self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+        self.assertTrue(all(self.cycle(True, extra=wheels(72, 4))))
+
+  def test_expired_request_cannot_start_or_extend_shift(self):
+    self.moving()
+    down = wheels(72, 0, True)
+    self.assertTrue(all(self.cycle(True, extra=down)))
+    self.ci._last_request = self.now - 90_000_000  # Next update is exactly 100 ms.
+    self.assertFalse(any(self.cycle(True, extra=down)))
+    self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
+  def test_deadline_between_update_and_apply(self):
+    self.moving()
+    for _ in range(2):
+      self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True))))
+    self.assertTrue(self.ci.CS.out.wrxStandbyShift)
+    cc = self.fx.sm['carControl']
+    cc.wrxMadsMonoTime = self.now
+    self.ci._shift.wrx_shift_start = self.now - 2_999_000_000
+    _, sends = self.ci.apply(cc.as_reader(), self.now + 1_000_000)
+    self.assertEqual([data[1] & 16 for addr, data, _ in sends if addr == 0x124], [0])
+    self.assertFalse(self.ci._holding)
+
+  def test_withdrawal_lasts_through_clutch_hold(self):
+    for reason in ('brake', 'driver', 'cancel', 'eyesight', 'monitoring', 'main', 'reverse', 'ambiguous'):
+      with self.subTest(reason=reason):
+        self.moving()
+        down = wheels(72, 0, True)
+        self.assertTrue(all(self.cycle(True, extra=down)))
+        self.assertTrue(all(self.cycle(True, extra=down)))
+        self.assertEqual(self.tick % 10, 0)  # BodyInfo is sent at 10 Hz.
+        fields = {'driver': {'Steering_Torque': {'Steer_Torque_Sensor': 90}},
+                  'eyesight': {'ES_LKAS_ANGLE': {'LKAS_Request': 1}},
+                  'reverse': {'BodyInfo': {'WRX_Reverse': 1}},
+                  'ambiguous': wheels(72, 0, True, direction=3)}
+        self.fx.sm['driverMonitoringState'].lockout = reason == 'monitoring'
+        self.assertFalse(any(self.cycle(reason != 'main', extra={**down, **fields.get(reason, {})},
+                                        brake=reason == 'brake', cancel=reason == 'cancel')))
+        self.fx.sm['driverMonitoringState'].lockout = False
+        self.assertFalse(any(self.cycle(True, extra=down)))
+        self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
+
+if __name__ == "__main__":
+  unittest.main()

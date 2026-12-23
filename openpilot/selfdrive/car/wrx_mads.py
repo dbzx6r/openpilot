@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from opendbc.car import structs
+from opendbc.car.subaru.values import wrx_mads_shift
 from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS
 from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES, wrx_mads_param
 from openpilot.cereal import custom, log
@@ -91,7 +92,7 @@ def standby_status(sm, CP, now):
   dm = sm['driverMonitoringState']
   if (sd.wrxMadsEngaged and not sd.enabled and not sd.active and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
       not cs.blockPcmEnable and not cs.stockLkas and not cs.invalidLkasSetting and not cs.stockAeb and
-      cs.wrxStandbyDrive and cs.canValid and not cs.canTimeout and not cs.steeringDisengage and
+      (cs.wrxStandbyDrive or wrx_mads_shift(cs)) and cs.canValid and not cs.canTimeout and not cs.steeringDisengage and
       sm.updated['selfdriveState'] and sm.logMonoTime['selfdriveStateSP'] == sm.logMonoTime['selfdriveState'] and
       all(fresh(sm, service, now) for service in ('selfdriveState', 'carState', 'modelV2', 'driverMonitoringState')) and
       (not sm.valid['lateralManeuverPlan'] or fresh(sm, 'lateralManeuverPlan', now)) and

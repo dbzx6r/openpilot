@@ -4,6 +4,7 @@ import numpy as np
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import wrx_mads_shift
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import DT_DMON
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -510,7 +511,7 @@ class DriverMonitoring:
       car_speed = sm['carState'].vEgo
       enabled = sm['selfdriveState'].enabled or sm['selfdriveState'].wrxMadsEngaged
       wrong_gear = sm['carState'].gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-      if sm['selfdriveState'].wrxMadsEngaged and sm['carState'].wrxStandbyDrive:
+      if sm['selfdriveState'].wrxMadsEngaged and (sm['carState'].wrxStandbyDrive or wrx_mads_shift(sm['carState'])):
         wrong_gear = False
       lowspeed = car_speed < self.settings._ALERT_MIN_SPEED
       driver_engaged = sm['carState'].steeringPressed or sm['carState'].gasPressed
