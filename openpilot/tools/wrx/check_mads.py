@@ -359,6 +359,33 @@ class TestWrxMads(WrxMadsHarness):
     self.assertEqual(self.cycle(True, acc=True, camera_phase=1, steer_phase=1), [True] * 3)
     self.assertEqual(self.cycle(True, acc=True, camera_phase=1, steer_phase=1, cancel=True), [False, False])
 
+  def test_acc_retry_waits_for_withdrawal_and_rechecks_cancel(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, acc=True, camera_phase=1)))
+    addr, active, _ = self.angle
+    # A rejected withdrawal must not move the sender off its original cadence.
+    self.assertEqual(self.cycle(True, acc=True, camera_phase=1, feedback=[(addr, active, 0xC0)]), [False] * 3)
+    self.assertEqual(self.cycle(True, acc=True, camera_phase=1, feedback=[(addr, self.angle[1], 0xC0)]), [False] * 2)
+    echo = (addr, self.angle[1], 0x80)
+    # Skip tick 40. A cancel on 41 must withdraw, even though 40 was eligible.
+    self.assertEqual(self.cycle(True, acc=True, camera_phase=1, steer_phase=1, feedback=[echo], cancel_at=41), [False, True])
+    self.assertEqual(self.cycle(True, acc=True, camera_phase=1, steer_phase=1), [True] * 3)
+    self.assertFalse(self.ci.CC.recovering)
+    # Camera drift alone does not change the cadence.
+    self.assertEqual(self.cycle(True, acc=True, steer_phase=1), [True] * 2)
+
+  def test_acc_recovery_never_crosses_a_handoff(self):
+    for acc in (True, False):
+      with self.subTest(acc=acc):
+        self.engage()
+        self.assertTrue(all(self.cycle(True, acc=acc)))
+        addr, active, _ = self.angle
+        self.assertFalse(any(self.cycle(True, acc=acc, camera_phase=1, feedback=[(addr, active, 0xC0)])))
+        self.assertFalse(any(self.cycle(True, acc=not acc, camera_phase=1)))
+        echo = (addr, self.angle[1], 0x80)
+        self.assertTrue(all(self.cycle(True, acc=not acc, camera_phase=1, feedback=[echo])))
+        self.assertFalse(self.ci.CC.recovering)
+
   def test_stock_acc_unchanged_by_mads_feedback(self):
     self.engage(None)
     self.assertTrue(all(self.cycle(True, acc=True)))
