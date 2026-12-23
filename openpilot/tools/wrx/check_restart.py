@@ -1,6 +1,9 @@
 """Exercise the experimental stop/restart policy without accessing a vehicle."""
 import unittest
 
+from opendbc.can import CANPacker
+from opendbc.car import Bus
+from opendbc.car.subaru.values import DBC
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.selfdrive.car.wrx_mads import update_permission
 from openpilot.selfdrive.controls.tests import test_wrx_lateral
@@ -26,6 +29,12 @@ class TestRestart(WrxMadsHarness):
 
   def safety_library(self):
     return self.safety
+
+  def probe_angle(self, active):
+    # Keep the TX probe counter separate from the incoming camera.
+    pack = CANPacker(DBC[self.ci.CP.carFingerprint][Bus.pt])
+    frame = pack.make_can_msg("ES_LKAS_ANGLE", 0, {"LKAS_Request": int(active), "SET_3": 3})
+    return self.lib.safety_tx_hook(packet(frame))
 
   def stopped(self):
     self.engage()
@@ -83,8 +92,7 @@ class TestRestart(WrxMadsHarness):
     for _ in range(5):
       self.assertFalse(any(self.cycle(True, extra=wheels(12))))
     # Independently challenge Panda with an in-range, zero-angle request.
-    request = self.pack("ES_LKAS_ANGLE", 0, {"LKAS_Request": 1})
-    self.assertFalse(self.lib.safety_tx_hook(packet(request)))
+    self.assertFalse(self.probe_angle(True))
 
   def test_lost_heartbeat(self):
     self.stopped()
@@ -96,8 +104,74 @@ class TestRestart(WrxMadsHarness):
     self.assertEqual(self.ci.restart, Restart.WAIT)
     for _ in range(5):
       self.assertFalse(any(self.cycle(True, extra=wheels(12))))
-    request = self.pack("ES_LKAS_ANGLE", 0, {"LKAS_Request": 1})
+    self.assertFalse(self.probe_angle(True))
+
+  def test_heartbeat_gap_before_wheel(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True)))
+    request = self.angle
+    # The two heartbeats can arrive without an intervening RX or TX.
+    # The old, accepted steering request must not qualify a later stop.
+    self.lib.safety_heartbeat_mads(False)
+    self.ci.lateral_allowed = self.lib.safety_controls_allowed_mads()
+    self.assertFalse(self.ci.lateral_allowed)
+    self.lib.safety_heartbeat_mads(True)
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    for _ in range(2):
+      self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    self.assertEqual(self.ci.restart, Restart.WAIT)
     self.assertFalse(self.lib.safety_tx_hook(packet(request)))
+    self.assertTrue(self.lib.safety_controls_allowed_mads())
+    self.assertTrue(all(self.cycle(True)))
+
+  def test_withdrawal_before_moving_sample(self):
+    self.engage()
+    self.assertEqual(self.tick % 2, 1)  # permission returns between steering frames
+    self.lib.safety_heartbeat_mads(False)
+    self.ci.lateral_allowed = False
+    self.lib.safety_heartbeat_mads(True)
+    # No moving wheel sample occurred between the accepted command and
+    # withdrawal. A subsequent roll cannot qualify that withdrawn request.
+    # Hold the previous commanded angle to respect the highway rate limit.
+    self.assertTrue(self.lib.safety_tx_hook(packet(self.angle)))
+    self.assertTrue(self.probe_angle(False))
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    self.assertFalse(self.probe_angle(True))
+
+  def test_disconnected_driveline_at_stop(self):
+    for clutch, neutral in ((False, False), (True, False), (False, True)):
+      with self.subTest(clutch=clutch, neutral=neutral):
+        self.engage()
+        self.assertTrue(all(self.cycle(True)))
+        for _ in range(3):
+          self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, clutch, neutral))))
+        allowed = clutch or neutral
+        self.assertEqual(self.ci.restart == Restart.STOPPED, allowed)
+        self.assertEqual(set(self.cycle(True, extra=wheels(12))), {allowed})
+        self.assertEqual(self.probe_angle(True), allowed)
+
+  def test_brake_disengage_discards_restart(self):
+    self.engage(mode=2)
+    self.assertTrue(all(self.cycle(True)))
+    request = self.angle
+    self.assertFalse(any(self.cycle(True, brake=True, extra=wheels(0, 0, True))))
+    self.assertFalse(self.lib.safety_controls_allowed_mads())
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    self.assertFalse(self.lib.safety_tx_hook(packet(request)))
+
+  def test_acc_permission_between_reports(self):
+    self.stopped()
+    # Ordinary controls permission arriving before ES_Status must also
+    # clear Panda's restart history, independently of host feedback.
+    self.lib.set_controls_allowed(True)
+    self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
+    self.lib.set_controls_allowed(False)
+    self.ci.lateral_allowed = False
+    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
+    self.assertFalse(self.probe_angle(True))
 
   def test_stale_inputs(self):
     self.stopped()
