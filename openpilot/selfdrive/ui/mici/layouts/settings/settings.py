@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import De
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.software import SoftwareLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.firehose import FirehoseLayout
+from openpilot.selfdrive.ui.mici.layouts.settings.wrx_lighting import SubaruLightingButton
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 
 
@@ -51,6 +52,7 @@ class SettingsLayout(NavScroller):
       software_btn,
       firehose_btn,
       developer_btn,
+      SubaruLightingButton(),
     ])
 
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
