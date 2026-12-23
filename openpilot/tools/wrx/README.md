@@ -11,10 +11,10 @@ the independent policy is unverified. There is no live MADS release.
 The local development build uses the standard `panda_h7` application, bootstub,
 signing step and updater. Only an explicit build with `WRX_MADS_BUILD=1`
 selects the independent policy. The release build rejects that option.
-The development application version ends in `-C2-DEBUG-WRX-MADS`.
-The existing offroad WRX MADS switch selects the combined policy only
-with this matching image. An earlier WRX development image keeps the
-previous interface. The body application
+The development application version ends in `-C3-DEBUG-WRX-MADS`.
+The existing offroad WRX MADS switch selects the 10 mph shift threshold
+only with this matching image. A matched C2 image retains its 16 mph
+shift threshold. The body application
 and bootstubs retain their normal configuration. The development app
 reserves two TX slots and sets up the timer even when the switch is off.
 
@@ -128,7 +128,7 @@ Cruise main off always ends the session.
 
 The host's 200-tick mismatch limit still applies across repeated denials
 while active. A restored permission report cannot restart a disabled
-session. A fresh entry on C2 requires at least 10 mph and all usual
+session. A fresh entry on C2 and C3 requires at least 10 mph and all usual
 controller and Panda checks.
 
 ## Manual stop and restart checklist
@@ -217,14 +217,19 @@ acceptance and steering response require separate evidence.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
 environment. The combined test uses the same `WrxContinuityInterface`
-as card on the matched C2 development build. Panda compiles the
+as card on the matched C3 development build. Panda compiles the
 corresponding checks into both safety copies. Replay-only link symbols
 are absent from the device build.
 
 The candidate requires an active independent request in confirmed forward
 drive followed by a moving wheel sample before clutch-in. A request must
 remain fresh within 100 ms. The app and Panda each track the clutch edge.
-Clutch-down carry still requires 16 mph and uses the three-second ACC shift timer.
+On C3, continuing a request through clutch-in uses the 10 mph independent
+entry threshold and the three-second ACC shift timer. The app checks the
+wheel speed at clutch-in in CAN arrival order, then requires both raw and
+filtered speeds to stay above or at the threshold. Panda separately checks
+each wheel speed report. Falling below 10 mph ends continuation for that
+clutch press, even if the speed recovers before the next request.
 The timer starts at clutch-in, even if an earlier gear report arrived
 in the same host update. Wheel speed has to qualify the session before
 that edge. A brake release without a fresh request cannot arm a shift.
@@ -259,7 +264,8 @@ excluded. The outcome is known only at the end.
 - `timerClutchDownMs` counts clutch-down time covered by the stock ACC
   shift timer. `rawMotionClutchDownMs` also requires forward direction,
   raw wheel speed of at least 16 mph and no brake from the preceding
-  sample onward. These are timing comparisons. Actual ACC also requires
+  sample onward. This compares against stock ACC timing, which retains
+  its own 16 mph threshold on C3. Actual ACC also requires
   active cruise, filtered speed and the other vehicle and controller checks.
 - `neutralClutchUpMs` measures time with the clutch released in neutral.
   `gearWaitMs` measures the delay from final release to the gear indication.

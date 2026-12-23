@@ -288,6 +288,63 @@ class TestRestartShift(ShiftHarness):
         down = self.pack("Cruise_Status", 1, wheels(34, 0, True)["Cruise_Status"])
         self.check_edge([wheel, down] if wheels_first else [down, wheel], wheels_first)
 
+  def test_first_to_second_below_16_mph(self):
+    # The WRX reported 14.4 and 15.9 mph at clutch-in and zero gear for
+    # another 150 ms after release. Keep that wait separate from clutch-down.
+    for speed, ticks in ((23.2, 42), (25.5, 39)):
+      with self.subTest(kph=speed):
+        self.moving()
+        self.assertTrue(all(self.cycle(True, extra=wheels(speed, 1))))
+        for i in range(ticks):
+          self.assertTrue(all(self.cycle(True, extra=wheels(speed, 0, True, neutral=i == 6))))
+          self.assertTrue(self.ci.CS.out.wrxStandbyShift)
+          self.assertFalse(self.ci.CS.out.wrxStandbyDrive)
+        for _ in range(3):
+          self.assertFalse(any(self.cycle(True, extra=wheels(speed, 0))))
+          self.assertTrue(self.mads_session.enabled)
+        self.assertTrue(all(self.cycle(True, extra=wheels(speed, 2))))
+
+  def test_clutch_speed_boundary_and_no_rearm(self):
+    for entered in (False, True):
+      with self.subTest(entered=entered):
+        self.moving()
+        self.assertTrue(all(self.cycle(True, extra=wheels(23, 1))))
+        if entered:
+          self.assertTrue(all(self.cycle(True, extra=wheels(283 * 0.057, 0, True))))
+        for speed in (282 * 0.057, 23, 36):
+          self.assertFalse(any(self.cycle(True, extra=wheels(speed, 0, True))))
+          self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+        self.assertTrue(all(self.cycle(True, extra=wheels(36, 2))))
+
+  def test_clutch_edge_while_accelerating_in_gear(self):
+    # A rolling session can be active below 10 mph. A later wheel sample
+    # in the same CAN batch must not qualify an earlier clutch press.
+    for wheels_first in (False, True):
+      with self.subTest(wheels_first=wheels_first):
+        self.moving()
+        self.assertTrue(all(self.cycle(True, extra=wheels(282 * 0.057, 1))))
+        self.assertEqual(self.ci.restart, Restart.MOVING)
+        wheel = self.pack("Wheel_Speeds", 1, wheels(34)["Wheel_Speeds"])
+        down = self.pack("Cruise_Status", 1, wheels(34, 0, True)["Cruise_Status"])
+        self.check_edge([wheel, down] if wheels_first else [down, wheel], wheels_first)
+
+  def test_low_speed_shift_withdrawal(self):
+    for reason in ('brake', 'override', 'eyesight', 'reverse', 'monitoring'):
+      with self.subTest(reason=reason):
+        self.moving()
+        self.assertTrue(all(self.cycle(True, extra=wheels(23, 1))))
+        down = wheels(23, 0, True)
+        self.assertTrue(all(self.cycle(True, extra=down)))
+        self.assertEqual(self.tick % 10, 0)
+        veto = {'override': {'Steering_Torque': {'Steer_Torque_Sensor': 90}},
+                'eyesight': {'ES_LKAS_ANGLE': {'LKAS_Request': 1}},
+                'reverse': {'BodyInfo': {'WRX_Reverse': 1}}}
+        self.fx.sm['driverMonitoringState'].lockout = reason == 'monitoring'
+        self.assertFalse(any(self.cycle(True, extra={**down, **veto.get(reason, {})}, brake=reason == 'brake')))
+        self.fx.sm['driverMonitoringState'].lockout = False
+        self.assertFalse(any(self.cycle(True, extra=down)))
+        self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
   def test_launch_is_not_a_rolling_shift(self):
     self.launch()
     self.assertFalse(any(self.cycle(True, extra=wheels(12, 0, True))))

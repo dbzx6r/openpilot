@@ -4,7 +4,7 @@ from pathlib import Path
 from opendbc.car import structs
 from opendbc.car.subaru.values import wrx_mads_shift
 from opendbc.car.subaru.wrx_cruise import WRX_INPUT_TIMEOUT_NS
-from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES, wrx_mads_param
+from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES, WrxC2Interface, WrxContinuityInterface, WrxMadsInterface, wrx_mads_param
 from openpilot.cereal import custom, log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.hardware import HARDWARE
@@ -15,18 +15,28 @@ State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 STATE_TIMEOUT_NS = 100_000_000
 
 
-def wrx_mads_build(*, continuity=False) -> bool:
+def _wrx_build_interface() -> type[WrxMadsInterface] | None:
   # Build selection only. pandad checks the installed firmware signature and
   # standby steering still requires the live matching Panda readback.
   if HARDWARE.get_device_type() != "mici":
-    return False
+    return None
   obj = Path(BASEDIR, "panda/board/obj")
   try:
     version = (obj / "version").read_bytes()
-    suffix = b"-C2-DEBUG-WRX-MADS" if continuity else b"-DEBUG-WRX-MADS"
-    return version.endswith(suffix) and version + b"\x00" in (obj / "panda_h7.bin.signed").read_bytes()
+    if not version.endswith(b"-DEBUG-WRX-MADS") or version + b"\x00" not in (obj / "panda_h7.bin.signed").read_bytes():
+      return None
   except OSError:
-    return False
+    return None
+  if version.endswith(b"-C3-DEBUG-WRX-MADS"):
+    return WrxContinuityInterface
+  if version.endswith(b"-C2-DEBUG-WRX-MADS"):
+    return WrxC2Interface
+  return WrxMadsInterface
+
+
+def wrx_mads_build(*, continuity=False) -> bool:
+  interface = _wrx_build_interface()
+  return interface is not None and (not continuity or interface in (WrxC2Interface, WrxContinuityInterface))
 
 
 def wrx_mads_profile(cp, mode):
@@ -40,20 +50,21 @@ def wrx_mads_configured(ci, params):
           wrx_mads_profile(ci.CP, params.get("MadsSteeringMode")))
 
 
-def configure_wrx_mads(ci, params):
+def configure_wrx_mads(ci, params) -> type[WrxMadsInterface] | None:
   # Only card may select a profile, once per ignition after firmware identification.
   # Param 9 is shared with other cars. wrx_main_switch requires the exact 2024 6MT.
   cp = ci.CP
   if (getattr(ci, 'wrx_main_switch', None) is None or ci.CC is None or cp.passive or cp.dashcamOnly or
       cp.alternativeExperience != 0 or len(cp.safetyConfigs) != 1 or cp.safetyConfigs[0].safetyModel != SafetyModel.subaru or
-      cp.safetyConfigs[0].safetyParam != 9 or not params.get_bool("WrxMads") or not wrx_mads_build()):
-    return False
+      cp.safetyConfigs[0].safetyParam != 9 or not params.get_bool("WrxMads")):
+    return None
+  interface = _wrx_build_interface()
   mode = params.get("MadsSteeringMode")
-  if mode not in (0, 1, 2):
-    return False
+  if interface is None or mode not in (0, 1, 2):
+    return None
   cp.safetyConfigs[0].safetyParam = wrx_mads_param(cp)
   cp.alternativeExperience = WRX_MADS_MODES[mode]
-  return True
+  return interface
 
 
 def panda_state_valid(sm, CP) -> bool:
