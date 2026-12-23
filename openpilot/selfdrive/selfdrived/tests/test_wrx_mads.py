@@ -158,6 +158,23 @@ class TestWrxMads(unittest.TestCase):
     self.ps.controlsAllowedLateral = self.ps.controlsAllowedMads = True
     self.assertEqual(self.tick(), State.disabled)
 
+  def test_lkas_ready_does_not_reset_mismatch_budget(self):
+    self.cs.vEgo = 3.8
+    self.cs.blockPcmEnable = True
+    self.assertEqual(self.tick(), State.enabled)
+    for _ in range(3):
+      self.ps.controlsAllowedLateral = self.ps.controlsAllowedMads = False
+      for _ in range(60):
+        self.assertEqual(self.tick(E.invalidLkasSetting), State.enabled)
+      self.ps.controlsAllowedLateral = self.ps.controlsAllowedMads = True
+      self.assertEqual(self.tick(), State.enabled)
+    self.ps.controlsAllowedLateral = self.ps.controlsAllowedMads = False
+    for _ in range(19):
+      self.assertEqual(self.tick(E.invalidLkasSetting), State.enabled)
+    self.assertEqual(self.tick(E.invalidLkasSetting), State.disabled)
+    self.ps.controlsAllowedLateral = self.ps.controlsAllowedMads = True
+    self.assertEqual(self.tick(), State.disabled)
+
   def test_combined_permission_and_acc(self):
     self.ps.controlsAllowedMads = False
     self.ps.controlsAllowed = True

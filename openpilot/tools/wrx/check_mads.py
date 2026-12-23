@@ -231,6 +231,7 @@ class TestWrxMads(unittest.TestCase):
   def test_safety_vetoes(self):
     self.start()
     for name, signal, value in (("ES_LKAS_ANGLE", "LKAS_Request", 1), ("ES_LKAS_State", "LKAS_Dash_State", 2),
+                                ("ES_LKAS_State", "LKAS_ACTIVE", 1),
                                 ("ES_DashStatus", "Display_Own_Car", 0), ("ES_DashStatus", "Cruise_On", 0),
                                 ("ES_Brake", "AEB_Status", 8), ("Steering_Torque", "Steer_Torque_Sensor", 81),
                                 ("Steering_Torque", "Steer_Error_1", 1), ("BodyInfo", "WRX_Reverse", 1),
@@ -485,6 +486,20 @@ class TestWrxMads(unittest.TestCase):
         self.assertFalse(any(self.cycle(True)))
         self.assertFalse(self.lib.safety_tx_hook(packet(active)))
 
+  def test_low_speed_lkas_ready(self):
+    self.engage()
+    slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 14)}
+    self.assertFalse(any(self.cycle(True, extra=slow)))
+    for _ in range(12):  # Six 10 Hz dashboard samples
+      self.assertFalse(any(self.cycle(True, extra={**slow, "ES_LKAS_State": {"LKAS_Dash_State": 1}})))
+      self.assertFalse(self.lib.safety_controls_allowed_mads())
+      self.assertTrue(self.intent["mads_enabled"])
+    self.assertFalse(any(self.cycle(True, extra=slow)))
+    self.assertTrue(self.lib.safety_controls_allowed_mads())
+    self.assertFalse(any(self.cycle(True, extra={"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 29)})))
+    self.assertTrue(all(self.cycle(True)))
+    self.assertFalse(self.lib.get_controls_allowed())
+
   def test_acc_after_factory_takeover(self):
     self.engage()
     self.assertTrue(all(self.cycle(True, acc=True)))
@@ -497,6 +512,13 @@ class TestWrxMads(unittest.TestCase):
     self.assertTrue(self.lib.get_controls_allowed())
     self.assertTrue(all(self.cycle(True, acc=True)))
     self.assertFalse(self.lib.get_controls_allowed_lateral())
+
+  def test_acc_lkas_display_conflict(self):
+    self.engage()
+    self.assertTrue(all(self.cycle(True, acc=True)))
+    self.assertFalse(any(self.cycle(True, acc=True, extra={"ES_LKAS_State": {"LKAS_ACTIVE": 1}})))
+    self.assertTrue(self.ci.CS.out.invalidLkasSetting)
+    self.assertFalse(self.lib.safety_controls_allowed_mads())
 
   def test_no_authority_after_main_off(self):
     self.engage()

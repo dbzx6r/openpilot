@@ -91,6 +91,27 @@ rechecks the current gear, override and factory inputs and uses the existing
 periodic 0x124 sender. An ACC transition cannot turn a tagged standby angle
 into an ACC request. The sender keeps its original angle and rate limits.
 
+### EyeSight Ready at low speed
+
+An EyeSight Ready indication on camera 0x322 immediately blocks steering
+and Panda's reported independent permission. Only an already authorized
+session with no active request can wait for clearance. The WRX must stay
+in forward drive, moving below 16 mph, with main on, ACC off, a live
+heartbeat, fresh inputs and no braking, clutch, override or fault.
+
+Panda requires Off on 0x322 followed by a new inactive camera 0x124.
+Repeated Ready reports cannot extend the two-second window. An active
+camera request, an active or conflicting display, or loss of a required
+condition ends the wait and revokes authorization. A fresh main cycle
+is then required for independent steering. Dashboard status cannot
+distinguish a deliberate brief factory selection from a transient.
+Cruise main off always ends the session.
+
+The host's 200-tick mismatch limit still applies across repeated denials
+while active. A restored permission report cannot restart a disabled
+session. A new steering request still requires at least 20 mph and all
+usual controller and Panda checks.
+
 ## Manual stop and restart checklist
 
 MADS can stay enabled while steering is unavailable. Keep control of the
@@ -463,7 +484,7 @@ Releasing the wheel can resume an existing session only if ordinary
 steering checks pass. It cannot grant independent permission by itself.
 A main-on release while overriding cannot start a new independent session.
 After a withdrawal the usual entry speed applies and a held brake blocks
-a new request. Main off, steering faults, factory LKAS and stale inputs
+a new request. Main off, steering faults, factory steering requests and stale inputs
 still revoke independent permission. After a hard withdrawal the host waits
 for a fresh, complete cruise cycle before resuming ordinary ACC steering.
 The test injects a separate native
