@@ -609,6 +609,11 @@ override. The controller and C safety checks both require an inactive
 has already dropped by the next steering tick. This uses the existing
 periodic message. It does not confirm delivery to the steering rack.
 
+After an override, independent steering stays withdrawn until driver torque
+has been at or below 40 for 150 ms. Torque from 41 to 80 cannot start an
+override but does show the driver is still turning. This wait only delays a
+request. Ordinary ACC steering keeps its own behavior.
+
 Releasing the wheel can resume an existing session only if ordinary
 steering checks pass. It cannot grant independent permission by itself.
 A main-on release while overriding cannot start a new independent session.

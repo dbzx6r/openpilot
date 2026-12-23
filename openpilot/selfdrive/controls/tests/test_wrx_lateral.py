@@ -103,6 +103,30 @@ class TestWrxLateral(unittest.TestCase):
     self.assertEqual(cc.wrxMadsMonoTime, NOW + 330_000_000)
     self.assertLess(abs(cc.actuators.steeringAngleDeg - self.cs.steeringAngleDeg), 1.)
 
+  def test_override_resumes_only_after_the_driver_relaxes(self):
+    # Recorded on C4 at 13:51:02. Torque fell from 130 to 50-80 while the
+    # driver was still unwinding, steering resumed and was overridden again.
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.setUp()
+        self.assertTrue(self.tick(0).latActive)
+        self.cs.steeringPressed, self.mads.state, self.cs.steeringTorque = True, 'overriding', 130. * sign
+        self.assertFalse(self.tick(10).latActive)
+        self.cs.steeringPressed, self.mads.state = False, 'enabled'
+        for i, torque in enumerate((61, 19, 21, 35, 44, 50, 50, 61, 70, 80, 78, 68, 60, 57, 58, 58, 56, 54)):
+          self.cs.steeringTorque = float(torque * sign)
+          cc = self.tick(30 + 20 * i)
+          self.assertFalse(cc.latActive or cc.wrxMadsMonoTime, (i, torque))
+          self.assertEqual(cc.actuators.steeringAngleDeg, self.cs.steeringAngleDeg)
+        # The threshold itself counts as relaxed. The full 150 ms still applies.
+        self.cs.steeringTorque = 40. * sign
+        for ms in (390, 440, 490, 539):
+          self.assertFalse(self.tick(ms).latActive)
+        self.assertTrue(self.tick(540).latActive)
+        # Torque below the override threshold never interrupts active steering.
+        self.cs.steeringTorque = 79. * sign
+        self.assertTrue(self.tick(550).latActive)
+
   def test_brake_interruption_needs_fresh_handback(self):
     self.assertTrue(self.tick(0).latActive)
     self.cs.brakePressed = True

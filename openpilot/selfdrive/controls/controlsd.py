@@ -30,6 +30,7 @@ LaneChangeDirection = log.LaneChangeDirection
 
 ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 WRX_RELEASE_NS = 150_000_000  # require a sustained release between independent steering requests
+WRX_RELEASE_TORQUE = 40  # half the override threshold, so a driver still turning is not a release
 
 
 class Controls:
@@ -114,8 +115,9 @@ class Controls:
       if not standstill and not CS.steerFaultTemporary and not CS.steerFaultPermanent:
         source, override = standby_status(self.sm, self.CP, int(time.monotonic() * 1e9))
 
-      # A momentary dip in driver torque is not a handback. Only consecutive,
-      # fresh independent control samples count. Never cache an angle or grant.
+      # A momentary dip in driver torque is not a handback, and neither is torque
+      # just below the override threshold. Only consecutive, fresh independent
+      # control samples count. Never cache an angle or grant.
       if not sd.wrxMadsEngaged or sd.enabled or CS.cruiseState.enabled:
         self.wrx_release_start = None
       elif CS.steeringPressed or (self.wrx_release_start is not None and not source):
@@ -125,7 +127,10 @@ class Controls:
         if not self.wrx_release_start or not 0 <= stamp - self.wrx_release_last < STATE_TIMEOUT_NS:
           self.wrx_release_start = stamp
         self.wrx_release_last = stamp
-        if stamp - self.wrx_release_start < WRX_RELEASE_NS:
+        if not abs(CS.steeringTorque) <= WRX_RELEASE_TORQUE:
+          self.wrx_release_start = 0
+          source, override = 0, True
+        elif stamp - self.wrx_release_start < WRX_RELEASE_NS:
           source, override = 0, True
         else:
           self.wrx_release_start = None
