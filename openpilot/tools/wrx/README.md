@@ -121,6 +121,11 @@ wheel during shifts. The checked items below cover software tests.
   in confirmed neutral. With mixed wheel directions, Panda requires zero
   speed on every wheel, no gear indicated, and either the clutch down or the
   neutral switch asserted. A zero gear indication alone is insufficient.
+- [x] Preserve the stopped session if Panda cancels a repeated inactive
+  command after its controller confirmed the preceding inactive transmission
+  at this stop. A first withdrawal has no such exemption. Pending withdrawal
+  still blocks every active command until a fresh inactive update succeeds.
+  The H7 test `stopped_repeat` covers both harness orientations and rollback.
 - [x] Block steering at standstill and in neutral. Revoke on movement with
   ambiguous direction, reverse, lost authorization or a hard fault. A restart
   needs verified forward drive, fresh permission and at least 20 mph.
