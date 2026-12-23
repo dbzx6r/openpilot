@@ -37,6 +37,9 @@ class WrxMadsHarness(unittest.TestCase):
                                     env={**os.environ, "PYTHONPATH": os.environ["WRX_NATIVE_PYTHONPATH"]}))
     self.addCleanup(self.native.stdin.close)
     experience = json.loads(self.native.stdout.readline())["alternativeExperience"]
+    self.start_vehicle(mode, experience)
+
+  def start_vehicle(self, mode, experience):
     fw = [structs.CarParams.CarFw(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
           for (ecu, addr, _), versions in FW_VERSIONS[PLATFORM].items()]
     cp = CarInterface.get_params(PLATFORM, gen_empty_fingerprint(), fw, False, False, False)

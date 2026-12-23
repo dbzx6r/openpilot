@@ -216,6 +216,12 @@ The candidate requires an active independent request in confirmed forward
 drive followed by a moving wheel sample before clutch-in. A request must
 remain fresh within 100 ms. The app and Panda each track the clutch edge.
 The existing 16 mph hold speed and three-second ACC shift timer apply.
+The timer starts at clutch-in, even if an earlier gear report arrived
+in the same host update. Wheel speed has to qualify the session before
+that edge. A brake release without a fresh request cannot arm a shift.
+The combined restart and shift tests run both policies in the same
+session. While below the initial 20 mph threshold after a qualifying stop,
+the 5 mph restart policy alone does not permit clutch-down steering.
 The actual clutch and gear readings remain visible. Driver monitoring
 continues throughout. Panda also caps the deadline of a pending request
 at shift expiry, even if the host stops sending.
@@ -306,12 +312,15 @@ ordinary cruise-only profile is unchanged.
 
 After a rejection, an inactive echo cannot release the hold while the
 last host request is still active. On the first eligible independent
-steering tick after recovery, if the camera frame
+or ACC steering tick after recovery in the WRX MADS profile, if the camera frame
 arrived on the previous 100 Hz tick, the host waits one tick and resumes
 its 50 Hz cadence on the opposite tick. This gives a 30 ms interval
 after the inactive request. The next tick rechecks the current control
-and permissions. No angle is queued. Withdrawals and retries keep their
-scheduled ticks. A later ACC transition keeps the current cadence.
+and permissions. No angle is queued. Inactive withdrawals and their retries
+keep their scheduled ticks. An ACC transition keeps the current cadence
+and clears any pending timing adjustment. The rejection latch still
+requires an inactive submission echo across a handoff. Ordinary openpilot
+with MADS disabled retains its stock sender.
 
 In Remain Active mode, uninterrupted steering can continue through
 braking. If steering is withdrawn while braking, the WRX interface

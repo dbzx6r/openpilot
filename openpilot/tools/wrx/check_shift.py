@@ -2,20 +2,22 @@
 import unittest
 
 from opendbc.car import structs
+from opendbc.car.subaru.wrx_mads import Restart
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.car.wrx_mads import update_permission
 from openpilot.selfdrive.controls.tests import test_wrx_lateral
 from openpilot.selfdrive.selfdrived.tests import test_wrx_mads
-from openpilot.tools.wrx.check_mads import WrxMadsHarness
+from openpilot.tools.wrx.check_mads import WrxMadsHarness, packet
 from openpilot.tools.wrx.check_restart import wheels
+from openpilot.tools.wrx.restart_replay import WrxRestartInterface
 from openpilot.tools.wrx.shift_replay import WrxShiftInterface
 
 E = log.OnroadEvent.EventName
 
 
-class TestShift(WrxMadsHarness):
+class ShiftHarness(WrxMadsHarness):
   mads_interface = WrxShiftInterface
 
   @classmethod
@@ -27,6 +29,9 @@ class TestShift(WrxMadsHarness):
 
   def start(self, mode=0):
     super().start(mode)
+    self.start_session()
+
+  def start_session(self):
     self.fx = test_wrx_lateral.TestWrxLateral()
     self.fx.setUp()
     session = test_wrx_mads.TestWrxMads()
@@ -72,6 +77,44 @@ class TestShift(WrxMadsHarness):
   def moving(self):
     self.engage()
     self.assertTrue(all(self.cycle(True, extra=wheels(72, 3))))
+
+  def check_edge(self, frames, accepted):
+    # Deliver distinct packets to Panda in order, then drain them in one host tick.
+    packets = []
+    for i, frame in enumerate(frames, 1):
+      stamp = self.now + i * 1_000_000
+      self.lib.set_timer(stamp // 1000)
+      self.assertTrue(self.lib.safety_rx_hook(packet(frame)))
+      packets.append((stamp, [frame]))
+    cs = self.ci.update(packets)
+    self.assertTrue(cs.canValid)
+    self.assertFalse(cs.wrxStandbyDrive)
+    self.assertEqual(self.lib.safety_tx_hook(packet(self.angle)), accepted)
+    self.assertEqual(cs.wrxStandbyShift, accepted)
+
+
+class TestShift(ShiftHarness):
+  def test_brake_release_alone_cannot_arm_clutch_entry(self):
+    self.moving()
+    self.assertTrue(all(self.cycle(True, brake=True)))
+    # A brake release can precede clutch-in without a new steering send.
+    # The last accepted request was under braking and cannot arm this shift.
+    release = self.pack("Brake_Status", 1, {"Brake": 0})
+    down = self.pack("Cruise_Status", 1, wheels(72, 3, True)["Cruise_Status"])
+    self.check_edge([release, down], False)
+
+  def test_clutch_edge_with_multiple_status_reports(self):
+    for before, after, accepted in (((3,), (), True), ((0,), (), False), ((), (0,), False)):
+      with self.subTest(before=before, after=after):
+        self.moving()
+
+        def status(gear, clutch=False):
+          return self.pack("Cruise_Status", 1, wheels(72, gear, clutch)["Cruise_Status"])
+
+        frames = [status(g) for g in before] + [status(0, True)] + [status(g) for g in after]
+        self.check_edge(frames, accepted)
+        if accepted:
+          self.assertEqual(self.ci._shift.wrx_shift_start, self.now + 2_000_000)
 
   def test_shift(self):
     self.moving()
@@ -180,6 +223,49 @@ class TestShift(WrxMadsHarness):
         self.fx.sm['driverMonitoringState'].lockout = False
         self.assertFalse(any(self.cycle(True, extra=down)))
         self.assertFalse(self.ci.CS.out.wrxStandbyShift)
+
+
+class CombinedInterface(WrxShiftInterface, WrxRestartInterface):
+  """Use both offline policies on the same history and sender."""
+
+
+class TestRestartShift(ShiftHarness):
+  mads_interface = CombinedInterface
+
+  @classmethod
+  def setUpClass(cls):
+    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_shift_replay=True, wrx_restart_replay=True))
+
+  def launch(self):
+    self.moving()
+    for _ in range(3):
+      self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
+    self.assertEqual(self.ci.restart, Restart.STOPPED)
+    self.assertFalse(any(self.cycle(True, extra=wheels(7))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(28))))
+    self.assertEqual(self.ci.restart, Restart.LAUNCH)
+    for state in (self.lib.safety_a.state, self.lib.safety_b.state):
+      self.assertEqual(state.wrx_restart, Restart.LAUNCH.value)
+
+  def test_wheel_crossing_and_clutch_edge_order(self):
+    for wheels_first in (False, True):
+      with self.subTest(wheels_first=wheels_first):
+        self.launch()
+        wheel = self.pack("Wheel_Speeds", 1, wheels(34)["Wheel_Speeds"])
+        down = self.pack("Cruise_Status", 1, wheels(34, 0, True)["Cruise_Status"])
+        self.check_edge([wheel, down] if wheels_first else [down, wheel], wheels_first)
+
+  def test_launch_is_not_a_rolling_shift(self):
+    self.launch()
+    self.assertFalse(any(self.cycle(True, extra=wheels(28, 0, True))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(36, 2))))
+    self.assertEqual(self.ci.restart, Restart.MOVING)
+    self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(28, 0, True))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(28, 0))))
+    self.assertFalse(any(self.cycle(True, extra=wheels(28, 3))))
+    self.assertTrue(all(self.cycle(True, extra=wheels(36, 3))))
 
 
 if __name__ == "__main__":
