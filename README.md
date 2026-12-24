@@ -43,8 +43,9 @@ These are options in the wrxPilot menu. They are visual only.
 
 | Feature | What it does | Made by |
 | --- | --- | --- |
-| wrxPilot home | Shows a drawn 2022+ WRX on an animated road. The sun, moon and stars follow the real sky where you last drove. | wrxPilot |
+| wrxPilot home | In the "home screen" submenu. Shows a drawn 2022+ WRX on an animated road. The sun, moon and stars follow the real sky where you last drove. | wrxPilot |
 | After-drive card | After you park, shows a smoothness score, your speed and your route as a line of light. The score is about comfort, not safety. It saves the route's shape without a map or location. | wrxPilot |
+| Home screen effects | Turns the moving road, stars, clouds and car motion on or off. The effects may use slightly more power or cause some lag while the screen is on. | wrxPilot |
 | Car color | Picks the color of the drawn car. | wrxPilot |
 
 ### Navigation

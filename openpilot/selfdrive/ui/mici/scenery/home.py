@@ -70,6 +70,11 @@ def ease(t: float) -> float:
   return 1 - (1 - min(max(t, 0.), 1.)) ** 3
 
 
+def arrival(wake: float) -> float:
+  """How far the car has pulled up. Exactly 1 at the end, since only then can finished pictures be reused"""
+  return 1. if wake >= 1 else max((wake - .13) / .87, 0.)
+
+
 class WrxHomeLayout(MiciHomeLayout):
   """Falls back to the standard home screen when it is off, or in any other car"""
 
@@ -77,6 +82,7 @@ class WrxHomeLayout(MiciHomeLayout):
     super().__init__()
     self._scene: Scene | None = None
     self._sky_time: float | None = None
+    self._stars = True
     self._greeting = "Hello"
     self._on_car_click: Callable[[], None] | None = None
 
@@ -96,19 +102,20 @@ class WrxHomeLayout(MiciHomeLayout):
 
   def _update_sky(self):
     now = rl.get_time()
-    if self._sky_time is not None and now - self._sky_time < SKY_UPDATE:
+    stars = "stars" in ui_state.wrx_effects
+    if self._sky_time is not None and now - self._sky_time < SKY_UPDATE and stars == self._stars:
       return
-    self._sky_time = now
+    self._sky_time, self._stars = now, stars
     unix = datetime.datetime.now(datetime.UTC).timestamp()
     if self._scene is None:
       self._scene = Scene()
     if unix < VALID_TIME:
-      self._scene.set_sky(-18.)
+      self._scene.set_sky(-18., stars=stars)
       self._greeting = "Hello"
       return
     latitude, longitude = last_position()
     altitude, rising = sky.sun(unix, latitude, longitude)
-    self._scene.set_sky(altitude, rising, sky.moon(unix, latitude, longitude)[0], sky.moon_phase(unix))
+    self._scene.set_sky(altitude, rising, sky.moon(unix, latitude, longitude)[0], sky.moon_phase(unix), stars)
     self._greeting = greeting(local_hour(unix, ui_state.nav_time_zone, longitude))
 
   def _render(self, rect: rl.Rectangle):
@@ -128,9 +135,7 @@ class WrxHomeLayout(MiciHomeLayout):
       self._wake_start = None
 
     rl.begin_scissor_mode(int(x), int(y), int(self.rect.width), int(self.rect.height))
-    self._scene.draw_sky(x, y, t)
-    self._scene.draw_road(x, y, t)
-    self._scene.draw_car(x, y, t, ui_state.wrx_color, arrive=min(max(wake * 1.15 - .15, 0.), 1.))
+    self._scene.draw(x, y, t, ui_state.wrx_color, arrival(wake), ui_state.wrx_effects)
     if wake < .5:
       rl.draw_rectangle_rec(self.rect, rl.Color(0, 0, 0, int(255 * (1 - wake * 2))))
 

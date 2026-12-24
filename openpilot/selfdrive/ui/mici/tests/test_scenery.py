@@ -1,9 +1,15 @@
 import calendar
 import json
 import unittest
+import unittest.mock
+
+import numpy as np
 
 from openpilot.selfdrive.ui.mici.scenery import sky
 from openpilot.selfdrive.ui.mici.scenery.drive import DriveRecorder, smoothness
+from openpilot.selfdrive.ui.mici.scenery.home import arrival
+from openpilot.selfdrive.ui.mici.scenery.layer import Layer, Reveal
+from openpilot.selfdrive.ui.mici.scenery.scene import EFFECTS, Scene
 
 
 def unix(*utc) -> int:
@@ -105,6 +111,62 @@ class TestDrive(unittest.TestCase):
     r.update_position(-90., 35., 80.)
     r.update_position(-90., 35., float("nan"))
     self.assertFalse(r._path)
+
+
+class TestReveal(unittest.TestCase):
+  def setUp(self):
+    self.full = Layer(np.full((4, 101, 4), 200, dtype=np.uint8))
+    self.order = np.broadcast_to(np.linspace(0, 1, 101), (4, 101))
+
+  def shown(self, reveal, progress):
+    with unittest.mock.patch.object(Layer, "draw"):
+      reveal.draw(0, 0, progress)
+    return reveal._layer.pixels[0, :, 3]
+
+  def test_only_the_part_so_far(self):
+    reveal = Reveal(self.full, self.order)
+    for progress in (.2, .5, .8):  # the same after any number of steps
+      alpha = self.shown(reveal, progress)
+      self.assertTrue((alpha[:int(progress * 100)] == 200).all())
+      self.assertFalse(alpha[int(progress * 100) + 1:].any())
+
+  def test_soft_edge_fills_in(self):
+    reveal = Reveal(self.full, self.order, .1)
+    alpha = self.shown(reveal, .5).astype(int)
+    self.assertTrue((np.diff(alpha) <= 0).all())
+    self.assertTrue(0 < alpha[50] < 200)
+    self.assertTrue((self.shown(reveal, 1.)[:-1] == 200).all())
+
+  def test_starts_again(self):
+    reveal = Reveal(self.full, self.order)
+    self.shown(reveal, .9)
+    self.assertFalse(self.shown(reveal, .1)[12:].any())
+
+  def test_trimmed_stays_in_place(self):
+    pixels = np.zeros((10, 20, 4), dtype=np.uint8)
+    pixels[3:5, 7:11] = 9
+    layer = Layer(pixels).trimmed()
+    self.assertEqual((layer.left, layer.top, layer.width, layer.height), (7, 3, 4, 2))
+
+
+class TestSceneFrames(unittest.TestCase):
+  """The finished picture is reused until something in it moves"""
+
+  def paints(self, scene, times, **kwargs) -> int:
+    with unittest.mock.patch.object(Scene, "draw_sky") as sky_drawn, unittest.mock.patch.object(Scene, "draw_road"), \
+         unittest.mock.patch.object(Scene, "draw_car"), unittest.mock.patch.object(Layer, "draw"):
+      for t in times:
+        scene.draw(0, 0, t, "ceramic white", **kwargs)
+    return sky_drawn.call_count
+
+  def test_frames(self):
+    scene, second = Scene(), [i / 60 for i in range(60)]
+    self.assertLessEqual(self.paints(scene, second, effects=EFFECTS), 31)
+    self.assertLessEqual(self.paints(scene, second, effects=EFFECTS, arrive=arrival(1.)), 31)  # parked in its place
+    self.assertGreater(self.paints(scene, second, effects=EFFECTS, arrive=arrival(.6)), 50)  # still arriving
+    self.assertEqual(self.paints(scene, second, effects=frozenset()), 1)
+    self.assertEqual(self.paints(scene, second, effects=frozenset()), 0)
+    self.assertEqual(self.paints(scene, second[:1], effects=frozenset(("road",))), 1)
 
 
 if __name__ == "__main__":

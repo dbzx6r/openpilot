@@ -165,6 +165,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"WrxCarColor", {PERSISTENT, STRING, "ceramic white"}},
     {"WrxDriveCard", {PERSISTENT, BOOL, "0"}},
     {"WrxHome", {PERSISTENT, BOOL, "0"}},
+    {"WrxHomeCarMotion", {PERSISTENT, BOOL, "1"}},
+    {"WrxHomeClouds", {PERSISTENT, BOOL, "1"}},
+    {"WrxHomeRoad", {PERSISTENT, BOOL, "1"}},
+    {"WrxHomeStars", {PERSISTENT, BOOL, "1"}},
     {"WrxLastDrive", {PERSISTENT | DONT_LOG, JSON}},
     {"WrxNavigation", {PERSISTENT, BOOL, "0"}},
 };

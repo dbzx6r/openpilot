@@ -1,9 +1,9 @@
 from openpilot.selfdrive.navigation.address_search import ATTRIBUTION
 from openpilot.selfdrive.ui.mici.layouts.navigation import save_place
 from openpilot.selfdrive.ui.mici.scenery.wrx import PAINTS
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, GreyBigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import MousePos
+from openpilot.system.ui.lib.application import MousePos, gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 DIRECTIONS = ("turns + eta", "eta only")
@@ -86,6 +86,33 @@ class CarColorButton(BigButton):
     ui_state.params.put("WrxCarColor", self.value, block=True)
 
 
+class HomeScreenLayoutMici(NavScroller):
+  """The animated home screen and its effects."""
+
+  def __init__(self):
+    super().__init__()
+    note = GreyBigButton("good to know", "may cause lag or use\nslightly more power", gui_app.texture("icons_mici/setup/green_info.png", 64, 64))
+    self._home = BigParamControl("wrxPilot home", "WrxHome",
+                                 description="Your WRX on an animated road, under the sky as it is right now.\n" +
+                                             "It may use slightly more power while the screen is on, or cause some lag.\n" +
+                                             "Nothing is drawn once the screen is off.")
+    self._effects = (
+      BigParamControl("moving road", "WrxHomeRoad", description="The road slides past under the car."),
+      BigParamControl("stars", "WrxHomeStars", description="Twinkling stars at night, and now and then a shooting star."),
+      BigParamControl("clouds", "WrxHomeClouds", description="Clouds that drift across the sky."),
+      BigParamControl("car motion", "WrxHomeCarMotion", description="The car pulls up when the screen wakes, and sways a little."),
+      CarColorButton(),
+    )
+    for effect in self._effects:
+      effect.set_enabled(lambda: self._home._checked)
+    self._scroller.add_widgets([note, self._home, *self._effects])
+
+  def show_event(self):
+    super().show_event()
+    for widget in (self._home, *self._effects):
+      widget.refresh()
+
+
 class WrxPilotLayoutMici(NavScroller):
   """Features made for this fork."""
 
@@ -95,15 +122,17 @@ class WrxPilotLayoutMici(NavScroller):
                                        description="Adds a navigate button to the driving screen for home, work or any address.\n" +
                                                    "Directions only. It does not steer or change lanes for you.\n" +
                                                    "Needs comma prime and a connection. Replaces comma's navigation (alpha).")
-    home = BigParamControl("wrxPilot home", "WrxHome", description="Your WRX on an animated road, under the sky as it is right now.")
+    self._home_screen = HomeScreenLayoutMici()
+    home = BigButton("home screen", "", description="Turn on the wrxPilot home screen, and choose its effects and car color.")
+    home.set_click_callback(lambda: gui_app.push_widget(self._home_screen))
     drive_card = BigParamControl("after-drive card", "WrxDriveCard",
                                  description="A smoothness score and your route as a line of light, after you park.\n" +
                                              "It covers the whole drive, whoever steered. No map or location is saved with it.")
-    self._screens = (home, drive_card, CarColorButton(), TimeZoneButton())
+    self._screens = (drive_card, TimeZoneButton())
     self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle())
     for option in self._options:
       option.set_enabled(lambda: self._navigation._checked)
-    self._scroller.add_widgets([*self._screens, self._navigation, *self._options])
+    self._scroller.add_widgets([home, *self._screens, self._navigation, *self._options])
 
   def show_event(self):
     super().show_event()

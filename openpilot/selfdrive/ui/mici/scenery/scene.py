@@ -2,11 +2,10 @@
 import math
 
 import numpy as np
-import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.scenery import sky
-from openpilot.selfdrive.ui.mici.scenery.layer import Layer, ellipse, mix, rgba
-from openpilot.selfdrive.ui.mici.scenery.wrx import Car, car
+from openpilot.selfdrive.ui.mici.scenery.layer import Layer, draw_onto, enlarge, mix, triangles
+from openpilot.selfdrive.ui.mici.scenery.wrx import BakedCar, car
 
 WIDTH, HEIGHT = 536, 240
 HORIZON = 128
@@ -19,6 +18,8 @@ NEAR, FAR = 4.9, 230.
 DASH, DASH_SPACING = 3., 12.
 POST_SPACING = 26.
 CRUISE = 13.  # m/s
+FRAME_RATE = 30  # the movement is slow enough
+EFFECTS = frozenset(("road", "stars", "clouds", "car"))  # what can be turned off in the settings
 
 CAR_WIDTH, CAR_GROUND = 150., 226.
 CAR_X = CENTER + LANE * (CAR_GROUND - HORIZON) / CAMERA_HEIGHT
@@ -26,8 +27,9 @@ CAR_X = CENTER + LANE * (CAR_GROUND - HORIZON) / CAMERA_HEIGHT
 MOON_X = 462
 SUN_X = {True: 350, False: 470}  # rising, setting
 SKY_STEP = .5  # degrees of sun between repaints
-TWINKLE_RATES = (.8, 1.3, 1.9, 2.6)  # radians per second, one group of stars each
+CLOUD_SPEED = 5.  # pixels per second
 SHOOTING_STAR_EVERY, SHOOTING_STAR_TIME = 17., .9
+TWINKLING = 44
 
 
 def project(right, ahead):
@@ -57,49 +59,80 @@ class Scene:
     rng = np.random.default_rng(22)
     # stars: a still field in the background, and a few that twinkle
     self._stars = np.stack([rng.uniform(0, WIDTH, 170), HORIZON * rng.uniform(0, 1, 170) ** 1.25, rng.uniform(.08, .75, 170) ** 1.6], axis=1)
-    self._twinkle = [self._paint_twinkle(rng) for _ in TWINKLE_RATES]
-    self._clouds = self._paint_clouds(rng)
+    self._twinkle = self._twinkle_corners(rng)
+    self._twinkle_rate, self._twinkle_start = rng.uniform(.8, 2.6, TWINKLING), rng.uniform(0, 2 * np.pi, TWINKLING)
+    self._cloud_shape = self._cloud_alpha(rng)
+    self._clouds: list[Layer] = []
+    yy, xx = np.mgrid[:HEIGHT, :WIDTH].astype(np.float32)
+    self._beam = self._headlights(xx, yy)[..., None]
+    self._noise = rng.uniform(-.9, .9, (HEIGHT, WIDTH, 1)).astype(np.float32)
     self._post = Layer.glow(_glow_disc(15, .42), (255, 190, 110))
     self._background: Layer | None = None
     self._key: tuple | None = None
+    self._frame = Layer(np.zeros((HEIGHT, WIDTH, 4), dtype=np.uint8))
+    self._frame_key: tuple | None = None
+    self._car: BakedCar | None = None
+    self._car_key: tuple | None = None
     self.palette = sky.palette(-18.)
 
   @staticmethod
-  def _paint_twinkle(rng) -> Layer:
-    stars = zip(rng.uniform(2, WIDTH - 2, 11), rng.uniform(2, HORIZON - 34, 11), rng.uniform(.6, 1.15, 11), strict=True)
-    return Layer.paint(WIDTH, HORIZON - 30, [(ellipse(x, y, size, size, 12), (236, 240, 255)) for x, y, size in stars])
+  def _twinkle_corners(rng) -> np.ndarray:
+    """Each star is a small cross on whole pixels: two bars, as two triangles each"""
+    x, y = np.floor(rng.uniform(3, WIDTH - 3, TWINKLING)), np.floor(rng.uniform(3, HORIZON - 34, TWINKLING))
+    bars = np.array([[(-1, 0), (2, 0), (2, 1), (-1, 1)], [(0, -1), (1, -1), (1, 2), (0, 2)]])
+    corners = bars[:, [0, 3, 1, 1, 3, 2]].reshape(-1, 2)
+    return (np.stack([x, y], axis=1)[:, None] + corners).astype(np.float32)
 
   @staticmethod
-  def _paint_clouds(rng) -> Layer:
-    alpha = np.zeros((84, 2 * WIDTH), dtype=np.float32)
-    y, x = np.mgrid[:alpha.shape[0], :alpha.shape[1]]
+  def _cloud_alpha(rng) -> np.ndarray:
+    """Clouds twice as wide as the screen. They are soft, so half the size is enough detail"""
+    h, w = 42, WIDTH
+    alpha = np.zeros((h, w), dtype=np.float32)
+    y, x = np.arange(h, dtype=np.float32) * 2, np.arange(w, dtype=np.float32) * 2
     for _ in range(9):
-      cx, cy, w = rng.uniform(0, 2 * WIDTH), rng.uniform(22, 62), rng.uniform(50, 120)
+      cx, cy, size = rng.uniform(0, 2 * WIDTH), rng.uniform(22, 62), rng.uniform(50, 120)
       for _ in range(9):
-        px, py = cx + rng.normal(0, w * .5), cy + rng.normal(0, 4)
-        rx, ry = rng.uniform(.25, .5) * w, rng.uniform(3, 8)
+        px, py = cx + rng.normal(0, size * .5), cy + rng.normal(0, 4)
+        rx, ry = rng.uniform(.25, .5) * size, rng.uniform(3, 8)
         dx = (x - px + WIDTH) % (2 * WIDTH) - WIDTH  # wraps around, so the ends meet
-        alpha += .30 * np.exp(-(dx / rx) ** 2 - ((y - py) / ry) ** 2)
+        alpha += .30 * np.outer(np.exp(-((y - py) / ry) ** 2), np.exp(-(dx / rx) ** 2))
     fade = np.clip(np.minimum(y, y[::-1]) / 14, 0, 1)
-    return Layer.glow((1 - np.exp(-alpha)) * fade, (255, 255, 255))
+    alpha = (1 - np.exp(-alpha)) * fade[:, None]
+    return enlarge(np.concatenate([alpha, alpha[:, :1]], axis=1), 2 * h, 2 * w + 1)[:, :-1]
 
-  def set_sky(self, sun_altitude: float, rising: bool = False, moon_altitude: float = -90., moon_phase: float = .5):
+  def _paint_clouds(self) -> list[Layer]:
+    """In the color of the sky, and again half a pixel along. Drawing on whole pixels is several times faster"""
+    alpha = self._cloud_shape * (.34 + .3 * (1 - self.palette.stars))
+    return [Layer.glow(a, self.palette.cloud) for a in (alpha, (alpha + np.roll(alpha, -1, axis=1)) / 2)]
+
+  @staticmethod
+  def _headlights(xx, yy) -> np.ndarray:
+    """Their light on the road ahead, 0 to 1"""
+    ground = yy - HORIZON
+    ahead = FOCAL * CAMERA_HEIGHT / np.maximum(ground, .8)
+    middle = CENTER + FOCAL * (LANE / ahead + CURVATURE * (ahead - NEAR) / 2)
+    spread = 2.1 * FOCAL / ahead + 5
+    return .44 * np.exp(-((xx - middle) / spread) ** 2) * np.exp(-(np.log(ahead / 17) / .75) ** 2) * (ground > 0)
+
+  def set_sky(self, sun_altitude: float, rising: bool = False, moon_altitude: float = -90., moon_phase: float = .5, stars: bool = True):
     step = float(np.clip(round(sun_altitude / SKY_STEP) * SKY_STEP, -18, 60))
-    key = (step, rising, moon_altitude > 0 and round(moon_altitude / 3), round(moon_phase * 30))
+    key = (step, rising, moon_altitude > 0 and round(moon_altitude / 3), round(moon_phase * 30), stars)
     if key != self._key:
       self._key = key
       self.palette = sky.palette(step)
-      self._background = self._paint(step, rising, moon_altitude, moon_phase)
+      self._background = self._paint(step, rising, moon_altitude, moon_phase, stars)
+      self._clouds = self._paint_clouds()
 
-  def _paint(self, sun_altitude: float, rising: bool, moon_altitude: float, moon_phase: float) -> Layer:
+  def _paint(self, sun_altitude: float, rising: bool, moon_altitude: float, moon_phase: float, stars: bool) -> Layer:
     p = self.palette
     image = np.zeros((HEIGHT, WIDTH, 3), dtype=np.float32)
     rows = np.arange(HEIGHT)
     for c in range(3):
       image[..., c] = np.interp(rows, [0, .55 * HORIZON, HORIZON - 2], [p.top[c], p.middle[c], p.horizon[c]])[:, None]
-    yy, xx = np.mgrid[:HEIGHT, :WIDTH]
+    yy, xx = np.mgrid[:HORIZON + 30, :WIDTH].astype(np.float32)  # the hills cover the rest
+    above = image[:len(yy)]
 
-    for x, y, brightness in self._stars:
+    for x, y, brightness in self._stars if stars else ():
       image[int(y), int(x)] += 235 * brightness * p.stars * (1 - y / HORIZON * .6)
 
     if sun_altitude > -8:
@@ -107,11 +140,11 @@ class Scene:
       x, y = np.interp(sun_altitude, [6, 22], [SUN_X[rising], 500]), HORIZON - 8 - min(sun_altitude * 1.7, 88)
       low = float(np.clip(1 - sun_altitude / 25, 0, 1))
       r = np.hypot(xx - x, yy - y)
-      color = np.array(mix((255, 252, 240), (255, 214, 160), low))
+      color = np.array(mix((255, 252, 240), (255, 214, 160), low), dtype=np.float32)
       for strength, size in ((.55, 26), (.38, 80), (.20 * low, 210)):
-        image += (color - image) * (strength * np.exp(-(r / size) ** 1.5))[..., None]
+        above += (color - above) * (strength * np.exp(-(r / size) ** 1.5))[..., None]
       disc = np.clip(15 + 9 * low - r, 0, 1)[..., None]
-      image += (np.array(mix((255, 255, 250), (255, 240, 214), low)) - image) * disc
+      above += (np.array(mix((255, 255, 250), (255, 240, 214), low), dtype=np.float32) - above) * disc
     if moon_altitude > 0 and p.stars > .05:
       x, y, radius = MOON_X, HORIZON - 26 - min(moon_altitude, 60) * 1.1, 12.
       dx, dy = xx - x, yy - y
@@ -122,47 +155,57 @@ class Scene:
       edge = (1 - 2 * lit) * np.sqrt(np.clip(radius ** 2 - dy ** 2, 0, None))
       shine = np.clip(side * dx - edge + .5, 0, 1) * np.clip(radius - r + .5, 0, 1)
       for strength, size in ((.42, 24), (.20, 62)):
-        image += (np.array((210, 218, 255)) - image) * (strength * (.25 + .75 * lit) * p.stars * np.exp(-(r / size) ** 1.4))[..., None]
+        above += (np.array((210, 218, 255), dtype=np.float32) - above) * (strength * (.25 + .75 * lit) * p.stars * np.exp(-(r / size) ** 1.4))[..., None]
       craters = 1 - .09 * sum(np.exp(-((dx - cx) ** 2 + (dy - cy) ** 2) / size) for cx, cy, size in ((-3, -3, 12), (4, 2, 7), (-1, 6, 5)))
-      image += (np.array((250, 250, 255)) * craters[..., None] - image) * (shine * p.stars ** .5)[..., None]
+      above += (np.array((250, 250, 255), dtype=np.float32) * craters[..., None] - above) * (shine * p.stars ** .5)[..., None]
 
     haze = mix(p.hills, p.horizon, .45)
-    Layer.paint(WIDTH, HEIGHT, [
+    land = Layer.paint(WIDTH, HEIGHT, [
       (_hills(5, 34, HORIZON - 2), p.hills, haze),
       (_hills(11, 17, HORIZON + 1), p.near_hills, mix(p.near_hills, p.ground, .6)),
       ([(0, HORIZON), (WIDTH, HORIZON), (WIDTH, HEIGHT), (0, HEIGHT)], mix(p.near_hills, p.ground, .5), p.ground),
       (_strip(LEFT_EDGE - .7, RIGHT_EDGE + .7), mix(p.road, p.horizon, .18), p.road),
       (_strip(LEFT_EDGE - .07, LEFT_EDGE + .07), (*p.line, .42)),
       (_strip(RIGHT_EDGE - .07, RIGHT_EDGE + .07), (*p.line, .42)),
-    ]).over(image)
+    ]).pixels[HORIZON - 60:].astype(np.float32)
+    image[HORIZON - 60:] = image[HORIZON - 60:] * (1 - land[..., 3:] / 255) + land[..., :3]
 
-    # headlights on the road ahead
-    ground = yy - HORIZON
-    ahead = FOCAL * CAMERA_HEIGHT / np.maximum(ground, .8)
-    middle = CENTER + FOCAL * (LANE / ahead + CURVATURE * (ahead - NEAR) / 2)
-    spread = 2.1 * FOCAL / ahead + 5
-    beam = np.exp(-((xx - middle) / spread) ** 2) * np.exp(-(np.log(ahead / 17) / .75) ** 2) * (ground > 0)
-    image += (np.array((255, 238, 206)) - image) * (.44 * p.lamps ** 2 * beam)[..., None]
-
-    # a little noise hides the steps between similar colors
-    image += np.random.default_rng(1).uniform(-.9, .9, (HEIGHT, WIDTH, 1))
+    image += (np.array((255, 238, 206), dtype=np.float32) - image) * (p.lamps ** 2 * self._beam)
+    image += self._noise  # hides the steps between similar colors
     return Layer(np.concatenate([image, np.full((HEIGHT, WIDTH, 1), 255, dtype=np.float32)], axis=2))
 
-  def draw_sky(self, x: float, y: float, t: float):
+  def draw(self, x: float, y: float, t: float, paint: str, arrive: float = 1.0, effects: frozenset[str] = EFFECTS):
+    """Everything. The finished picture is kept, so it is only painted again when something in it moved"""
+    if "car" not in effects:
+      arrive = 1.
+    frame = int(t * (FRAME_RATE if arrive == 1 else 60)) if effects else 0
+    key = (frame, arrive, self.palette, self._key, paint, effects)
+    if key != self._frame_key:
+      self._frame_key = key
+      with draw_onto(self._frame):
+        self.draw_sky(0, 0, t, effects)
+        self.draw_road(0, 0, t if "road" in effects else 0.)
+        self.draw_car(0, 0, t if "car" in effects else 0., paint, arrive)
+    self._frame.draw(x, y)
+
+  def draw_sky(self, x: float, y: float, t: float, effects: frozenset[str] = EFFECTS):
     """The background and everything that moves in it"""
     p = self.palette
     assert self._background is not None
     self._background.draw(x, y)
 
-    cloud_alpha = .34 + .3 * (1 - p.stars)
-    offset = (t * 5.) % self._clouds.width
-    for start in (-offset, self._clouds.width - offset):
-      if start < WIDTH:
-        self._clouds.draw(x + start, y + 16, cloud_alpha, tint=p.cloud)
+    offset = (t * CLOUD_SPEED) % (2 * WIDTH)
+    clouds = self._clouds[int(offset * 2) % 2]
+    for start in (-int(offset), 2 * WIDTH - int(offset)):
+      if start < WIDTH and "clouds" in effects:
+        clouds.draw(x + start, y + 16)
 
-    if p.stars > .02:
-      for i, (stars, rate) in enumerate(zip(self._twinkle, TWINKLE_RATES, strict=True)):
-        stars.draw(x, y, p.stars * (.15 + .85 * (.5 + .5 * math.sin(i * 1.7 + t * rate)) ** 2))
+    if p.stars > .02 and "stars" in effects:
+      shine = p.stars * (.15 + .85 * (.5 + .5 * np.sin(self._twinkle_start + t * self._twinkle_rate)) ** 2)
+      color = np.empty((*self._twinkle.shape[:2], 4), dtype=np.uint8)
+      color[..., :3] = (236, 240, 255)
+      color[..., 3] = (.62 * 255 * shine)[:, None]
+      triangles(self._twinkle + np.array((x, y), dtype=np.float32), color)
       since = t % SHOOTING_STAR_EVERY - 5.
       if 0 < since < SHOOTING_STAR_TIME and p.stars > .5:
         self._shooting_star(x, y, since / SHOOTING_STAR_TIME, int(t // SHOOTING_STAR_EVERY))
@@ -172,10 +215,12 @@ class Scene:
     start = np.array([120 + (number * 173) % 260, 10 + (number * 37) % 30])
     head = start + np.array([190, 46]) * progress
     fade = math.sin(math.pi * progress)
-    for i in range(40):
-      at = head - np.array([190, 46]) * .006 * i
-      size = 2.2 * (1 - i / 48)
-      rl.draw_rectangle_rec(rl.Rectangle(x + at[0], y + at[1], size, size), rgba((255, 255, 255), fade * (1 - i / 40) ** 1.8))
+    i = np.arange(40)
+    at = (head - np.array([190, 46]) * .006 * i[:, None] + (x, y))[:, None]
+    corners = np.array([(0, 0), (0, 1), (1, 0), (1, 0), (0, 1), (1, 1)]) * (2.2 * (1 - i / 48))[:, None, None]
+    color = np.full((40, 6, 4), 255, dtype=np.uint8)
+    color[..., 3] = (255 * fade * (1 - i / 40) ** 1.8)[:, None]
+    triangles(at + corners, color)
 
   def draw_road(self, x: float, y: float, t: float):
     """Center dashes and roadside reflectors sliding past"""
@@ -196,9 +241,7 @@ class Scene:
     column, end = [0, 0, 1, 1, 0, 1], [0, 1, 0, 0, 1, 1]
     corners = np.array([(c + k, e) for k in range(3) for c, e in zip(column, end, strict=True)]).T
     points, color = (np.moveaxis(a[corners[0], corners[1]], 0, 1) for a in (points, color))  # dash, corner
-    rl.cpu.target_raylib()
-    rl.cpu.triangles(np.ascontiguousarray(points.reshape(-1, 2), dtype=np.float32),
-                     np.ascontiguousarray(color).view(np.uint32).reshape(-1), rl.cpu.TRIANGLE_LIST)
+    triangles(points, color)
 
     ahead = NEAR + POST_SPACING - travelled % POST_SPACING
     while ahead < 90 and p.lamps > .3:
@@ -215,6 +258,8 @@ class Scene:
     # the drawing sways a little, as if the car were moving
     sway, bob = 1.1 * math.sin(t * .7) + .5 * math.sin(t * 1.9), .35 * math.sin(t * 5.3)
     glow = (.25 + .75 * self.palette.lamps) * (.93 + .07 * math.sin(t * 1.4)) + bright
-    shape: Car = car(paint, CAR_WIDTH)
-    shape.draw(x + CAR_X + sway + 40 * away, y + CAR_GROUND + bob + 105 * away, min(glow, 1.), size, min(1., arrive * 3),
-               self.palette.car, self.palette.lamps ** 2)
+    key = (paint, self.palette)
+    if key != self._car_key:
+      self._car_key, self._car = key, car(paint, CAR_WIDTH).bake(self.palette.car, self.palette.lamps ** 2)
+    assert self._car is not None
+    self._car.draw(x + CAR_X + sway + 40 * away, y + CAR_GROUND + bob + 105 * away, min(glow, 1.), size, min(1., arrive * 3))

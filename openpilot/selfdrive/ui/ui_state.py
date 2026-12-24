@@ -101,6 +101,7 @@ class UIState:
     self.lead_speed: bool = self.params.get_bool("LeadCarSpeed")
     self.lead_gap: bool = self.params.get_bool("LeadCarGap")
     self.wrx_home: bool = self.params.get_bool("WrxHome")
+    self.wrx_effects: frozenset[str] = self._wrx_effects()
     self.wrx_drive_card: bool = self.params.get_bool("WrxDriveCard")
     self.wrx_color: str = self.params.get("WrxCarColor", return_default=True)
     self.wrx_navigation: bool = self.params.get_bool("WrxNavigation")
@@ -265,6 +266,10 @@ class UIState:
     else:
       self.chestnut_state = ChestnutState.ACTIVE
 
+  def _wrx_effects(self) -> frozenset[str]:
+    names = {"WrxHomeRoad": "road", "WrxHomeStars": "stars", "WrxHomeClouds": "clouds", "WrxHomeCarMotion": "car"}
+    return frozenset(name for param, name in names.items() if self.params.get_bool(param))
+
   def update_params(self) -> None:
     # For slower operations
     # Update longitudinal control state
@@ -288,6 +293,7 @@ class UIState:
     self.lead_speed = self.params.get_bool("LeadCarSpeed")
     self.lead_gap = self.params.get_bool("LeadCarGap")
     self.wrx_home = self.params.get_bool("WrxHome")
+    self.wrx_effects = self._wrx_effects()
     self.wrx_drive_card = self.params.get_bool("WrxDriveCard")
     self.wrx_color = self.params.get("WrxCarColor", return_default=True)
     self.wrx_navigation = self.params.get_bool("WrxNavigation")

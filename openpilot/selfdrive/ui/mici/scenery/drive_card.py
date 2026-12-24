@@ -7,7 +7,7 @@ import raylib_nb as rl
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import _draw_text
 from openpilot.selfdrive.ui.mici.scenery.home import ease
-from openpilot.selfdrive.ui.mici.scenery.layer import Layer, draw_dot, mix, soft_blur
+from openpilot.selfdrive.ui.mici.scenery.layer import Layer, Reveal, draw_dot, mix, soft_blur
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -74,7 +74,7 @@ class Ring:
     self._full = Layer.paint(RING_SIZE, RING_SIZE, [
       (_arc(share * i / steps, min(share * (i + 1) / steps + .004, share), RING_RADIUS, RING_WIDTH), self._color(share * i / steps)) for i in range(steps)])
     y, x = np.mgrid[:RING_SIZE, :RING_SIZE] - (RING_SIZE - 1) / 2
-    self._turn = (np.arctan2(x, -y) / (2 * np.pi)) % 1
+    self._filling = Reveal(self._full, (np.arctan2(x, -y) / (2 * np.pi)) % 1)
 
   @staticmethod
   def _color(turn: float) -> tuple:
@@ -85,7 +85,7 @@ class Ring:
     if fill <= 0 or self._share <= 0:
       return
     if fill < 1:
-      Layer(self._full.pixels * (self._turn < fill * self._share)[..., None]).draw(x, y)
+      self._filling.draw(x, y, fill * self._share)
     else:
       self._full.draw(x, y)
     for turn in (0., fill * self._share):  # round ends
@@ -145,34 +145,32 @@ class LightLine:
     glow = np.clip(soft_blur(wide, (1.15, 3.), (1.9, 9.)), 0, 255)
     glow[..., :3] = np.minimum(glow[..., :3], glow[..., 3:])
     glow *= .8
-    self._full = glow * (1 - core.pixels[..., 3:] / 255.) + core.pixels
-    self.layer = Layer(self._full)
+    self.layer = Layer(glow * (1 - core.pixels[..., 3:] / 255.) + core.pixels)
 
     # how far along the route each pixel is, for drawing it on
-    order = Layer.paint(gui_app.width, height, [(q, (255 * t, 0, 0)) for q, t in zip(_ribbon(points, 9.), self._t, strict=False)]).pixels.astype(np.float32)
+    order = Layer.paint(gui_app.width, height, [(q, (255 * t, 0, 0)) for q, t in zip(_ribbon(points, 9.), self._t, strict=False)], oversample=1).pixels
     near = soft_blur(order[..., [0, 3]], (1., 7.))
-    self._order = near[..., 0] / np.maximum(near[..., 1], 1e-3)
-    self._comet = Layer.glow(_disc(34), WHITE)
+    self._drawing = Reveal(self.layer, near[..., 0] / np.maximum(near[..., 1], 1e-3), .05)
+    self.layer = self.layer.trimmed()
+    self._comet = [Layer.glow(_disc(round(34 * (1 - i / 12))) * (.9 if i == 0 else .32 * (1 - i / 9)), WHITE) for i in range(9)]
 
   def at(self, t: float) -> tuple[float, float]:
     return float(np.interp(t, self._t, self._points[:, 0])), float(np.interp(t, self._t, self._points[:, 1]))
 
   def draw(self, x: float, y: float, progress: float, t: float):
     if progress < 1:
-      shown = np.clip((progress * 1.05 - self._order) / .05, 0, 1)[..., None]
-      Layer(self._full * shown).draw(x, y)
+      self._drawing.draw(x, y, progress)
       head, tail = progress, 0.
     else:
-      self.layer.draw(x, y, .93 + .07 * math.sin(t * 1.7))
+      self.layer.draw(x, y)
       head, tail = (t * .16) % 1.12, 1.
     # a light that runs along the route
-    for i in range(9 if tail else 1):
+    for i, light in enumerate(self._comet if tail else self._comet[:1]):
       at = head - i * .009
       if 0 <= at <= 1:
         px, py = self.at(at)
-        size = 34 * (1 - i / 12)
         edge = min(1., at * 20, (1 - at) * 20) if tail else 1.
-        self._comet.draw(x + px - size / 2, y + py - size / 2, edge * (.9 if i == 0 else .32 * (1 - i / 9)), size, size)
+        light.draw(round(x + px - light.width / 2), round(y + py - light.height / 2), edge)
 
 
 def _disc(size: int) -> np.ndarray:

@@ -1,9 +1,10 @@
 """The 2022 and newer WRX (VB) from behind, drawn from scratch."""
 import functools
+from dataclasses import dataclass
 
 import numpy as np
 
-from openpilot.selfdrive.ui.mici.scenery.layer import Layer, blur, ellipse, mix, smooth
+from openpilot.selfdrive.ui.mici.scenery.layer import Layer, ellipse, mix, smooth, soft_blur
 
 # Subaru's paint names for these cars, as screen colors
 PAINTS = {
@@ -149,7 +150,8 @@ class Car:
     pad = round(46 * self.scale)
     self.pad = pad
     lamps = np.pad(self.lights.pixels[..., 3] / 255, pad)
-    halo = 1.5 * blur(lamps, 5 * self.scale) + 1.5 * blur(lamps, 16 * self.scale)
+    lamps = np.pad(lamps, [(0, n % 2) for n in lamps.shape])
+    halo = soft_blur(lamps[..., None], (1.5, 5 * self.scale), (1.5, 16 * self.scale))[..., 0]
     self.halo = Layer.glow(np.clip(halo, 0, .85), (255, 38, 34))
     y, x = np.mgrid[:round(44 * self.scale), :w + 2 * pad]
     x, y = (x / x.max() - .5) * 2, y / y.max()
@@ -157,34 +159,36 @@ class Car:
     self.pool = Layer.glow(.34 * pools * np.exp(-((y - .22) / .34) ** 2), (255, 40, 34))
     self.shadow = Layer.glow(.72 * np.exp(-(np.abs(x) / .74) ** 6) * np.exp(-((y - .3) / .24) ** 2), (0, 0, 0))
 
-    self._baked: tuple[tuple, Layer, Layer] | None = None
+  def bake(self, shade=(255, 255, 255), pool: float = 1.0) -> 'BakedCar':
+    """Merge the parts. shade darkens the paint at night, pool is the red on the road. Safe in any thread"""
+    p = self.pad
+    ground = round(168 * self.scale)
+    width, road = self.halo.width, ground + p - round(13 * self.scale)
+    height = road + self.pool.height
+    white = (255, 255, 255)
+    solid = Layer.stack(width, height, [(self.shadow, 0, road, 1., white), (self.body, p, p, 1., shade), (self.lights_off, p, p, 1., white)])
+    under = Layer.stack(width, height, [(self.pool, 0, road, pool, white)]).pixels
+    body = Layer.stack(width, height, [(self.body, p, p, 1., white)]).pixels
+    under = Layer(under * (1 - body[..., 3:] / 255.))  # the car hides the road behind it
+    light = Layer.stack(width, height, [(under, 0, 0, 1., white), (self.lights, p, p, 1., white), (self.halo, 0, 0, 1., white)])
+    return BakedCar(width, height, ground + p, solid.trimmed(), light.trimmed())
 
-  def _bake(self, shade, pool: float) -> tuple[Layer, Layer]:
-    """The car, and the light it gives off"""
-    if self._baked is None or self._baked[0] != (shade, pool):
-      p = self.pad
-      width, road = self.halo.width, self.ground + p - round(13 * self.scale)
-      height = road + self.pool.height
-      white = (255, 255, 255)
-      solid = Layer.stack(width, height, [(self.shadow, 0, road, 1., white), (self.body, p, p, 1., shade), (self.lights_off, p, p, 1., white)])
-      light = Layer.stack(width, height, [(self.pool, 0, road, pool, white)])
-      body = Layer.stack(width, height, [(self.body, p, p, 1., white)])
-      under = light.pixels * (1 - body.pixels[..., 3:] / 255.)  # the car hides the road behind it
-      light = Layer.stack(width, height, [(Layer(under), 0, 0, 1., white), (self.lights, p, p, 1., white), (self.halo, 0, 0, 1., white)])
-      self._baked = ((shade, pool), solid, light)
-    return self._baked[1:]
 
-  @property
-  def ground(self) -> int:
-    """Where the tires touch, in rows from the top of the body"""
-    return round(168 * self.scale)
+@dataclass(frozen=True)
+class BakedCar:
+  width: int
+  height: int
+  ground: int  # where the tires touch, in rows from the top
+  solid: Layer
+  light: Layer  # what the car gives off
 
-  def draw(self, x: float, ground: float, glow: float = 1.0, size: float = 1.0, alpha: float = 1.0, shade=(255, 255, 255), pool: float = 1.0):
-    """x is the middle of the car and ground is where the tires touch. shade darkens the paint at night, pool is the red on the road"""
-    solid, light = self._bake(shade, pool)
-    left, top = x - solid.width / 2 * size, ground - (self.ground + self.pad) * size
-    solid.draw(left, top, alpha, solid.width * size, solid.height * size)
-    light.draw(left, top, alpha * min(1., glow), light.width * size, light.height * size)
+  def draw(self, x: float, ground: float, glow: float = 1.0, size: float = 1.0, alpha: float = 1.0):
+    """x is the middle of the car and ground is where the tires touch"""
+    left, top = x - self.width / 2 * size, ground - self.ground * size
+    if size == 1:
+      left, top = round(left), round(top)  # whole pixels are sharper, and faster to draw
+    for layer, strength in ((self.solid, alpha), (self.light, alpha * min(1., glow))):
+      layer.draw(left, top, strength, layer.width * size, layer.height * size)
 
 
 @functools.lru_cache(maxsize=2)
