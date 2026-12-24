@@ -3,7 +3,7 @@ from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
-from opendbc.car.subaru.values import CAR as SUBARU, wrx_shift_in_progress
+from opendbc.car.subaru.values import wrx_driveline_decoded, wrx_shift_in_progress
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -17,6 +17,7 @@ NetworkLocation = structs.CarParams.NetworkLocation
 class CarEvents:
   def __init__(self, CP: structs.CarParams):
     self.CP = CP
+    self.wrx_driveline = wrx_driveline_decoded(CP)
 
     self.steering_unpressed = 0
     self.low_speed_alert = False
@@ -57,7 +58,7 @@ class CarEvents:
       if self.CP.minEnableSpeed > 0 and CS.vEgo < 0.001:
         events.add(EventName.manualRestart)
 
-    elif self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024:
+    elif self.wrx_driveline:
       # End immediately if the interface loses forward confirmation or the
       # clutch interval expires, even if EyeSight still reports cruise on.
       if CS.cruiseState.enabled and CS.blockPcmEnable:
@@ -114,7 +115,7 @@ class CarEvents:
       events.add(EventName.doorOpen)
     if CS.seatbeltUnlatched:
       events.add(EventName.seatbeltNotLatched)
-    shifting = self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024 and wrx_shift_in_progress(CS)
+    shifting = self.wrx_driveline and wrx_shift_in_progress(CS)
     if not shifting and CS.gearShifter != GearShifter.drive and CS.gearShifter not in CI.DRIVABLE_GEARS:
       events.add(EventName.wrongGear)
     if CS.gearShifter == GearShifter.reverse:

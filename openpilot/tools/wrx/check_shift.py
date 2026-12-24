@@ -2,6 +2,7 @@
 import unittest
 
 from opendbc.car import structs
+from opendbc.car.subaru.values import CAR
 from opendbc.car.subaru.wrx_mads import Restart, WrxContinuityInterface, WrxTouchInterface
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
@@ -538,6 +539,14 @@ class TestTouch(ShiftHarness):
     self.assertTrue(all(self.touch(86)))
     clutch = {"Cruise_Status": {"WRX_Gear_Indicator": 4, "Clutch_Depressed": 1}}
     self.assertFalse(any(self.touch(86, clutch)))
+
+
+class TestTouch2026(TestTouch):
+  platform = CAR.SUBARU_WRX_2026
+
+
+class TestTouchShift2026(TestTouchShift):
+  platform = CAR.SUBARU_WRX_2026
 
 
 if __name__ == "__main__":

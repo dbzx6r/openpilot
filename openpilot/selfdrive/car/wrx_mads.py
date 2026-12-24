@@ -57,7 +57,7 @@ def wrx_mads_configured(ci, params):
 
 def configure_wrx_mads(ci, params) -> type[WrxMadsInterface] | None:
   # Only card may select a profile, once per ignition after firmware identification.
-  # Param 9 is shared with other cars. wrx_main_switch requires the exact 2024 6MT.
+  # Param 9 is shared with other cars. wrx_main_switch requires an exact 2024 or 2026 6MT.
   cp = ci.CP
   if (getattr(ci, 'wrx_main_switch', None) is None or ci.CC is None or cp.passive or cp.dashcamOnly or
       cp.alternativeExperience != 0 or len(cp.safetyConfigs) != 1 or cp.safetyConfigs[0].safetyModel != SafetyModel.subaru or

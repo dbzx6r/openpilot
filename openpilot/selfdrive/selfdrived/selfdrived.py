@@ -7,7 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.subaru.values import CAR as SUBARU, WRX_CARS
+from opendbc.car.subaru.values import WRX_CARS, wrx_driveline_decoded
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -78,7 +78,7 @@ class SelfdriveD:
     self.big_model_ready_t = 0.
 
     # Setup sockets
-    wrx_mads = (self.CP.carFingerprint == SUBARU.SUBARU_WRX_2024 and
+    wrx_mads = (wrx_driveline_decoded(self.CP) and
                 self.CP.transmissionType == car.CarParams.TransmissionType.manual and not self.CP.passive and not self.CP.dashcamOnly)
     self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'] + (['selfdriveStateSP'] if wrx_mads else []))
 

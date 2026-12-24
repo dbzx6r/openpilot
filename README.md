@@ -1,18 +1,46 @@
-## WRX development branch for comma four
+## openpilot with MADS for the manual Subaru WRX (comma four)
 
-The [experimental WRX MADS integration](openpilot/tools/wrx/README.md) uses [sunnypilot](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208/openpilot/sunnypilot/mads). The ordinary branch build retains ACC-only steering. An isolated development build connects independent Panda permission to the WRX controller. It defaults off and has no vehicle validation. [License](openpilot/selfdrive/selfdrived/mads/LICENSE.md)
+This fork adds sunnypilot's Modular Assistive Driving System (MADS) to openpilot v1.0 for the 6-speed manual WRX. With MADS on, openpilot can keep steering without adaptive cruise set and while you brake. The factory EyeSight system still controls speed. This is experimental software and is not affiliated with comma or sunnypilot. Keep your hands on the wheel and be ready to take over.
+
+### Supported cars
+
+| Car | Recognized by firmware | MADS software | Driven on the car |
+| --- | --- | --- | --- |
+| 2024 WRX 6MT | yes | yes | yes, on earlier revisions of this branch |
+| 2026 WRX tS 6MT | yes | yes | **no, never tested on a 2026** |
+
+- The camera and ABS firmware must exactly match a known car. If the engine computer replies, it must match too. Other firmware and automatic cars stay in dashcam mode.
+- The 2026 uses the clutch, neutral, gear, direction and cruise switch signals recorded on a 2024. No 2026 recording confirms them. If a signal is missing or reads as an unknown value, MADS does not steer. A signal that means something different on the 2026 would not be caught that way. Try it first with the car parked and the engine running, and check that the gear and clutch are read correctly before driving.
+- With MADS off, the 2026 keeps [TPNxl's original behavior](https://github.com/TPNxl/opendbc/commit/8177c7bd35e26954af35752d9642f1ef734124f6), which assumes a forward gear while EyeSight cruise is active.
+
+### Install and turn on
+
+MADS is part of every build of this fork. There is no separate build or setup command. The first boot compiles the software and updates the Panda firmware inside the comma four.
+
+1. On the comma four, install custom software from `installer.comma.ai/dbzx6r/<branch>`, using a branch below.
+2. Park the car, turn the ignition off and open **Settings > Driving**.
+3. Turn on **WRX MADS**. It starts off and takes effect at the next ignition.
+4. Turn on cruise main to start a MADS session. Turn cruise main off to end it.
+
+| Branch | Purpose |
+| --- | --- |
+| `wrx-mads-dev` | Newest changes. Passes the software checks. May not have been driven. |
+| `wrx-mads` | Staging. Changes that are being driven on the 2024. |
+
+### Limits
+
+- MADS starts at 10 mph or faster. It can hold steering in gear down to 3 mph. Steering with adaptive cruise starts at 20 mph and drops out below 16 mph.
+- Steering pauses during parts of a shift, in neutral, in reverse and when you turn the wheel. A light touch shorter than 0.1 seconds does not interrupt it.
+- openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it yourself with the brake or the cruise switch.
+
+[How it works and how to test it](openpilot/tools/wrx/README.md) · [Fault investigation](WRX_VALIDATION.md)
+
+### Sources and license
+
+Based on [openpilot v1.0](https://github.com/commaai/openpilot/tree/8773a6b3f7a92479638e2e97829a10d067f61e27) with AGNOS 20.8, on TPNxl's manual WRX work and on [sunnypilot's MADS](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208/openpilot/sunnypilot/mads). The matching [Panda](https://github.com/dbzx6r/panda) and [opendbc](https://github.com/dbzx6r/opendbc) revisions are pinned as submodules.
 
 This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
-This software is licensed under a custom license requiring permission for use.
-
-Based on the [openpilot v1.0 source](https://github.com/commaai/openpilot/tree/8773a6b3f7a92479638e2e97829a10d067f61e27) used by release-mici, with AGNOS 20.8. The launcher, updater and model dependencies come from v1.0. Panda includes the separate MADS heartbeat and permission flags. This fork builds from source on first boot.
-
-The Subaru changes adapt [TPNxl's manual WRX work](https://github.com/TPNxl/opendbc/commit/8177c7bd35e26954af35752d9642f1ef734124f6) to the v1.0 vehicle and safety APIs. Only the recorded 2024 6MT and donor 2026 tS 6MT firmware sets are recognized. There is no forced fingerprint. Neither profile has verified steering on this build.
-
-- Both manual profiles require matching EyeSight camera and ABS firmware. The engine query can time out on bus 1. If the engine replies, its firmware must also match. Transmission ECU or gear-message evidence keeps the profile passive.
-- Factory EyeSight controls speed. Ordinary lateral control depends on engaged adaptive cruise and the development Panda angle checks. Only the 2024 6MT can select independent authorization in the matched development build. Release mode stays passive.
-- The 2026 profile retains the donor's assumption of a forward gear. The 2024 profile uses the same cruise signal and withdraws its forward assumption on clutch, neutral, brake, cruise fault or stale input. A new cruise engagement is required after a shift. Entry requires at least 20 mph and control drops out below 16 mph.
-- Neither profile measures direction independently. The 2024 uses the donor's vehicle geometry. Hardware verification of the CAN fault, steering, relay isolation and disengagement is still required before active testing.
+This software is licensed under a custom license requiring permission for use. [License](openpilot/selfdrive/selfdrived/mads/LICENSE.md)
 
 <div align="center" style="text-align: center;">
 

@@ -1,4 +1,5 @@
 """Exercise the WRX controller and compiled Panda safety together, without a CAN device."""
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,9 @@ def packet(frame):
 
 class WrxMadsHarness(unittest.TestCase):
   mads_interface = WrxMadsInterface
+  platform = PLATFORM
+  target = 1.0
+  wheel = staticmethod(lambda tick: 0.0)
 
   def safety_library(self):
     return libsafety_py.libsafety
@@ -41,8 +45,8 @@ class WrxMadsHarness(unittest.TestCase):
 
   def start_vehicle(self, mode, experience):
     fw = [structs.CarParams.CarFw(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
-          for (ecu, addr, _), versions in FW_VERSIONS[PLATFORM].items()]
-    cp = CarInterface.get_params(PLATFORM, gen_empty_fingerprint(), fw, False, False, False)
+          for (ecu, addr, _), versions in FW_VERSIONS[self.platform].items()]
+    cp = CarInterface.get_params(self.platform, gen_empty_fingerprint(), fw, False, False, False)
     cp.carFw, cp.fingerprintSource = fw, "fw"
     cp.alternativeExperience = experience
     if mode is not None:
@@ -61,6 +65,8 @@ class WrxMadsHarness(unittest.TestCase):
       self.assertEqual(experience, 0)
     self.mads = mode is not None
     self.tick = 0
+    self.sent = []
+    self.dropped = set()
 
   def session(self, cs, event):
     print(json.dumps(event), file=self.native.stdin, flush=True)
@@ -71,7 +77,7 @@ class WrxMadsHarness(unittest.TestCase):
     if self.mads and cc.latActive and not cc.enabled:
       cc.wrxMadsMonoTime = self.now
     # Known test stimulus. Standby logs do not contain a model steering target.
-    cc.actuators.steeringAngleDeg = 1.0 if cc.latActive else cs.steeringAngleDeg
+    cc.actuators.steeringAngleDeg = self.target if cc.latActive else cs.steeringAngleDeg
     return cc
 
   def cycle(self, main, acc=False, pulse=False, *, brake=False, gas=False, cancel=False, extra=None, heartbeat=True,
@@ -92,6 +98,7 @@ class WrxMadsHarness(unittest.TestCase):
       fields.setdefault(name, {}).update(values)
     specs = [(st.name, p.bus) for p in self.ci.can_parsers.values() for st in p.message_states.values()]
     specs += [("WRX_Cruise_Status", 1), ("ES_LKAS_ANGLE", 2)]
+    specs = [(name, bus) for name, bus in specs if name not in self.dropped]
     if skip_cruise:
       specs = [(name, bus) for name, bus in specs if name not in self.ci.switch.MESSAGES]
     requests = []
@@ -100,6 +107,8 @@ class WrxMadsHarness(unittest.TestCase):
     for _ in range(5):
       self.now = (self.tick + 1) * 10_000_000
       self.lib.set_timer(self.now // 1000)
+      if "Steering_2" not in (extra or {}):
+        fields["Steering_2"] = {"Steering_Angle": self.wheel(self.tick)}
       frames = [self.pack(name, bus, fields.get(name, {})) for name, bus in specs
                 if self.tick % periods.get(name, 5) == (camera_phase if name == "ES_LKAS_ANGLE" else 0)]
       for f in frames:
@@ -133,6 +142,8 @@ class WrxMadsHarness(unittest.TestCase):
       if angles:
         self.angle = angles[0]
         requests.append(bool(self.angle[1][1] & 16))
+        raw = int.from_bytes(self.angle[1][5:8], 'little') & 0x1FFFF
+        self.sent.append((requests[-1], ((raw ^ 0x10000) - 0x10000) * -0.01))
       if self.tick % 100 == 0:
         self.lib.safety_tick()
         self.lib.safety_heartbeat_check()
@@ -159,6 +170,69 @@ class WrxMadsHarness(unittest.TestCase):
 
 
 class TestWrxMads(WrxMadsHarness):
+  def first_steps(self):
+    # Changes from the wheel angle over the most recent run of requests.
+    start = max(i for i, (active, _) in enumerate(self.sent) if not active) + 1
+    angles = [self.sent[start - 1][1]] + [angle for _, angle in self.sent[start:]]
+    return [b - a for a, b in pairwise(angles)]
+
+  def test_start_and_resume_ramp_in(self):
+    # The rack answers about 80 ms late. A command that is already far ahead
+    # then snaps the wheel, which reads as a driver override (route 2e, 15:50:50).
+    for target in (10.0, -10.0):
+      with self.subTest(target=target):
+        self.target = target
+        self.engage(1)
+        for resume in (False, True):
+          if resume:
+            self.assertFalse(any(self.cycle(True, brake=True)))
+          for _ in range(3):
+            self.cycle(True)
+          steps = [step * (1 if target > 0 else -1) for step in self.first_steps()]
+          self.assertGreaterEqual(len(steps), 7)
+          self.assertTrue(all(0.05 < step < 0.111 for step in steps[:5]), steps)
+          self.assertTrue(0.1 < steps[5] < 0.161 and steps[5] < steps[6] < 0.211, steps)
+
+  def test_start_follows_a_turning_wheel(self):
+    # The wheel can still be unwinding when the driver lets go (route 21, 18:11:56).
+    slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 36)}
+    for sign in (1, -1):
+      with self.subTest(sign=sign):
+        self.target = 1.0
+        self.wheel = lambda tick: 0.0
+        self.engage(1)
+        self.target, start = 0.0, self.tick
+        self.wheel = lambda tick, start=start, sign=sign: sign * max(0.0, 20.0 - 0.5 * (tick - start))
+        self.assertFalse(any(self.cycle(True, brake=True, extra=slow)))
+        while abs(self.wheel(self.tick)) > 5:
+          first = self.tick + self.tick % 2
+          for i, (request, angle) in enumerate(self.sent[-len(self.cycle(True, extra=slow)):]):
+            self.assertTrue(request)
+            # Never more than the step beyond the wheel, never holding it back.
+            lead = sign * (self.wheel(first + 2 * i) - angle)
+            self.assertTrue(-0.02 <= lead <= 1.0, (lead, i))
+
+  def test_ramp_ends_and_reaches_the_target(self):
+    self.target = 5.0
+    self.engage()
+    for _ in range(12):
+      self.assertTrue(all(self.cycle(True)))
+    self.assertAlmostEqual(self.sent[-1][1], 5.0, delta=0.02)
+
+  def test_acc_start_does_not_ramp(self):
+    results = []
+    for mode in (None, 2):
+      self.target = 10.0
+      self.engage(mode)
+      # Braking ends the independent session in mode 2. Only ACC steers next.
+      self.assertFalse(any(self.cycle(True, brake=True)))
+      self.assertFalse(any(self.cycle(True)))
+      for _ in range(4):
+        self.assertTrue(all(self.cycle(True, acc=True)))
+      results.append(self.first_steps()[:5])
+    self.assertGreater(min(results[0]), 0.15)
+    self.assertEqual(results[0], results[1])
+
   def test_pedals(self):
     for mode in (0, 1, 2):
       with self.subTest(mode=mode):
@@ -679,6 +753,29 @@ class TestWrxMads(WrxMadsHarness):
         self.assertFalse(any(self.cycle(False)))
         self.assertFalse(self.lib.get_controls_allowed_lateral())
         self.assertFalse(self.intent["lat_active"])
+
+
+class TestWrxMads2026(TestWrxMads):
+  """Assumes the 2024's signals. No 2026 recording confirms them."""
+  platform = CAR.SUBARU_WRX_2026
+
+  def test_missing_or_unknown_signals_never_steer(self):
+    # Fail closed if the 2026 lacks a signal or encodes it differently.
+    for name in ("WRX_Direction", "Cruise_Status", "WRX_Cruise_Status", "BodyInfo", "ES_DashStatus"):
+      with self.subTest(missing=name):
+        self.start()
+        self.dropped = {name}
+        for main in (False, False, False, False, True, True, True, True):
+          self.assertFalse(any(self.cycle(main, pulse=main and self.tick < 25)))
+        self.assertFalse(self.lib.get_controls_allowed_lateral())
+        self.assertFalse(self.lib.safety_controls_allowed_mads())
+    for extra in ({"Cruise_Status": {"WRX_Gear_Indicator": 0}}, {"Cruise_Status": {"WRX_Gear_Indicator": 7}},
+                  {"WRX_Direction": {f"State_{i}": 0 for i in range(1, 5)}}, {"WRX_Direction": {"State_1": 3}},
+                  {"BodyInfo": {"WRX_Reverse": 1}}, {"Throttle": {"Neutral": 1}}, {"Cruise_Status": {"Clutch_Depressed": 1}}):
+      with self.subTest(extra=extra):
+        self.start()
+        for main in (False, False, False, False, True, True, True, True):
+          self.assertFalse(any(self.cycle(main, pulse=main and self.tick < 25, extra=extra)))
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ All three startups had a stored interruptRateCan2 fault and rising bus 1 error c
 
 ## Control behavior under review
 
-Manual WRXs leave ES_Distance to EyeSight. Panda rejects the packet in angle mode. The driver must cancel factory cruise manually. **Cruise can remain active and resume acceleration after a shift even though steering assist has stopped.** The app warns when it is disabled while EyeSight reports active cruise. The 2024 profile preserves an existing engagement for a clutch interval shorter than three seconds with continuous ACC, positive forward evidence, valid messages and no brake or fault. The recorded shift lasted 1.65 s, including 0.15 s in neutral. Three seconds is an engineering cutoff for testing. The 2026 retains its donor gear logic.
+Manual WRXs leave ES_Distance to EyeSight. Panda rejects the packet in angle mode. The driver must cancel factory cruise manually. **Cruise can remain active and resume acceleration after a shift even though steering assist has stopped.** The app warns when it is disabled while EyeSight reports active cruise. The 2024 profile preserves an existing engagement for a clutch interval shorter than three seconds with continuous ACC, positive forward evidence, valid messages and no brake or fault. The recorded shift lasted 1.65 s, including 0.15 s in neutral. Three seconds is an engineering cutoff for testing. The 2026 retains its donor gear logic unless WRX MADS is on. With MADS on it uses the same rules as the 2024.
 
 ## Double-clutch downshifts on the 2024 manual
 
@@ -28,4 +28,4 @@ The neutral and clutch observations remain visible. **Steering requests pause du
 
 An offline replay of 36 consecutive segments compared 215,100 valid vehicle states. Engagement blocking differed only in the two recorded interrupted shifts. Both lasted less than two seconds. Nine ACC starts and nine stops remained in the event replay. A separate controller and host Panda test used the measured angle as a synthetic target where the recorded controller had already stopped. All seven steering frames in the two gaps were inactive. No simulated continuation command was rejected. This exercise cannot predict the actual model target, rack response or driver input after a change in assistance.
 
-Before any driving evaluation use a bench with EyeSight, EPS and the harness. Confirm no 0x221 injection, verify the warning on denied engagement and disengagement, confirm physical brake and cancel behavior, and verify fault handling with stale or missing messages. Check the 2026 separately. These observations cover only one 2024 manual.
+Before any driving evaluation use a bench with EyeSight, EPS and the harness. Confirm no 0x221 injection, verify the warning on denied engagement and disengagement, confirm physical brake and cancel behavior, and verify fault handling with stale or missing messages. Check the 2026 separately. These observations cover only one 2024 manual. No 2026 recording has been examined.

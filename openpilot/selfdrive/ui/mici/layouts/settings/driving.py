@@ -47,7 +47,7 @@ class DrivingLayoutMici(NavScroller):
 
     if wrx_mads_build():
       wrx_mads = BigParamControl("WRX MADS", "WrxMads",
-                                 description="Experimental 2024 WRX manual. Takes effect next ignition.\n" +
+                                 description="Experimental for the 2024 and 2026 WRX manual. Not yet tested on a 2026. Takes effect next ignition.\n" +
                                              "Steering can stay on without set cruise and while braking. Use cruise main to turn it off.")
       wrx_mads.set_enabled(ui_state.is_offroad)
       self._scroller.add_widgets([wrx_mads])

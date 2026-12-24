@@ -88,18 +88,7 @@ function launch {
   # start manager
   cd openpilot/system/manager
   if [ ! -f "$DIR/prebuilt" ]; then
-    # The updater cleans untracked files even when it reinstalls the same
-    # commit. Keep the development choice local to this checkout and pin
-    # it to both the recorded and the actual Panda revision.
-    local wrx_panda
-    wrx_panda="$(git -C "$DIR" config --local --get wrx.madsPandaRevision)"
-    if [[ "$wrx_panda" =~ ^[0-9a-f]{40}$ ]] &&
-       [ "$wrx_panda" = "$(git -C "$DIR" rev-parse HEAD:panda)" ] &&
-       [ "$wrx_panda" = "$(git -C "$DIR/panda" rev-parse HEAD)" ]; then
-      WRX_MADS_BUILD=1 ./build.py
-    else
-      ./build.py
-    fi
+    ./build.py
   fi
   ./manager.py
 

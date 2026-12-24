@@ -228,7 +228,7 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
 
 void log_wrx_tx(cereal::PeripheralState::Builder &ps, const health_t &health,
                 const std::function<std::optional<WrxTxStats>(bool factory)> &read_stats) {
-  // Only the independent 2024 WRX development profiles have dedicated buffers.
+  // Only the independent WRX manual development profiles have dedicated buffers.
   if (ps.getPandaType() != cereal::PandaState::PandaType::CUATRO ||
       health.safety_mode_pkt != static_cast<uint8_t>(cereal::CarParams::SafetyModel::SUBARU) ||
       (health.safety_param_pkt != 0x109U && health.safety_param_pkt != 0x209U)) {

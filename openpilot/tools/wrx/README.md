@@ -1,54 +1,58 @@
-# WRX stock steering reference
+# MADS on the manual WRX
 
-This development branch starts at openpilot `d1f8aec` and opendbc `86f3731`.
-It keeps the stock angle sender, manual ACC shift logic, driver monitoring
-and `sendcan`. The matching Panda and opendbc revisions are pinned by this
-repository. Normal builds keep the ACC requirement. The hardware behavior of
-the independent policy is unverified. There is no live MADS release.
+This branch started from openpilot `d1f8aec` and opendbc `86f3731`. It keeps
+the stock angle sender, manual ACC shift logic, driver monitoring and
+`sendcan`. The matching Panda and opendbc revisions are pinned by this
+repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
-## Comma four development build
+## Build and selection
 
-The local development build uses the standard `panda_h7` application, bootstub,
-signing step and updater. Only an explicit build with `WRX_MADS_BUILD=1`
-selects the independent policy. The release build rejects that option.
-The development application version ends in `-C5-DEBUG-WRX-MADS`.
-With WRX MADS enabled, the host selects the shift policy that matches
-the firmware. C2 retains its 16 mph shift threshold. C3 lowers it to
-10 mph during clutch-down. C4 also handles delayed gear reports and
-a short neutral pause during a double clutch. C5 adds the brief touch
-below. The body application
-and bootstubs retain their normal configuration. The development app
-reserves two TX slots and sets up the timer even when the switch is off.
+Every source build includes MADS, whether it comes from the launcher, the
+updater or `scons`. There is no build switch and no setting local to the
+checkout. The application version ends in `-C5-DEBUG-WRX-MADS`. A Panda
+image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
+stock ACC steering. The body application and bootstubs are unchanged. The
+Panda application reserves two TX slots and sets up the timer even when
+the switch is off.
 
-On a comma four with that build, Driving settings exposes **WRX MADS**
-while offroad. The persistent switch defaults off. A saved `Mads` setting
-from a different fork has no effect. The selection takes effect when
-`card` starts next time. It requires ordinary openpilot to be enabled and
-an exact, non-passive 2024 WRX manual firmware match. Steering can remain
-active under braking in mode 0. The UI treats a paused or overridden
-lateral session as engaged for restart protection.
+The host selects the shift policy that matches the firmware. C2 used a
+16 mph shift threshold. C3 lowered it to 10 mph during clutch-down. C4 added
+delayed gear reports and a short neutral pause during a double clutch. C5
+added the brief touch below. Only C5 is built from this revision.
 
-The local version and application are build identifiers. The usual
-`pandad` signature check, Panda configuration and live permission checks
-remain in force. The UI cannot grant permission. A normal build or an
-off switch leaves the stock Subaru parameter at 9 and sends no MADS
-heartbeat bit. A preselected independent profile is rejected at startup.
+On a comma four, Driving settings shows **WRX MADS** while offroad. The
+persistent switch defaults off. A saved `Mads` setting from a different
+fork has no effect. The selection takes effect when `card` starts next time.
+It requires ordinary openpilot to be enabled and an exact, non-passive 2024
+or 2026 WRX manual firmware match. Steering can remain active under braking
+in mode 0. The UI treats a paused or overridden lateral session as engaged
+for restart protection.
 
-### Checking an existing development update
+The version and application are build identifiers. The usual `pandad`
+signature check, Panda configuration and live permission checks remain in
+force. The UI cannot grant permission. With the switch off, the Subaru
+parameter stays at 9 and no MADS heartbeat bit is sent. A preselected
+independent profile is rejected at startup.
 
-The updater copies the installed checkout's local Panda selection. If the
-new commit changes Panda, the launcher sees the old pin and builds without
-WRX MADS. `check_update.py` checks the installed and finalized copies against
-three reviewed commit IDs (host, Panda, opendbc). By default it only reports
-whether the launcher's build selection matches. It also checks for modified
-sources and an overlay the launcher would skip.
+### 2026 WRX tS
 
-The explicit `--stage-pin` option requires exclusive access to the updater
-lock. It can carry an existing local selection to the reviewed Panda in
-the finalized copy only. It leaves the installed checkout, rollback pin,
-MADS switch and boot markers alone. It never builds, flashes or reboots.
-This check covers source selection only. It cannot establish physical
-steering behavior or enable the replay profile.
+The 2026 uses the same Panda profiles as the 2024. `wrx_driveline_decoded`
+selects the 2024 decoding of clutch, neutral, gear, direction and the cruise
+switch once the independent profile is active. With the switch off, the 2026
+keeps its ordinary cruise steering, which reports a forward gear.
+
+**The 2026 signals are an assumption.** The donor work supplies firmware
+versions and ordinary steering. It has no decoding of the clutch, gear,
+direction or cruise switch. The tests confirm that missing signals and unknown
+values never start steering. They cannot detect a 2026 signal that uses the
+same values with a different meaning. The Panda receive checks also apply
+to ACC steering in this profile. A missing message stops both.
+
+Before driving a 2026, record a stationary session with the engine running
+and MADS on. Check `Clutch_Depressed`, `Neutral`, `WRX_Gear_Indicator`,
+`WRX_Reverse` and the main switch pulse against what the driver did. Check
+`WRX_Direction` and the first gear reports at walking speed before any
+steering above 10 mph.
 
 ## MADS heartbeat and permission reporting
 
@@ -68,8 +72,8 @@ in sunnypilot. `controlsAllowedLongitudinal` and the stock `controlsAllowed`
 report only ordinary permission. Individual commands still pass through
 the TX checks.
 
-On the 2024 manual WRX, `selfdrived` now publishes `selfdriveStateSP`
-at 100 Hz. The [state machine](../../selfdrive/selfdrived/mads/) is adapted
+On the 2024 manual WRX and on the 2026 with MADS on, `selfdrived`
+publishes `selfdriveStateSP` at 100 Hz. The [state machine](../../selfdrive/selfdrived/mads/) is adapted
 from [sunnypilot 5e47de5](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208/openpilot/sunnypilot/mads).
 It keeps its events and timer separate from stock alerts. A hard disable
 wins over a simultaneous pause. A brake held at entry respects the selected
@@ -313,8 +317,8 @@ Only Cuatro with the matching Subaru angle profile can configure independent
 permission. The test profiles distinguish the BSD input set (`0x109`) and
 the version without BSD (`0x209`). Both safety copies must agree before
 configuration. Existing MADS brake policies, heartbeat, input validation
-and per-command checks still apply. Ordinary Panda builds fall back to
-SILENT on either marked profile. Stock WRX discovery keeps parameter 9.
+and per-command checks still apply. A Panda image built without
+MADS falls back to SILENT on either marked profile. Stock WRX discovery keeps parameter 9.
 
 The validation target reserves two dedicated transmit buffers, one per
 steering source. It removes two elements from the receive FIFO to fit in
@@ -495,7 +499,7 @@ samples where both reads failed. A missing pair cannot prove zero transmissions.
 
 ### Command age and cruise changes
 
-Only the independent development profile uses SPI endpoint `0x83` for
+Only the independent profile uses SPI endpoint `0x83` for
 active host angles, including during ACC. Inactive requests, ordinary
 profile 9 and other messages keep their existing path. An active untagged
 angle is refused by the independent profile. The vehicle CAN format and
@@ -599,6 +603,23 @@ validation target. It leaves the on-device vehicle profile unchanged.
 The tests use synthetic CAN, a one-degree target, in-memory settings and
 explicit heartbeat states. The baseline interface inhibits shifts.
 The combined development tests cover eligible clutch-down continuation.
+
+## Gentler start
+
+The steering rack answers a new request about 80 ms late. The stock start
+let the command move well ahead of the wheel in that time. The rack then
+moved the wheel sharply. In 5 of 14 overrides on two recorded 2024 drives,
+the wheel's own inertia read as a driver override and stopped the start that
+had caused it.
+
+An independent start or resume now moves the command by at most 0.1° for each of
+the first five steering commands. The allowed step then grows by 0.05°
+for each command until the usual limits apply. The first command starts
+from the measured wheel angle. While the wheel is still turning, for example
+after the driver lets go in a corner, the command may follow it at any speed
+the usual limits allow. ACC steering keeps the stock start. The Panda limits are unchanged. The step sizes are engineering choices
+based on 46 recorded starts on one 2024 WRX. They have been checked in
+software only.
 
 ## Driver override in the PC test
 

@@ -17,6 +17,8 @@ from openpilot.selfdrive.car import card, wrx_mads
 
 
 class TestWrxStartup(unittest.TestCase):
+  model = CAR.SUBARU_WRX_2024
+
   def setUp(self):
     self.settings = {"OpenpilotEnabledToggle": True, "WrxMads": True, "MadsSteeringMode": 0}
     self.params = SimpleNamespace(get_bool=lambda k: self.settings.get(k, False), get=lambda k, **kw: self.settings.get(k),
@@ -35,7 +37,7 @@ class TestWrxStartup(unittest.TestCase):
       self.enterContext(patch.object(messaging, sock))
 
   def stock(self, bsd=False):
-    model = CAR.SUBARU_WRX_2024
+    model = self.model
     fw = [car.CarParams.CarFw.new_message(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
           for (ecu, addr, _), versions in FW_VERSIONS[model].items()]
     fp = gen_empty_fingerprint()
@@ -122,3 +124,21 @@ class TestWrxStartup(unittest.TestCase):
       self.start(cp, (0, 0))
     self.settings["OpenpilotEnabledToggle"] = False
     self.start(self.stock(), (0, 0))
+
+
+class TestWrx2026Startup(TestWrxStartup):
+  """The 2026 tS selects the same profiles, only with the opt-in and matching firmware."""
+  model = CAR.SUBARU_WRX_2026
+
+  def test_driveline_signals_only_apply_to_the_independent_profile(self):
+    for enabled in (True, False):
+      self.settings["WrxMads"] = enabled
+      ci = self.start(self.stock(), (0x209, 1024) if enabled else (9, 0))
+      for part in (ci, ci.CS, ci.CC):
+        self.assertEqual(part.wrx_driveline, enabled)
+
+  def test_other_firmware_is_not_recognized(self):
+    donor = FW_VERSIONS[CAR.SUBARU_WRX_2024]
+    fw = [car.CarParams.CarFw.new_message(brand="subaru", ecu=ecu, address=addr, fwVersion=versions[0])
+          for (ecu, addr, _), versions in donor.items()]
+    self.assertTrue(CarInterface.get_params(self.model, gen_empty_fingerprint(), fw, False, False, False).dashcamOnly)
