@@ -18,14 +18,29 @@ This fork adds sunnypilot's Modular Assistive Driving System (MADS) to openpilot
 MADS is part of every build of this fork. There is no separate build or setup command. The first boot compiles the software and updates the Panda firmware inside the comma four.
 
 1. On the comma four, install custom software from `installer.comma.ai/dbzx6r/<branch>`, using a branch below.
-2. Park the car, turn the ignition off and open **Settings > Driving**.
-3. Turn on **WRX MADS**. It starts off and takes effect at the next ignition.
+2. Park the car, turn the ignition off and open **Settings > Driving > sunnypilot**.
+3. Turn on **MADS**. It starts off and takes effect at the next ignition.
 4. Turn on cruise main to start a MADS session. Turn cruise main off to end it.
 
 | Branch | Purpose |
 | --- | --- |
 | `wrx-mads-dev` | Newest changes. Passes the software checks. May not have been driven. |
 | `wrx-mads` | Staging. Changes that are being driven on the 2024. |
+
+### Driving menus
+
+**Settings > Driving** has two menus. **sunnypilot** holds features adapted from sunnypilot. **wrxPilot** holds features made for this fork. Everything in the sunnypilot menu starts off.
+
+| sunnypilot setting | What it does |
+| --- | --- |
+| MADS | Steering that stays on without set cruise and while braking. |
+| Pause when signaling | Releases the wheel while one turn signal is on below 10, 15 or 20 mph. Hazard lights do not count. |
+| Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. |
+| Lead car alert | Chimes when you are stopped and the car ahead drives away. |
+| Blind spot display | Shows the car's own blind spot detections on the driving screen. |
+| Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. |
+
+These settings work together. Lane changes need 20 mph, so a signal pause cannot start during one. After a pause, MADS follows its normal rules, so while rolling it needs 10 mph to steer again.
 
 ### Limits
 

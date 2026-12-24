@@ -7,6 +7,7 @@ import wave
 from openpilot.cereal import log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.utils import retry
 from openpilot.common.swaglog import cloudlog
@@ -63,6 +64,12 @@ critical_max_sounds = {
   AudibleAlert.warningImmediateUser: DM_CRITICAL_MAX,
 }
 
+# Quiet mode mutes routine sounds only. Everything that asks for attention still plays,
+# including the first driver monitoring chime.
+QUIET_MODE_MUTED = (AudibleAlert.engage, AudibleAlert.disengage, AudibleAlert.refuse)
+PARAM_UPDATE_FRAMES = 20  # 1 second
+
+
 def check_selfdrive_timeout_alert(sm):
   ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
 
@@ -85,6 +92,7 @@ class Soundd:
     self.ramp_start_volume = MIN_VOLUME
     self.ramp_start_time = 0.
 
+    self.quiet_mode = False
     self.selfdrive_timeout_alert = False
     self.pending_stop = False
 
@@ -159,6 +167,8 @@ class Soundd:
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
+      if self.quiet_mode and new_alert in QUIET_MODE_MUTED:
+        new_alert = AudibleAlert.none
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediateSystem)
@@ -184,6 +194,7 @@ class Soundd:
     micd.patch_sounddevice(sd)
 
     sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
+    params = Params()
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -191,6 +202,9 @@ class Soundd:
       cloudlog.info(f"soundd stream started: {stream.samplerate=} {stream.channels=} {stream.dtype=} {stream.device=}, {stream.blocksize=}")
       while True:
         sm.update(0)
+
+        if rk.frame % PARAM_UPDATE_FRAMES == 0:
+          self.quiet_mode = params.get_bool("QuietMode")
 
         # freeze volume during alerts to avoid mic feedback increasing volume
         if sm.updated['soundPressure']:

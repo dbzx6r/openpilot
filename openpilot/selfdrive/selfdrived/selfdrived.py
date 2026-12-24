@@ -26,6 +26,7 @@ from opendbc.car.subaru.wrx_mads import WRX_MADS_MODES
 from openpilot.selfdrive.selfdrived.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.selfdrive.selfdrived.mads.state import State as MadsState
 from openpilot.selfdrive.selfdrived.state import StateMachine
+from openpilot.selfdrive.selfdrived.stop_alerts import StopAlerts
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
 from openpilot.common.version import get_build_metadata
@@ -139,6 +140,7 @@ class SelfdriveD:
     self.startup_cruise_checked = False
     self.dm_lockout_set = False
     self.dm_uncertain_alerted = False
+    self.stop_alerts = StopAlerts()
     self.state_machine = StateMachine()
     self.mads = ModularAssistiveDrivingSystem(self) if wrx_mads else None
     self.mads_car_state_valid = False
@@ -309,6 +311,11 @@ class SelfdriveD:
     if self.is_ldw_enabled and self.sm.valid['driverAssistance']:
       if self.sm['driverAssistance'].leftLaneDeparture or self.sm['driverAssistance'].rightLaneDeparture:
         self.events.add(EventName.ldw)
+
+    # Green light and lead departure chimes
+    if self.sm.updated['modelV2']:
+      for event in self.stop_alerts.update(CS, self.enabled, self.sm['modelV2'].position.x, self.sm['radarState'].leadOne):
+        self.events.add(event)
 
     # ******************************************************************************************
     #  NOTE: To fork maintainers.
@@ -633,6 +640,8 @@ class SelfdriveD:
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
+      self.stop_alerts.green_light_enabled = self.params.get_bool("GreenLightAlert")
+      self.stop_alerts.lead_enabled = self.params.get_bool("LeadDepartAlert")
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:
         self.personality = self._personality_param = personality

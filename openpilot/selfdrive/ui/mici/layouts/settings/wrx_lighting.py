@@ -27,7 +27,7 @@ class SubaruLightingButton(BigButton):
     super().__init__("Subaru lighting", "Hazard previews",
                      description="Tap to preview. Exterior lights stay factory.\n" +
                                  "For stationary shows on private property where permitted.")
-    self.set_visible(available)
+    self.set_enabled(available)
     self.set_click_callback(lambda: gui_app.push_widget(LightingLayout()))
 
   def _draw_content(self, btn_y: float):

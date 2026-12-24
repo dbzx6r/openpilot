@@ -103,6 +103,42 @@ class TestWrxLateral(unittest.TestCase):
     self.assertEqual(cc.wrxMadsMonoTime, NOW + 330_000_000)
     self.assertLess(abs(cc.actuators.steeringAngleDeg - self.cs.steeringAngleDeg), 1.)
 
+  def test_signaled_turn_releases_and_hands_back(self):
+    self.ctrl.blinker_pause.enabled, self.ctrl.blinker_pause.speed = True, 9.
+    self.assertTrue(self.tick(0).latActive)
+    self.cs.leftBlinker = True
+    self.assertTrue(self.tick(10).latActive)  # too fast for a pause
+    self.cs.vEgo = self.cs.vEgoRaw = 8.
+    self.cs.steeringAngleDeg = 90.
+    for ms in (20, 100, 200, 400):
+      cc = self.tick(ms)
+      self.assertFalse(cc.latActive or cc.wrxMadsMonoTime or self.ctrl.wrx_lane_change_override)
+      self.assertAlmostEqual(self.ctrl.desired_curvature, self.ctrl.curvature)
+      self.assertEqual(cc.actuators.steeringAngleDeg, 90.)
+    self.cs.leftBlinker = False
+    self.cs.steeringTorque = 60.  # still finishing the turn
+    self.assertFalse(self.tick(410).latActive or self.tick(600).latActive)
+    self.cs.steeringTorque = 0.
+    for ms in (610, 660, 710, 759):
+      self.assertFalse(self.tick(ms).latActive)
+    self.assertTrue(self.tick(760).latActive)
+
+  def test_signaled_turn_releases_cruise_steering(self):
+    self.ctrl.blinker_pause.enabled, self.ctrl.blinker_pause.speed = True, 9.
+    self.cs.cruiseState.enabled = True
+    self.sm['selfdriveState'].active = self.sm['selfdriveState'].enabled = True
+    self.cs.vEgo = self.cs.vEgoRaw = 8.
+    self.assertTrue(self.tick(0).latActive)
+    self.cs.rightBlinker = True
+    cc = self.tick(10)
+    self.assertTrue(cc.enabled)
+    self.assertFalse(cc.latActive or cc.wrxMadsMonoTime)
+    self.sm['modelV2'].meta.laneChangeState = 'laneChangeStarting'
+    self.cs.rightBlinker = False
+    self.assertTrue(self.tick(20).latActive)
+    self.cs.rightBlinker = True
+    self.assertTrue(self.tick(30).latActive)  # a lane change that slows down keeps steering
+
   def test_override_resumes_only_after_the_driver_relaxes(self):
     # Recorded on C4 at 13:51:02. Torque fell from 130 to 50-80 while the
     # driver was still unwinding, steering resumed and was overridden again.

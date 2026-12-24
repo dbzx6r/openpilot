@@ -116,6 +116,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     selfdriveInitializing @77;
     cruiseMismatch @79;
     wrxCruiseActive @107;
+    greenLight @108;
+    leadDeparted @109;
     canBusMissing @80;
     selfdrivedLagging @81;
     resumeBlocked @82;
@@ -912,6 +914,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   desiredCurvature @61 :Float32;  # lag adjusted curvatures used by lateral controllers
   forceDecel @51 :Bool;
   wrxLaneChangeOverride @67 :Bool;  # planning only, never authorizes steering
+  blinkerPause @68 :Bool;  # steering is released for a signaled turn
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;

@@ -21,8 +21,8 @@ in parts of a shift. C6 replaced those timers with the rule under
 "Rolling forward counts as Drive". C7 also counts slowing below 3 mph as a
 stop.
 
-On a comma four, Driving settings shows **WRX MADS** while offroad. The
-persistent switch defaults off. A saved `Mads` setting from a different
+On a comma four, **MADS** is under Settings > Driving > sunnypilot. It can
+only be changed while offroad. The persistent switch defaults off. A saved `Mads` setting from a different
 fork has no effect. The selection takes effect when `card` starts next time.
 It requires ordinary openpilot to be enabled and an exact, non-passive 2024
 or 2026 WRX manual firmware match. Steering can remain active under braking

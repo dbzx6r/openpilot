@@ -96,6 +96,7 @@ class UIState:
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
     self.nav_destination_set: bool = self.params.get("NavDestination") is not None
+    self.blind_spot: bool = self.params.get_bool("BlindSpot")
     self.chestnut_present: bool = False
     self.chestnut_compiled: bool = chestnut_compiled()
     self.chestnut_active: bool | None = None
@@ -208,6 +209,8 @@ class UIState:
         cc = self.sm["carControl"]
         steering = self.sm.all_checks(["carControl"]) and cc.latActive and cc.wrxMadsMonoTime != 0
         self.status = UIStatus.ENGAGED if steering else UIStatus.OVERRIDE
+      elif ss.enabled and self.sm.all_checks(["controlsState"]) and self.sm["controlsState"].blinkerPause:
+        self.status = UIStatus.OVERRIDE  # the wheel is released for a signaled turn
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
 
@@ -271,6 +274,7 @@ class UIState:
     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
     self.nav_destination_set = self.params.get("NavDestination") is not None
+    self.blind_spot = self.params.get_bool("BlindSpot")
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
