@@ -26,7 +26,7 @@ class TestWrxStartup(unittest.TestCase):
     self.addCleanup(self.temp.cleanup)
     self.obj = Path(self.temp.name, "panda/board/obj")
     self.obj.mkdir(parents=True)
-    version = b"DEV-12345678-C6-DEBUG-WRX-MADS"
+    version = b"DEV-12345678-C7-DEBUG-WRX-MADS"
     (self.obj / "version").write_bytes(version)
     (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")
     self.enterContext(patch.object(wrx_mads, 'BASEDIR', self.temp.name))
@@ -72,11 +72,11 @@ class TestWrxStartup(unittest.TestCase):
     self.assertIs(type(self.start(self.stock())), CarInterface)
     self.settings["WrxMads"] = True
     # The signed image belongs to a different build than the version file.
-    (self.obj / "version").write_bytes(b"DEV-87654321-C6-DEBUG-WRX-MADS")
+    (self.obj / "version").write_bytes(b"DEV-87654321-C7-DEBUG-WRX-MADS")
     self.assertFalse(wrx_mads.wrx_mads_build())
     self.assertIs(type(self.start(self.stock())), CarInterface)
     # Panda builds with other driving rules.
-    for marker in ("", "-C1", "-C4", "-C5", "-C7", "-C66"):
+    for marker in ("", "-C1", "-C4", "-C6", "-C8", "-C77"):
       with self.subTest(marker=marker):
         version = f"DEV-12345678{marker}-DEBUG-WRX-MADS".encode()
         (self.obj / "version").write_bytes(version)

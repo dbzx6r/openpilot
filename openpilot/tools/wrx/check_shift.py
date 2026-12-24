@@ -160,11 +160,24 @@ class TestDrive(DriveHarness):
       with self.subTest(state=state):
         self.check(True, 85 * 0.057, state, brake=True)
         self.check(False, 84 * 0.057, state)
-        self.assertEqual(self.ci.restart, Restart.MOVING)
-        self.check(False, below, state)  # A dip without a stop is a new start.
-        for _ in range(12):
-          self.cycle(True, extra=wheels(above, *state))
+        self.assertEqual(self.ci.restart, Restart.CREEP)
+        # A near-stop counts as a stop, so steering returns from 3 mph.
+        for _ in range(8):
+          self.cycle(True, extra=wheels(below, *state))
+        self.check(True, below, state)
+        self.assertEqual(self.ci.restart, Restart.LAUNCH)
         self.check(True, above, state)
+
+  def test_interruption_without_a_near_stop_needs_entry_speed(self):
+    self.moving()
+    for _ in range(12):
+      self.cycle(True, extra=wheels(8 * KPH, 1))
+    self.check(True, 8 * KPH, (1, False, False))
+    self.cycle(True, extra={**wheels(8 * KPH, 1), 'Steering_Torque': {'Steer_Torque_Sensor': 200}})
+    for _ in range(15):
+      self.cycle(True, extra=wheels(8 * KPH, 1))
+    self.check(False, 8 * KPH, (1, False, False))
+    self.assertEqual(self.ci.restart, Restart.MOVING)
 
   def test_launch_and_repeated_creep(self):
     self.moving()

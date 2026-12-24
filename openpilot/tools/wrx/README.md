@@ -9,16 +9,17 @@ repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
 Every source build includes MADS, whether it comes from the launcher, the
 updater or `scons`. There is no build switch and no setting local to the
-checkout. The application version ends in `-C6-DEBUG-WRX-MADS`. A Panda
+checkout. The application version ends in `-C7-DEBUG-WRX-MADS`. A Panda
 image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
 stock ACC steering. The body application and bootstubs are unchanged. The
 Panda application reserves two TX slots and sets up the timer even when
 the switch is off.
 
-The host offers MADS only with matching C6 firmware. With any older label it
+The host offers MADS only with matching C7 firmware. With any older label it
 keeps the stock ACC steering. C2 to C5 allowed steering for a limited time
-in parts of a shift. C6 replaces those timers with the rule under
-"Rolling forward counts as Drive".
+in parts of a shift. C6 replaced those timers with the rule under
+"Rolling forward counts as Drive". C7 also counts slowing below 3 mph as a
+stop.
 
 On a comma four, Driving settings shows **WRX MADS** while offroad. The
 persistent switch defaults off. A saved `Mads` setting from a different
@@ -154,8 +155,8 @@ wheel at all times. The checked items below cover software tests.
 - [x] Block steering at standstill. Revoke on
   movement with ambiguous direction, reverse, lost authorization or a
   hard fault. Initial independent entry requires 10 mph. Continuous
-  steering can remain active down to 3 mph. After an interruption
-  such as a rolling dip below 3 mph without a qualifying stop, ordinary
+  steering can remain active down to 3 mph. Rolling below 3 mph counts
+  as a stop. After any other interruption between 3 and 10 mph, ordinary
   entry again requires 10 mph. An ACC command or a lost heartbeat cannot
   supply independent hold history. Stock ACC retains 20/16 mph.
 - [x] Check the first independent request against both the previous command
@@ -233,14 +234,15 @@ The 10 mph start, the 3 mph floor, the driver override and driver monitoring
 are unchanged. These differ from sunnypilot:
 
 - Steering that dropped cannot return while the brake is held.
-- After a dip below 3 mph without a full stop, steering needs 10 mph again.
+- After a driver override or another interruption between 3 and 10 mph,
+  steering needs 10 mph again.
 - Steering with ACC keeps the stock gear and shift checks.
 
 The speed limits and the direction check are engineering choices, not comma
 or Subaru requirements. On the 2026 the direction signal is unconfirmed.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
-environment. It uses the same `WrxDriveInterface` as card on the C6 build.
+environment. It uses the same `WrxDriveInterface` as card on the C7 build.
 
 ### Compare manual shifts offline
 
@@ -579,7 +581,7 @@ validation target. It leaves the on-device vehicle profile unchanged.
 
 The tests use synthetic CAN, a one-degree target, in-memory settings and
 explicit heartbeat states. The baseline interface inhibits shifts.
-The C6 tests cover steering through the clutch, shifts and neutral.
+These tests cover steering through the clutch, shifts and neutral.
 
 ## Gentler start
 

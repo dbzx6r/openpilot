@@ -29,7 +29,7 @@ MADS is part of every build of this fork. There is no separate build or setup co
 
 ### Limits
 
-- MADS starts at 10 mph or faster. It can hold steering down to 3 mph. Steering with adaptive cruise starts at 20 mph and drops out below 16 mph.
+- MADS starts at 10 mph or faster. It can hold steering down to 3 mph. After a stop, or after slowing below 3 mph, it can start again at 3 mph. Steering with adaptive cruise starts at 20 mph and drops out below 16 mph.
 - Like sunnypilot on its manual cars, MADS treats rolling forward as Drive. The clutch, neutral and gear 1 to 6 do not matter. Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. A light touch shorter than 0.1 seconds does not interrupt it.
 - Steering that stopped does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it yourself with the brake or the cruise switch.
