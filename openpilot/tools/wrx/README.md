@@ -230,6 +230,12 @@ missing message also stops steering. A wheel that does not report forward
 while the car moves ends the session. The host and Panda check this
 independently.
 
+There is one exception, in Panda. On 7 recorded drives, `State_1` read 0 for a
+single report on the first forward roll after startup, at 2 to 3 mph, while the
+other three wheels read forward. That pauses steering but keeps the session.
+Panda allows it once per startup, only while moving. The next report must read
+forward on every wheel. This is an engineering choice.
+
 Steering starts, holds and restarts at 0.3 m/s (0.67 mph), sunnypilot's own
 limit. In 380 recorded segments, all 38 rolls backward from rest read as not
 forward from the first moving sample. All 59 launches read forward by 0.67 mph.

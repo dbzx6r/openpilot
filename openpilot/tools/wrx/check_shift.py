@@ -182,6 +182,27 @@ class TestDrive(DriveHarness):
       self.cycle(True, extra=wheels(2 * KPH, 1))
     self.check(True, 2 * KPH, (1, False, False))
 
+  def test_startup_dropout_keeps_the_session(self):
+    # One wheel reports nothing for a single report on the first roll. The
+    # second dropout has no exception and ends the session.
+    for gear in ((1, False, False), (0, True, False)):
+      with self.subTest(gear=gear):
+        self.moving()
+        for mph in (8, 5, 3, 2.5):
+          for _ in range(8):
+            self.cycle(True, extra=wheels(mph * KPH, *gear))
+        self.check(True, 2.5 * KPH, gear)
+        blank = {**wheels(2.5 * KPH, *gear), 'WRX_Direction': {'State_1': 0, 'State_2': 1, 'State_3': 1, 'State_4': 1}}
+        self.assertFalse(all(self.cycle(True, extra=blank)))
+        self.assertTrue(self.mads_session.enabled)
+        for _ in range(4):
+          self.cycle(True, extra=wheels(2.5 * KPH, *gear))
+        self.check(True, 2.5 * KPH, gear)
+        self.assertFalse(all(self.cycle(True, extra=blank)))
+        for _ in range(6):
+          self.cycle(True, extra=wheels(2.5 * KPH, *gear))
+        self.check(False, 2.5 * KPH, gear)
+
   def test_rollback_from_a_stop_never_steers(self):
     # Neither the first movement nor a backward report can steer.
     self.moving()
