@@ -18,6 +18,7 @@ class DesireHelper:
     self.prev_steering_pressed = False
     self.steering_pressed = False
     self.wrx_nudge = False
+    self.road_edge_blocked = False
     self.desire = log.Desire.none
 
   @staticmethod
@@ -30,7 +31,7 @@ class DesireHelper:
             not (cs.leftBlindspot if left else cs.rightBlindspot) and
             (not cs.steeringPressed or (cs.steeringTorque > 80 if left else cs.steeringTorque < -80)))
 
-  def update(self, carstate, lateral_active, lane_change_prob, *, wrx_override=False):
+  def update(self, carstate, lateral_active, lane_change_prob, *, wrx_override=False, road_edges=(False, False)):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -47,6 +48,8 @@ class DesireHelper:
                         self.lane_change_direction == self.get_lane_change_direction(carstate))
       if lateral_active and carstate.steeringPressed:
         lateral_active = self.wrx_change_valid(carstate, True) and not self.prev_steering_pressed
+
+    self.road_edge_blocked = False
 
     # only count steering presses that start after engaging
     self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
@@ -74,10 +77,15 @@ class DesireHelper:
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
 
+        # Like a blind spot, a road edge blocks the nudge. sunnypilot lets a nudge through, but here every lane change is a nudge.
+        road_edge = road_edges[0 if self.lane_change_direction == LaneChangeDirection.left else 1]
+
         if not one_blinker or below_lane_change_speed:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
+        elif road_edge and not blindspot_detected:
+          self.road_edge_blocked = True
         elif torque_applied and not blindspot_detected:
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0

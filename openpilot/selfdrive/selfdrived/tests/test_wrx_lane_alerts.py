@@ -49,7 +49,7 @@ class TestWrxLaneAlerts(unittest.TestCase):
     return self.sd.AM.current_alert.alert_type
 
   def test_only_current_lane_prompts(self):
-    for event in ("preLaneChangeLeft", "laneChangeBlocked", "preLaneChangeRight", "laneChange"):
+    for event in ("preLaneChangeLeft", "laneChangeBlocked", "laneChangeRoadEdge", "preLaneChangeRight", "laneChange"):
       self.assertEqual(self.tick(getattr(E, event), E.steerSaturated), f"{event}/warning")
     self.assertEqual(self.tick(E.steerSaturated), "")
     self.assertFalse(self.sd.enabled)

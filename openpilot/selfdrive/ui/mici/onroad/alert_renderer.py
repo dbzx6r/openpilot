@@ -221,7 +221,7 @@ class AlertRenderer(Widget):
       bg_height = small_alert_height
     elif event_name == 'preLaneChangeRight':
       bg_height = small_alert_height
-    elif event_name == 'laneChange':
+    elif event_name in ('laneChange', 'laneChangeRoadEdge'):
       bg_height = small_alert_height
     elif event_name == 'laneChangeBlocked':
       bg_height = medium_alert_height

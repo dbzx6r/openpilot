@@ -95,7 +95,8 @@ class UIState:
     self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
-    self.nav_destination_set: bool = self.params.get("NavDestination") is not None
+    self.nav_destination: dict | None = self.params.get("NavDestination")
+    self.nav_destination_set: bool = self.nav_destination is not None
     self.blind_spot: bool = self.params.get_bool("BlindSpot")
     self.lead_speed: bool = self.params.get_bool("LeadCarSpeed")
     self.wrx_navigation: bool = self.params.get_bool("WrxNavigation")
@@ -277,7 +278,8 @@ class UIState:
     self.always_on_dm = self.params.get_bool("AlwaysOnDM")
     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
-    self.nav_destination_set = self.params.get("NavDestination") is not None
+    self.nav_destination = self.params.get("NavDestination")
+    self.nav_destination_set = self.nav_destination is not None
     self.blind_spot = self.params.get_bool("BlindSpot")
     self.lead_speed = self.params.get_bool("LeadCarSpeed")
     self.wrx_navigation = self.params.get_bool("WrxNavigation")

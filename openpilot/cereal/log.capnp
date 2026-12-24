@@ -118,6 +118,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     wrxCruiseActive @107;
     greenLight @108;
     leadDeparted @109;
+    laneChangeRoadEdge @110;
     canBusMissing @80;
     selfdrivedLagging @81;
     resumeBlocked @82;
@@ -1156,6 +1157,7 @@ struct ModelDataV2 {
     hardBrakePredicted @7 :Bool;
     laneChangeState @8 :LaneChangeState;
     laneChangeDirection @9 :LaneChangeDirection;
+    laneChangeRoadEdge @10 :Bool;  # blocked, no lane on the signaled side
 
 
     deprecated :group {

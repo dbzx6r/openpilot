@@ -755,7 +755,9 @@ def setNavDestination(latitude: float, longitude: float) -> dict[str, int | str]
 
 @dispatcher.add_method
 def clearNavDestination() -> dict[str, int]:
-  Params().remove("NavDestination")
+  params = Params()
+  params.remove("NavDestination")
+  params.remove("NavLastTrip")  # ended by the user, so it isn't offered again
   return {"success": 1}
 
 

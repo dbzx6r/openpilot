@@ -1,6 +1,7 @@
 """The navigate button. It stretches to show the arrival time, then grows for the next turn."""
 import datetime
 import itertools
+import math
 from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
@@ -8,9 +9,12 @@ import numpy as np
 import raylib_nb as rl
 
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
+from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.resume import OFFER_SECONDS, ResumeTrip
+from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import CONFIDENCE_BALL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.navigation import format_distance
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import FontWeight, MousePos, gui_app
+from openpilot.system.ui.lib.application import FontWeight, MousePos, TextAlignment, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
@@ -18,6 +22,8 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 BUTTON_SIZE = (54, 54)
 TRIP_SIZE = (232, 54)
 TURN_SIZE = (240, 92)
+RESUME_SIZE = (268, 64)
+RESUME_BUTTON_WIDTH = 60  # the navigate button keeps its corner next to a resume offer
 MARGIN = 12
 TOUCH_MARGIN = 14
 
@@ -75,6 +81,9 @@ class NavigationBubble(Widget):
     self._bounds = rl.Rectangle()
     self._hidden = False
     self._destination_time: float | None = None
+    self._resume = ResumeTrip(ui_state.params)
+    self._resume_name = ""
+    self._resume_left = 0.
     dt = 1 / gui_app.target_fps
     self._width = BounceFilter(BUTTON_SIZE[0], 0.1, dt)
     self._height = BounceFilter(BUTTON_SIZE[1], 0.1, dt)
@@ -103,14 +112,36 @@ class NavigationBubble(Widget):
 
   def _wanted_content(self) -> str:
     if not ui_state.nav_destination_set:
-      return "button"
+      return "resume" if self._resume.offer is not None else "button"
     if self._routing and not ui_state.nav_eta_only:
       instruction = ui_state.sm["navInstruction"]
       if instruction.distanceRemaining > ARRIVED_DISTANCE and turn_is_near(instruction, ui_state.sm["carState"].vEgo):
         return "turn"
     return "trip"
 
+  def _update_resume(self):
+    if not (ui_state.wrx_navigation and ui_state.started):
+      return
+    source = latest_gps_source(ui_state.sm)
+    gps = ui_state.sm[source] if source is not None else None
+    # The driving screen slides in a few seconds after the start
+    on_screen = self.is_visible and 0 < self._rect.x and self._rect.x + self._rect.width <= gui_app.width
+    self._resume.update(ui_state._started_frame, rl.get_time(), on_screen, ui_state.nav_destination,
+                        ui_state.sm["navInstruction"].distanceRemaining if self._routing else None,
+                        None if gps is None else (gps.longitude, gps.latitude))
+    if self._resume.offer is not None:
+      self._resume_name = self._resume.offer.get("name") or "last destination"
+      self._resume_left = self._resume.seconds_left
+
+  def _handle_mouse_release(self, mouse_pos: MousePos):
+    if self._resume.offer is not None and mouse_pos.x < self._rect.x + self._rect.width - RESUME_BUTTON_WIDTH:
+      ui_state.nav_destination = self._resume.accept()
+      ui_state.nav_destination_set = True
+      return
+    super()._handle_mouse_release(mouse_pos)
+
   def _update_state(self):
+    self._update_resume()
     if not ui_state.nav_destination_set:
       self._destination_time = None
     elif self._destination_time is None or self._routing:
@@ -120,14 +151,14 @@ class NavigationBubble(Widget):
     wanted = self._wanted_content()
     if self._alpha.update(float(wanted == self._content)) < 0.1:
       self._content = wanted
-    width, height = {"button": BUTTON_SIZE, "trip": TRIP_SIZE, "turn": TURN_SIZE}[wanted]
+    width, height = {"button": BUTTON_SIZE, "trip": TRIP_SIZE, "turn": TURN_SIZE, "resume": RESUME_SIZE}[wanted]
     self._width.update(width)
     self._height.update(height)
 
   def render_in(self, bounds: rl.Rectangle):
-    """Anchored to the top right corner."""
+    """Anchored to the top right corner, clear of the confidence ball."""
     width, height = self._width.x, self._height.x
-    self.render(rl.Rectangle(bounds.x + bounds.width - MARGIN - width, bounds.y + MARGIN, width, height))
+    self.render(rl.Rectangle(bounds.x + bounds.width - CONFIDENCE_BALL_WIDTH - 6 - width, bounds.y + MARGIN, width, height))
 
   def _render(self, rect: rl.Rectangle):
     rl.draw_rectangle_rounded(rect, 54 / rect.height, 20, PRESSED if self.is_pressed else BACKGROUND)
@@ -135,9 +166,11 @@ class NavigationBubble(Widget):
     if self._content == "turn":
       self._draw_turn(rect, alpha)
       return
-    self._draw_pointer(rect.x + rect.width - 27, rect.y + 27, GREEN if ui_state.nav_destination_set else rl.WHITE)
+    self._draw_pointer(rect.x + rect.width - 27, rect.y + min(rect.height, RESUME_SIZE[1]) / 2, GREEN if ui_state.nav_destination_set else rl.WHITE)
     if self._content == "trip":
       self._draw_trip(rect, alpha)
+    elif self._content == "resume":
+      self._draw_resume(rect, alpha)
 
   def _draw_pointer(self, x: float, y: float, color: rl.Color):
     # A navigation arrowhead with a notched base, filled row by row
@@ -146,6 +179,19 @@ class NavigationBubble(Widget):
       notch = max(0., (i - 19) * 1.3)
       for a, b in (((x - half, x - notch), (x + notch, x + half)) if notch else ((x - half, x + half),)):
         rl.draw_rectangle_rec(rl.Rectangle(a, y - 16 + i, max(0., b - a), 1.2), color)
+
+  def _draw_resume(self, rect: rl.Rectangle, alpha: float):
+    white, muted, green = (rl.Color(*c, round(255 * alpha)) for c in ((255, 255, 255), MUTED, (0, 235, 80)))
+    track = rl.Color(255, 255, 255, round(45 * alpha))
+    middle = rect.y + rect.height / 2
+    center = rl.Vector2(rect.x + 33, middle)
+    rl.draw_ring(center, 18, 22, 0, 360, 48, track)
+    rl.draw_ring(center, 18, 22, -90, -90 + 360 * float(np.clip(self._resume_left / OFFER_SECONDS, 0, 1)), 48, green)
+    gui_label(rl.Rectangle(center.x - 18, middle - 18, 36, 36), str(max(1, math.ceil(self._resume_left))), 20, white, FontWeight.BOLD, TextAlignment.CENTER)
+    x, width = rect.x + 66, rect.width - 66 - RESUME_BUTTON_WIDTH
+    gui_label(rl.Rectangle(x, middle - 26, width, 28), "resume trip", 24, white, FontWeight.BOLD)
+    gui_label(rl.Rectangle(x, middle + 1, width, 22), self._resume_name, 18, muted, FontWeight.MEDIUM)
+    rl.draw_rectangle_rec(rl.Rectangle(rect.x + rect.width - RESUME_BUTTON_WIDTH + 4, middle - 16, 2, 32), track)
 
   def _draw_trip(self, rect: rl.Rectangle, alpha: float):
     white, muted = (rl.Color(*c, round(255 * alpha)) for c in ((255, 255, 255), MUTED))

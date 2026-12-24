@@ -37,15 +37,16 @@ MADS is part of every build of this fork. There is no separate build or setup co
 | Pause when signaling | Releases the wheel while one turn signal is on below 10, 15 or 20 mph. Hazard lights do not count. |
 | Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. |
 | Lead car alert | Chimes when you are stopped and the car ahead drives away. |
+| Road edge check | Blocks an assisted lane change when the camera sees a road edge instead of a lane. |
 | Lead car speed | Shows the speed of the car ahead, with a pointer to it on the driving screen. On the WRX this is estimated from the camera. |
 | Blind spot display | Shows the car's own blind spot detections on the driving screen. |
 | Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. |
 
-**wrxPilot > navigation** adds a navigate button to the driving screen. Pick home, work or any address. The button stretches to show when you will arrive and grows as a turn gets close. "eta only" hides the turns. A passenger can type an address while the car is moving, and a steering or attention warning closes the picker. It gives directions only and never steers or changes lanes.
+**wrxPilot > navigation** adds a navigate button to the driving screen. Pick home, work or any address. The button stretches to show when you will arrive and grows as a turn gets close. "eta only" hides the turns. A passenger can type an address while the car is moving, and a steering or attention warning closes the picker. If you turn the car off before you arrive, the next start offers to resume the trip for 30 seconds. It gives directions only and never steers or changes lanes.
 
 - Routes and traffic come from comma's navigation service, so it needs comma prime and a connection.
 - Addresses are searched with [OpenStreetMap's Nominatim](https://operations.osmfoundation.org/policies/nominatim/). It receives what you type and the car's position rounded to a whole degree. © OpenStreetMap contributors.
-- Home and work stay on the device and are left out of drive logs. Drive logs do include your position and the current destination.
+- Home, work and an unfinished trip stay on the device and are left out of drive logs. Drive logs do include your position and the current destination.
 - comma's own navigation (alpha) uses the same screen space, so turning one on turns the other off.
 
 These settings work together. Lane changes need 20 mph, so a signal pause cannot start during one. After a pause, MADS follows its normal rules, so while rolling it needs 10 mph to steer again.

@@ -8,6 +8,7 @@ from openpilot.common.filter_simple import BounceFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.address_search import ATTRIBUTION, search_address
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.resume import clear_destination, set_destination
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -21,14 +22,6 @@ CARD_PRESSED = rl.Color(58, 61, 68, 255)
 MUTED = rl.Color(170, 170, 175, 255)
 RED = rl.Color(255, 74, 74, 255)
 PICKER_TIMEOUT = 30  # seconds without a touch; the usual 5 are too short to type an address
-
-
-def set_destination(place: dict):
-  ui_state.params.put("NavDestination", {k: place[k] for k in ("latitude", "longitude")}, block=True)
-
-
-def clear_destination():
-  ui_state.params.remove("NavDestination")
 
 
 def open_address_search(hint: str, callback: Callable[[dict], None]):
@@ -175,9 +168,9 @@ class NavigationPicker(NavScroller):
       save_place(key, self._start)
 
   def _start(self, place: dict):
-    set_destination(place)
+    set_destination(ui_state.params, place)
     self.dismiss()
 
   def _end_trip(self):
-    clear_destination()
+    clear_destination(ui_state.params)
     self.dismiss()
