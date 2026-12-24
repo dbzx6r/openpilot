@@ -98,7 +98,8 @@ The software checks pass. On the road:
 
 ## Limits
 
-- MADS starts at 10 mph or faster, except after a stop or near-stop. Steering with adaptive cruise starts at 20 mph and drops out below 16 mph.
+- **MADS** first starts at 10 mph. Once it is steering, it stays on down to 3 mph, and after a stop or near-stop it comes back at 3 mph. If you turn the wheel or something else interrupts it between 3 and 10 mph, it needs 10 mph again.
+- **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
 - Lane changes need 20 mph.
