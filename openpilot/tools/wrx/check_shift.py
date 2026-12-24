@@ -43,6 +43,13 @@ class DriveHarness(WrxMadsHarness):
     self.sd, self.mads_session = session.sd, session.mads
     self.sd.CP = self.ci.CP
     self.sd.sm['pandaStates'] = [self.fx.ps]
+    if self.mads:
+      # The unit fixture assumes Remain Active.
+      self.mads_session.steering_mode_on_brake = self.ci.brake_mode
+      self.mads_session.enabled_toggle = True
+      self.fx.ps.alternativeExperience = self.fx.cp.alternativeExperience = self.ci.CP.alternativeExperience
+      sm, self.fx.ctrl = self.fx.sm, self.fx.controls(self.ci.brake_mode)
+      self.fx.ctrl.sm = sm
     self.car_events = CarEvents(self.sd.CP)
 
   def session(self, cs, event):
@@ -314,6 +321,131 @@ class TestNativeSession(WrxMadsHarness):
         self.assertEqual(set(self.cycle(True, extra=down)), {mode == 1})
 
 
+class TestLkasButton(DriveHarness):
+  """The car's LKAS button through the car interface, MADS session, controlsd and Panda."""
+  def lkas(self, setting, count=2, **kwargs):
+    # Two cycles cover one 10 Hz camera report.
+    extra = {**wheels(72, 3), "ES_LKAS_State": {"LKAS_Dash_State": setting}, **kwargs.pop("extra", {})}
+    return [r for _ in range(count) for r in self.cycle(True, extra=extra, **kwargs)]
+
+  def settled(self, setting, active, **kwargs):
+    self.lkas(setting, **kwargs)
+    self.assertEqual(set(self.lkas(setting, 4, **kwargs)), {active}, setting)
+    self.assertEqual(self.mads_session.enabled, active)
+    self.assertEqual(self.lib.safety_controls_allowed_mads(), active)
+    self.assertNotIn(E.invalidLkasSetting, self.sd.events.names)
+    self.assertNotIn(E.stockLkas, self.sd.events.names)
+
+  def waiting(self, mode=0):
+    self.start(mode)
+    for _ in range(6):
+      self.assertFalse(any(self.lkas(0)))
+    self.assertFalse(self.mads_session.enabled)
+
+  def test_presses(self):
+    self.waiting()
+    for setting in (1, 0, 1, 0, 1):
+      self.settled(setting, bool(setting))
+
+  def test_press_after_cruise_main(self):
+    self.moving()
+    self.settled(1, False)
+    self.settled(0, False)
+    self.settled(1, True)
+
+  def test_panda_status_can_arrive_before_the_press(self):
+    # Recorded order on routes 07, 08 and 1d: main had started the session.
+    self.moving()
+    update = self.ci.update
+
+    def status_first(packets):
+      self.ci.lateral_allowed = self.lib.safety_controls_allowed_mads()
+      return update(packets)
+    self.ci.update = status_first
+    for setting, active in ((1, False), (0, False), (1, True), (0, False), (1, True)):
+      self.settled(setting, active)
+
+  def test_press_after_panda_lost_the_session(self):
+    for wait in (12, 50):  # before and after the permission mismatch limit
+      with self.subTest(wait=wait):
+        self.moving()
+        self.lkas(0, extra={"Steering_Torque": {"Steer_Warning": 1}})
+        self.assertFalse(any(self.lkas(0, wait)))
+        self.assertFalse(self.lib.safety_controls_allowed_mads())
+        self.settled(1, True)
+
+  def test_camera_steering_never_stops_ours(self):
+    self.waiting()
+    self.settled(1, True)
+    camera = {"ES_LKAS_ANGLE": {"LKAS_Request": 1}}
+    self.assertTrue(all(self.lkas(2, 30, acc=True, extra=camera)))
+    self.assertTrue(self.lib.get_controls_allowed())
+    # Off during ACC ends MADS. Ordinary openpilot steering stays with ACC.
+    requests = self.lkas(0, 6, acc=True, extra=camera)
+    self.assertTrue(all(requests[-8:]))
+    self.assertFalse(self.mads_session.enabled)
+    self.assertFalse(any(self.lkas(0, 4)))
+    # On during ACC continues as MADS once ACC ends.
+    self.lkas(0, 4, acc=True)
+    self.lkas(2, 6, acc=True, extra=camera)
+    self.assertTrue(self.mads_session.enabled)
+    self.settled(1, True)
+
+  def test_camera_request_with_the_setting_off(self):
+    self.moving()
+    self.assertFalse(any(self.lkas(0, extra={"ES_LKAS_ANGLE": {"LKAS_Request": 1}})[1:]))
+    self.assertTrue(self.ci.CS.out.stockLkas)
+
+  def test_press_at_a_stop(self):
+    self.start()
+    stop = {**wheels(0, 0, True), "Brake_Status": {"Brake": 1}}
+    for _ in range(4):
+      self.assertFalse(any(self.lkas(0, extra=stop, brake=True)))
+    for _ in range(60):  # longer than the permission mismatch limit
+      self.assertFalse(any(self.lkas(1, extra=stop, brake=True)))
+    self.assertTrue(self.mads_session.enabled)
+    self.assertFalse(any(self.lkas(1, extra=wheels(0, 1, True))))
+    self.lkas(1, extra=wheels(3, 1, True))
+    self.assertTrue(all(self.lkas(1, extra=wheels(5, 1))))
+
+  def test_other_brake_modes(self):
+    self.waiting(1)
+    self.assertFalse(any(self.lkas(1, 60, brake=True)))
+    self.assertFalse(self.lib.safety_controls_allowed_mads())
+    self.settled(1, True)
+    # Two presses while braking cancel out.
+    self.waiting(1)
+    self.lkas(1, 4, brake=True)
+    self.lkas(0, 4, brake=True)
+    self.settled(0, False)
+    self.settled(1, True)
+    # A press during the pause ends it.
+    self.lkas(1, 4, brake=True)
+    self.lkas(0, 4, brake=True)
+    self.settled(0, False)
+    self.waiting(2)
+    self.lkas(1, 4, brake=True)
+    self.settled(1, False)
+
+  def test_press_while_holding_the_wheel(self):
+    self.waiting()
+    held = {"Steering_Torque": {"Steer_Torque_Sensor": 200}}
+    self.assertFalse(any(self.lkas(1, 4, extra=held)))
+    self.assertTrue(self.mads_session.enabled)
+    self.lkas(1)  # the usual wait after the driver lets go
+    self.settled(1, True)
+
+  def test_main_off_ends_it(self):
+    self.waiting()
+    self.settled(1, True)
+    for _ in range(4):
+      self.assertFalse(any(self.cycle(False, extra={**wheels(72, 3), "ES_LKAS_State": {"LKAS_Dash_State": 1}})))
+    self.assertFalse(self.mads_session.enabled)
+    self.assertFalse(any(self.lkas(1, 6)))
+    self.lkas(0)
+    self.settled(1, True)
+
+
 class TestTouch(DriveHarness):
   def touch(self, torque, extra=None, acc=False):
     return self.cycle(True, acc=acc, extra={"Steering_Torque": {"Steer_Torque_Sensor": torque}, **(extra or {})})
@@ -477,6 +609,10 @@ class TestDrive2026(TestDrive):
 
 
 class TestTouch2026(TestTouch):
+  platform = CAR.SUBARU_WRX_2026
+
+
+class TestLkasButton2026(TestLkasButton):
   platform = CAR.SUBARU_WRX_2026
 
 

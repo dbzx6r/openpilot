@@ -20,6 +20,8 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 | MADS | Keeps steering without cruise set, while you brake and through shifts. | sunnypilot, adapted |
 | Rolling forward counts as Drive | MADS ignores the clutch, neutral and gears 1 to 6 while the car rolls forward, like sunnypilot on its manual cars. | sunnypilot's approach, built by wrxPilot |
 | Steering from a stop | Starts, holds and restarts from 0.7 mph, as soon as all four wheels report rolling forward. | sunnypilot, adapted |
+| LKAS button for MADS | The car's own LKAS button turns MADS on and off while cruise main is on. | sunnypilot, adapted |
+| No EyeSight nudge | With the car's LKAS on, hides EyeSight's keep-hands-on-wheel warning and its beep. openpilot's own driver monitoring stays on. | openpilot's filter, extended by wrxPilot |
 | Brief touch hold | A light touch shorter than 0.1 seconds does not drop steering. | wrxPilot |
 | Gentle start | Steering picks up from where the wheel is, without a jerk. | wrxPilot |
 | Cruise reminder | Tells you to cancel cruise yourself when steering is off but EyeSight cruise is still on. | wrxPilot |
@@ -88,7 +90,8 @@ The software checks pass. On the road:
 1. On the comma four, install custom software from `installer.comma.ai/dbzx6r/<branch>`, using a branch below. The first boot builds the software and updates the comma's built-in Panda.
 2. Park, turn the ignition off and open **Settings > Driving**. The **sunnypilot** and **wrxPilot** menus hold the optional features. They all start off. The home screen effects start on, but only show once wrxPilot home is on.
 3. For MADS, turn it on in the **sunnypilot** menu. It takes effect at the next ignition.
-4. Turn on cruise main to start a MADS session. Turn cruise main off to end it.
+4. Turn on cruise main, with your foot off the brake, to start a MADS session. Turn cruise main off to end it.
+5. While cruise main is on, the car's LKAS button also works. Any press ends MADS. A press that turns the car's LKAS on starts it again. LKAS is off at every ignition, so if cruise main already started MADS, the first press ends it, the second only turns LKAS off, and the third starts it. After that, each press switches MADS.
 
 | Branch | Purpose |
 | --- | --- |
@@ -100,6 +103,8 @@ The software checks pass. On the road:
 
 - **MADS** steers from about 0.7 mph (0.3 m/s), the same as sunnypilot, while all four wheels report rolling forward. Steering below 3 mph has not been driven yet.
 - **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
+- The LKAS button only controls MADS. With EyeSight cruise set, openpilot keeps steering whether the button is on or off.
+- The LKAS button and the EyeSight nudge filter were tested on recordings and have not been driven yet.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
 - Lane changes need 20 mph.

@@ -27,7 +27,7 @@ def _wrx_build_interface() -> type[WrxMadsInterface] | None:
   except OSError:
     return None
   # The driving rules must match the Panda's. Other builds do not offer MADS.
-  return WrxDriveInterface if version.endswith(b"-C8-DEBUG-WRX-MADS") else None
+  return WrxDriveInterface if version.endswith(b"-C9-DEBUG-WRX-MADS") else None
 
 
 def wrx_mads_build() -> bool:
