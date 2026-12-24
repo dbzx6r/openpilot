@@ -380,9 +380,9 @@ class TestLkasButton(DriveHarness):
     camera = {"ES_LKAS_ANGLE": {"LKAS_Request": 1}}
     self.assertTrue(all(self.lkas(2, 30, acc=True, extra=camera)))
     self.assertTrue(self.lib.get_controls_allowed())
-    # Off during ACC ends MADS. Ordinary openpilot steering stays with ACC.
-    requests = self.lkas(0, 6, acc=True, extra=camera)
-    self.assertTrue(all(requests[-8:]))
+    # Off during ACC ends MADS and openpilot. The camera may finish its own request.
+    self.lkas(0, 2, acc=True, extra=camera)
+    self.assertFalse(any(self.lkas(0, 6, acc=True, extra=camera)))
     self.assertFalse(self.mads_session.enabled)
     self.assertFalse(any(self.lkas(0, 4)))
     # On during ACC continues as MADS once ACC ends.
@@ -434,6 +434,46 @@ class TestLkasButton(DriveHarness):
     self.assertTrue(self.mads_session.enabled)
     self.lkas(1)  # the usual wait after the driver lets go
     self.settled(1, True)
+
+  def acc(self, setting, count=4):
+    return self.lkas(setting, count, acc=True)
+
+  def test_lkas_off_leaves_plain_cruise(self):
+    self.moving()
+    self.assertTrue(all(self.acc(0)))  # off since the ignition
+    self.acc(2)
+    self.assertTrue(all(self.acc(2)))
+    for _ in range(2):
+      self.acc(0, 2)
+      self.assertFalse(any(self.acc(0, 60)))
+      self.assertFalse(self.sd.enabled or self.mads_session.enabled)
+      self.assertTrue(self.ci.CS.out.cruiseState.enabled)
+      self.assertNotIn(E.steerUnavailable, self.sd.events.names)
+      # Setting cruise again keeps the driver's choice.
+      self.lkas(0)
+      self.assertFalse(any(self.acc(0)))
+      self.assertFalse(self.sd.enabled)
+      self.acc(1)
+      self.assertTrue(all(self.acc(2)))
+      self.assertTrue(self.sd.enabled and self.lib.get_controls_allowed())
+
+  def test_lkas_on_needs_the_usual_engagement_checks(self):
+    for blocked in (wheels(18 * 1.609, 3), wheels(72, 0, True, True)):  # below 20 mph, clutch in
+      with self.subTest(blocked=blocked):
+        self.moving()
+        self.acc(1)
+        self.acc(0)
+        self.assertFalse(any(self.lkas(1, 4, acc=True, extra={**blocked, "ES_LKAS_State": {"LKAS_Dash_State": 1}})))
+        self.assertFalse(self.sd.enabled)
+
+  def test_lkas_on_does_not_undo_another_disengagement(self):
+    self.moving()
+    self.acc(1)
+    self.assertTrue(self.sd.enabled)
+    self.sd.enabled = self.sd.active = False
+    self.sd.state_machine = type(self.sd.state_machine)()
+    self.assertFalse(any(self.acc(2)))
+    self.assertFalse(self.sd.enabled)
 
   def test_main_off_ends_it(self):
     self.waiting()

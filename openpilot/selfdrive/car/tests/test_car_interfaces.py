@@ -45,6 +45,12 @@ class TestCarInterfaces(OpenpilotTestCase):
           alert, = sd.events.create_alerts([ET.PERMANENT])
           self.assertEqual(alert.priority, Priority.HIGH)
           self.assertEqual(alert.alert_text_1, "Cancel cruise manually")
+          # The driver switched LKAS off to use cruise without steering.
+          cs.wrxLkasReleased = True
+          sd.events = Events()
+          SelfdriveD.step(sd)
+          self.assertNotIn(EventName.wrxCruiseActive, sd.events.names)
+          cs.wrxLkasReleased = False
 
   def test_SUBARU_WRX_2024_shift_events(self):
     cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)

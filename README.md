@@ -21,6 +21,7 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 | Rolling forward counts as Drive | MADS ignores the clutch, neutral and gears 1 to 6 while the car rolls forward, like sunnypilot on its manual cars. | sunnypilot's approach, built by wrxPilot |
 | Steering from a stop | Starts, holds and restarts from 0.7 mph, as soon as all four wheels report rolling forward. | sunnypilot, adapted |
 | LKAS button for MADS | The car's own LKAS button turns MADS on and off while cruise main is on. | sunnypilot, adapted |
+| LKAS off for plain cruise | With MADS on in the menu, switching the car's LKAS off also stops openpilot while EyeSight cruise is set. Cruise carries on without steering. | wrxPilot |
 | No EyeSight nudge | With the car's LKAS on, hides EyeSight's keep-hands-on-wheel warning and its beep. openpilot's own driver monitoring stays on. | openpilot's filter, extended by wrxPilot |
 | Brief touch hold | A light touch shorter than 0.1 seconds does not drop steering. | wrxPilot |
 | Gentle start | Steering picks up from where the wheel is, without a jerk. | wrxPilot |
@@ -103,7 +104,7 @@ The software checks pass. On the road:
 
 - **MADS** steers from about 0.7 mph (0.3 m/s), the same as sunnypilot, while all four wheels report rolling forward. Steering below 3 mph has not been driven yet.
 - **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
-- The LKAS button only controls MADS. With EyeSight cruise set, openpilot keeps steering whether the button is on or off.
+- After you switch LKAS off, openpilot does not steer with EyeSight cruise either, even if you set cruise again. Switch LKAS on to get it back. With cruise set this needs 20 mph and a forward gear, the same as setting cruise. At a new ignition LKAS is off but openpilot steers with cruise as usual, until you use the button.
 - The LKAS button and the EyeSight nudge filter were tested on recordings and have not been driven yet.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.

@@ -63,6 +63,9 @@ class CarEvents:
       # clutch interval expires, even if EyeSight still reports cruise on.
       if CS.cruiseState.enabled and CS.blockPcmEnable:
         events.add(EventName.pcmDisable)
+      elif CS.cruiseState.enabled and CS_prev.cruiseState.enabled and CS_prev.wrxLkasReleased and not CS.wrxLkasReleased:
+        # The driver switched LKAS back on with EyeSight cruise still set.
+        events.add(EventName.pcmEnable)
 
     elif self.CP.brand == 'toyota':
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3

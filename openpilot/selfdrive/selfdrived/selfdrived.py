@@ -625,7 +625,8 @@ class SelfdriveD:
       self.enabled, self.active = self.state_machine.update(self.events)
       # Evaluate after the transition, including denied engagements and shifts.
       # Never claim EyeSight has canceled while it still reports active.
-      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and not self.enabled:
+      # Switching LKAS off asks for cruise without steering, so nothing is wrong.
+      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and not self.enabled and not CS.wrxLkasReleased:
         self.events.add(EventName.wrxCruiseActive)
     if self.mads is not None:
       self.mads.update(CS, self.mads_car_state_valid)
