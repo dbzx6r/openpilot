@@ -95,6 +95,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MadsMainCruiseAllowed", {PERSISTENT, BOOL, "1"}},
     {"MadsSteeringMode", {PERSISTENT, INT, "0"}},
     {"MadsUnifiedEngagementMode", {PERSISTENT, BOOL, "1"}},
+    {"NavEtaOnly", {PERSISTENT, BOOL, "0"}},
+    {"NavHome", {PERSISTENT | DONT_LOG, JSON}},
+    {"NavTimeZone", {PERSISTENT, STRING}},
+    {"NavWork", {PERSISTENT | DONT_LOG, JSON}},
     {"NavigationEnabled", {PERSISTENT, BOOL, "0"}},
     {"NavDestination", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"NetworkMetered", {PERSISTENT, BOOL}},
@@ -152,6 +156,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ChestnutLoading", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
     {"ChestnutRetry", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"Version", {PERSISTENT, STRING}},
-    {"WrxHazardPreview", {PERSISTENT, STRING, "Factory"}},
     {"WrxMads", {PERSISTENT, BOOL, "0"}},
+    {"WrxNavigation", {PERSISTENT, BOOL, "0"}},
 };

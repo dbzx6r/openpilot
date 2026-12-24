@@ -1,5 +1,72 @@
-from openpilot.selfdrive.ui.mici.layouts.settings.wrx_lighting import SubaruLightingButton
+from openpilot.selfdrive.navigation.address_search import ATTRIBUTION
+from openpilot.selfdrive.ui.mici.layouts.navigation import save_place
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.ui.lib.application import MousePos
 from openpilot.system.ui.widgets.scroller import NavScroller
+
+DIRECTIONS = ("turns + eta", "eta only")
+TIME_ZONES = {
+  "not set": "",
+  "pacific": "America/Los_Angeles",
+  "arizona": "America/Phoenix",
+  "mountain": "America/Denver",
+  "central": "America/Chicago",
+  "eastern": "America/New_York",
+  "alaska": "America/Anchorage",
+  "hawaii": "Pacific/Honolulu",
+}
+
+
+def exclusive_navigation(param: str):
+  """comma's map panel and the wrxPilot bubble share the screen, so turning one on turns the other off."""
+  def callback(checked: bool):
+    if checked:
+      ui_state.params.put_bool(param, False, block=True)
+  return callback
+
+
+class PlaceButton(BigButton):
+  def __init__(self, text: str, param: str):
+    super().__init__(text, "not set", description="Search for the address with OpenStreetMap. It is saved only on this device.\n" +
+                                                  "What you type is sent to OpenStreetMap's public search. " + ATTRIBUTION)
+    self._param = param
+    self.set_click_callback(lambda: save_place(param, lambda _: self.refresh()))
+    self.refresh()
+
+  def refresh(self):
+    place = ui_state.params.get(self._param)
+    self.set_value(place["name"] if place else "not set")
+
+
+class DirectionsToggle(BigMultiToggle):
+  def __init__(self):
+    super().__init__("directions", list(DIRECTIONS), description="Show the next turn as you get close, or only when you will arrive.")
+    self.refresh()
+
+  def refresh(self):
+    self.set_value(DIRECTIONS[ui_state.params.get_bool("NavEtaOnly")])
+
+  def _handle_mouse_release(self, mouse_pos: MousePos):
+    super()._handle_mouse_release(mouse_pos)
+    ui_state.params.put_bool("NavEtaOnly", self.value == DIRECTIONS[1], block=True)
+
+
+class TimeZoneButton(BigButton):
+  """Too many choices for pills. Each tap moves to the next zone."""
+  def __init__(self):
+    super().__init__("time zone", "not set", description="Shows the arrival time on the clock.\nWithout it, you see the minutes and miles left.")
+    self.set_click_callback(self._next)
+    self.refresh()
+
+  def refresh(self):
+    zone = ui_state.params.get("NavTimeZone") or ""
+    self.set_value(next((name for name, z in TIME_ZONES.items() if z == zone), "not set"))
+
+  def _next(self):
+    names = list(TIME_ZONES)
+    self.set_value(names[(names.index(self.value) + 1) % len(names)])
+    ui_state.params.put("NavTimeZone", TIME_ZONES[self.value], block=True)
 
 
 class WrxPilotLayoutMici(NavScroller):
@@ -7,4 +74,16 @@ class WrxPilotLayoutMici(NavScroller):
 
   def __init__(self):
     super().__init__()
-    self._scroller.add_widgets([SubaruLightingButton()])
+    self._navigation = BigParamControl("navigation", "WrxNavigation", toggle_callback=exclusive_navigation("NavigationEnabled"),
+                                       description="Adds a navigate button to the driving screen for home, work or any address.\n" +
+                                                   "Directions only. It does not steer or change lanes for you.\n" +
+                                                   "Needs comma prime and a connection. Replaces comma's navigation (alpha).")
+    self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle(), TimeZoneButton())
+    for option in self._options:
+      option.set_enabled(lambda: self._navigation._checked)
+    self._scroller.add_widgets([self._navigation, *self._options])
+
+  def show_event(self):
+    super().show_event()
+    for widget in (self._navigation, *self._options):
+      widget.refresh()

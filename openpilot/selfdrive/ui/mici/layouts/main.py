@@ -1,7 +1,9 @@
 import time
 import raylib_nb as rl
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import log
 from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
+from openpilot.selfdrive.ui.mici.layouts.navigation import NavigationPicker
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
@@ -33,7 +35,9 @@ class MiciMainLayout(Scroller):
     self._home_layout = MiciHomeLayout()
     self._alerts_layout = MiciOffroadAlerts()
     self._settings_layout = SettingsLayout()
-    self._car_onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked)
+    self._navigation_picker = NavigationPicker()
+    self._car_onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked,
+                                                 navigate_callback=lambda: gui_app.push_widget(self._navigation_picker))
     self._body_onroad_layout = BodyLayout()
 
     # Initialize widget rects
@@ -120,7 +124,11 @@ class MiciMainLayout(Scroller):
 
     # When car leaves standstill, pop nav stack and scroll to onroad
     CS = ui_state.sm["carState"]
-    if not CS.standstill and self._prev_standstill:
+    # A passenger may be typing an address, so the navigation picker stays open until an alert needs the screen
+    picking = gui_app.widget_in_stack(self._navigation_picker)
+    if picking and ui_state.started and ui_state.sm["selfdriveState"].alertStatus != log.SelfdriveState.AlertStatus.normal:
+      gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+    elif not CS.standstill and self._prev_standstill and not picking:
       gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
     self._prev_standstill = CS.standstill
 

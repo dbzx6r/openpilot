@@ -40,6 +40,13 @@ MADS is part of every build of this fork. There is no separate build or setup co
 | Blind spot display | Shows the car's own blind spot detections on the driving screen. |
 | Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. |
 
+**wrxPilot > navigation** adds a navigate button to the driving screen. Pick home, work or any address. The button stretches to show when you will arrive and grows as a turn gets close. "eta only" hides the turns. A passenger can type an address while the car is moving, and a steering or attention warning closes the picker. It gives directions only and never steers or changes lanes.
+
+- Routes and traffic come from comma's navigation service, so it needs comma prime and a connection.
+- Addresses are searched with [OpenStreetMap's Nominatim](https://operations.osmfoundation.org/policies/nominatim/). It receives what you type and the car's position rounded to a whole degree. © OpenStreetMap contributors.
+- Home and work stay on the device and are left out of drive logs. Drive logs do include your position and the current destination.
+- comma's own navigation (alpha) uses the same screen space, so turning one on turns the other off.
+
 These settings work together. Lane changes need 20 mph, so a signal pause cannot start during one. After a pause, MADS follows its normal rules, so while rolling it needs 10 mph to steer again.
 
 ### Limits

@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import CONFIDENCE_BALL_WIDTH, BlindSpotIndicators
+from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import NavigationBubble
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
@@ -159,7 +160,7 @@ class BookmarkIcon(Widget):
 
 
 class AugmentedRoadView(CameraView):
-  def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
+  def __init__(self, bookmark_callback=None, navigate_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
     super().__init__("camerad", stream_type)
     self._bookmark_callback = bookmark_callback
     self._set_placeholder_color(rl.BLACK)
@@ -182,6 +183,9 @@ class AugmentedRoadView(CameraView):
     self._long_indicator = LongIndicator()
     self._alert_renderer = AlertRenderer()
     self._blind_spot_indicators = BlindSpotIndicators()
+    self._navigation_bubble = self._child(NavigationBubble(navigate_callback))
+    self._navigation_bubble.set_enabled(lambda: self.enabled)
+    self._navigation_bubble.set_touch_valid_callback(lambda: self._touch_valid() and not self.is_swiping_left())
     self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
@@ -217,8 +221,8 @@ class AugmentedRoadView(CameraView):
       self._offroad_sublabel.set_text("to use openpilot")
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    # Don't trigger click callback if bookmark was triggered
-    if not self._bookmark_icon.interacting():
+    # Don't trigger click callback if bookmark was triggered, or the navigate button took the tap
+    if not self._bookmark_icon.interacting() and not self._navigation_bubble.contains(mouse_pos):
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
@@ -282,6 +286,9 @@ class AugmentedRoadView(CameraView):
     left, right = (LEFT_COLUMN_WIDTH, 0) if show_navigation else (0, CONFIDENCE_BALL_WIDTH)
     self._blind_spot_indicators.render(rl.Rectangle(self._content_rect.x + left, self._content_rect.y,
                                                     self._content_rect.width - left - right, self._content_rect.height))
+
+    self._navigation_bubble.set_hidden(show_navigation or alert_to_render is not None)
+    self._navigation_bubble.render_in(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(self._content_rect)
