@@ -99,6 +99,10 @@ class UIState:
     self.nav_destination_set: bool = self.nav_destination is not None
     self.blind_spot: bool = self.params.get_bool("BlindSpot")
     self.lead_speed: bool = self.params.get_bool("LeadCarSpeed")
+    self.lead_gap: bool = self.params.get_bool("LeadCarGap")
+    self.wrx_home: bool = self.params.get_bool("WrxHome")
+    self.wrx_drive_card: bool = self.params.get_bool("WrxDriveCard")
+    self.wrx_color: str = self.params.get("WrxCarColor", return_default=True)
     self.wrx_navigation: bool = self.params.get_bool("WrxNavigation")
     self.nav_eta_only: bool = self.params.get_bool("NavEtaOnly")
     self.nav_time_zone: str = self.params.get("NavTimeZone") or ""
@@ -282,6 +286,10 @@ class UIState:
     self.nav_destination_set = self.nav_destination is not None
     self.blind_spot = self.params.get_bool("BlindSpot")
     self.lead_speed = self.params.get_bool("LeadCarSpeed")
+    self.lead_gap = self.params.get_bool("LeadCarGap")
+    self.wrx_home = self.params.get_bool("WrxHome")
+    self.wrx_drive_card = self.params.get_bool("WrxDriveCard")
+    self.wrx_color = self.params.get("WrxCarColor", return_default=True)
     self.wrx_navigation = self.params.get_bool("WrxNavigation")
     self.nav_eta_only = self.params.get_bool("NavEtaOnly")
     self.nav_time_zone = self.params.get("NavTimeZone") or ""
@@ -331,6 +339,10 @@ class Device:
     # Override the interactive timeout duration temporarily
     self._override_interactive_timeout = timeout
     self._reset_interactive_timeout()
+
+  def clear_override_interactive_timeout(self) -> None:
+    # Keeps the time that is left, so closing a screen because of the timeout doesn't turn the display back on
+    self._override_interactive_timeout = None
 
   @property
   def interactive_timeout(self) -> int:

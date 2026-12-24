@@ -88,6 +88,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LivestreamRequestKeyframe", {CLEAR_ON_MANAGER_START | DONT_LOG, BOOL}},
     {"LiveTorqueParameters", {PERSISTENT | DONT_LOG, BYTES}},
     {"LocationFilterInitialState", {PERSISTENT, BYTES}},
+    {"LeadCarGap", {PERSISTENT, BOOL, "0"}},
     {"LeadCarSpeed", {PERSISTENT, BOOL, "0"}},
     {"LeadDepartAlert", {PERSISTENT, BOOL, "0"}},
     {"LateralManeuverMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
@@ -160,5 +161,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ChestnutRetry", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"Version", {PERSISTENT, STRING}},
     {"WrxMads", {PERSISTENT, BOOL, "0"}},
+    {"WrxBestDrive", {PERSISTENT, INT, "0"}},
+    {"WrxCarColor", {PERSISTENT, STRING, "ceramic white"}},
+    {"WrxDriveCard", {PERSISTENT, BOOL, "0"}},
+    {"WrxHome", {PERSISTENT, BOOL, "0"}},
+    {"WrxLastDrive", {PERSISTENT | DONT_LOG, JSON}},
     {"WrxNavigation", {PERSISTENT, BOOL, "0"}},
 };

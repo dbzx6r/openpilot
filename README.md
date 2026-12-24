@@ -31,10 +31,21 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 | Feature | What it does | Made by |
 | --- | --- | --- |
 | Lead car speed | Shows the speed of the car ahead with a pointer to it. The WRX estimates it from the camera. | sunnypilot, adapted |
+| Seconds behind | Shows how many seconds you are behind the car ahead, next to its speed. | sunnypilot, adapted |
 | Blind spot display | Shows the car's own blind spot detections. | sunnypilot, adapted |
 | Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. | sunnypilot, adapted |
 | Lead car alert | Chimes when you are stopped and the car ahead drives away. | sunnypilot, adapted |
 | Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. | sunnypilot, adapted |
+
+### Your WRX on screen
+
+These are options in the wrxPilot menu. They are visual only.
+
+| Feature | What it does | Made by |
+| --- | --- | --- |
+| wrxPilot home | Shows a drawn 2022+ WRX on an animated road. The sun, moon and stars follow the real sky where you last drove. | wrxPilot |
+| After-drive card | After you park, shows a smoothness score, your speed and your route as a line of light. The score is about comfort, not safety. It saves the route's shape without a map or location. | wrxPilot |
+| Car color | Picks the color of the drawn car. | wrxPilot |
 
 ### Navigation
 
@@ -55,7 +66,7 @@ Everything else, including the driving model, lane changes and driver monitoring
 The software checks pass. On the road:
 
 - **Driven on a 2024 WRX:** MADS, steering through shifts, low speed hold and restart.
-- **Not driven yet:** the newest steering timing fix, all of navigation, and every setting in the sunnypilot menu except MADS.
+- **Not driven yet:** the newest steering timing fix, all of navigation, the new home screen and after-drive card, and every setting in the sunnypilot menu except MADS.
 - **Never tested on a 2026.**
 
 ## Supported cars

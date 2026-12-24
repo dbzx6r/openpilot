@@ -1,5 +1,6 @@
 from openpilot.selfdrive.navigation.address_search import ATTRIBUTION
 from openpilot.selfdrive.ui.mici.layouts.navigation import save_place
+from openpilot.selfdrive.ui.mici.scenery.wrx import PAINTS
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import MousePos
@@ -55,7 +56,7 @@ class DirectionsToggle(BigMultiToggle):
 class TimeZoneButton(BigButton):
   """Too many choices for pills. Each tap moves to the next zone."""
   def __init__(self):
-    super().__init__("time zone", "not set", description="Shows the arrival time on the clock.\nWithout it, you see the minutes and miles left.")
+    super().__init__("time zone", "not set", description="Shows the arrival time on the clock.\nThe wrxPilot home screen uses it for its greeting.")
     self.set_click_callback(self._next)
     self.refresh()
 
@@ -69,6 +70,22 @@ class TimeZoneButton(BigButton):
     ui_state.params.put("NavTimeZone", TIME_ZONES[self.value], block=True)
 
 
+class CarColorButton(BigButton):
+  """Each tap moves to the next color."""
+  def __init__(self):
+    super().__init__("car color", "", description="The color of the WRX on the wrxPilot screens.")
+    self.set_click_callback(self._next)
+    self.refresh()
+
+  def refresh(self):
+    self.set_value(ui_state.params.get("WrxCarColor", return_default=True))
+
+  def _next(self):
+    names = list(PAINTS)
+    self.set_value(names[(names.index(self.value) + 1) % len(names) if self.value in names else 0])
+    ui_state.params.put("WrxCarColor", self.value, block=True)
+
+
 class WrxPilotLayoutMici(NavScroller):
   """Features made for this fork."""
 
@@ -78,12 +95,17 @@ class WrxPilotLayoutMici(NavScroller):
                                        description="Adds a navigate button to the driving screen for home, work or any address.\n" +
                                                    "Directions only. It does not steer or change lanes for you.\n" +
                                                    "Needs comma prime and a connection. Replaces comma's navigation (alpha).")
-    self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle(), TimeZoneButton())
+    home = BigParamControl("wrxPilot home", "WrxHome", description="Your WRX on an animated road, under the sky as it is right now.")
+    drive_card = BigParamControl("after-drive card", "WrxDriveCard",
+                                 description="A smoothness score and your route as a line of light, after you park.\n" +
+                                             "It covers the whole drive, whoever steered. No map or location is saved with it.")
+    self._screens = (home, drive_card, CarColorButton(), TimeZoneButton())
+    self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle())
     for option in self._options:
       option.set_enabled(lambda: self._navigation._checked)
-    self._scroller.add_widgets([self._navigation, *self._options])
+    self._scroller.add_widgets([*self._screens, self._navigation, *self._options])
 
   def show_event(self):
     super().show_event()
-    for widget in (self._navigation, *self._options):
+    for widget in (*self._screens, self._navigation, *self._options):
       widget.refresh()
