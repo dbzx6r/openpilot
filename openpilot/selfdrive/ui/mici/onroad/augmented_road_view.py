@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
+from openpilot.selfdrive.ui.mici.onroad.lead_speed import LeadSpeed
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
@@ -183,6 +184,7 @@ class AugmentedRoadView(CameraView):
     self._long_indicator = LongIndicator()
     self._alert_renderer = AlertRenderer()
     self._blind_spot_indicators = BlindSpotIndicators()
+    self._lead_speed = LeadSpeed(self._model_renderer.project_lead)
     self._navigation_bubble = self._child(NavigationBubble(navigate_callback))
     self._navigation_bubble.set_enabled(lambda: self.enabled)
     self._navigation_bubble.set_touch_valid_callback(lambda: self._touch_valid() and not self.is_swiping_left())
@@ -284,8 +286,10 @@ class AugmentedRoadView(CameraView):
     self._blind_spot_indicators.set_hidden(alert_to_render is not None)
     # Stay clear of the left column with navigation, and of the confidence ball without it
     left, right = (LEFT_COLUMN_WIDTH, 0) if show_navigation else (0, CONFIDENCE_BALL_WIDTH)
-    self._blind_spot_indicators.render(rl.Rectangle(self._content_rect.x + left, self._content_rect.y,
-                                                    self._content_rect.width - left - right, self._content_rect.height))
+    overlay_rect = rl.Rectangle(self._content_rect.x + left, self._content_rect.y, self._content_rect.width - left - right, self._content_rect.height)
+    self._blind_spot_indicators.render(overlay_rect)
+    self._lead_speed.set_hidden(show_navigation or alert_to_render is not None)
+    self._lead_speed.render(overlay_rect)
 
     self._navigation_bubble.set_hidden(show_navigation or alert_to_render is not None)
     self._navigation_bubble.render_in(self._content_rect)

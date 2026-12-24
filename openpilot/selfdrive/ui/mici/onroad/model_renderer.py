@@ -198,6 +198,14 @@ class ModelRenderer(BaseModelRenderer):
         edges.append(f.update(y))
       self._stop_point.bar = self._get_lead_bar(lane, d_stop, 0.0, edges)
 
+  def project_lead(self, d_rel: float, y_rel: float) -> tuple[float, float] | None:
+    """Screen position of the road under a lead car"""
+    path, x = self._path.raw_points, d_rel + RADAR_TO_CAMERA
+    if len(path) == 0 or not 0 < x < MAX_DRAW_DISTANCE:
+      return None
+    px, py, pz = self._car_space_transform @ np.array([x, -y_rel, np.interp(x, path[:, 0], path[:, 2]) + self._path_offset_z])
+    return (self._rect.x + px / pz, self._rect.y + py / pz) if pz > 1e-3 else None
+
   def _get_lead_bar(self, lane, d_rel, y_rel, edges=(-LEAD_BAR_WIDTH / 2, LEAD_BAR_WIDTH / 2)):
     # bar on the road behind the lead, following the lane
     x = np.array([d_rel, d_rel - min(6.0, 0.25 * d_rel)])

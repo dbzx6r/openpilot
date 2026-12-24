@@ -60,6 +60,9 @@ class SunnypilotLayoutMici(NavScroller):
                                               "This is a guess from the camera and can be wrong. Always check the light.")
     lead_depart = BigParamControl("lead car alert", "LeadDepartAlert",
                                   description="Chime when you are stopped and the car ahead drives away.")
+    lead_speed = BigParamControl("lead car speed", "LeadCarSpeed",
+                                 description="Show the speed of the car ahead on the driving screen.\n" +
+                                             "On cars without radar support this is estimated from the camera.")
     blind_spot = BigParamControl("blind spot display", "BlindSpot",
                                  description="Show a warning on the driving screen when the car detects something in your blind spot.\n" +
                                              "Needs a car with blind spot monitoring. Always check yourself.")
@@ -67,7 +70,7 @@ class SunnypilotLayoutMici(NavScroller):
     quiet_mode = BigParamControl("quiet mode", "QuietMode",
                                  description="Mute the engage, disengage and can't engage sounds.\n" +
                                              "Warnings, driver monitoring and the alerts you turn on here still play.")
-    self._toggles += [self._blinker_pause, green_light, lead_depart, blind_spot, quiet_mode]
+    self._toggles += [self._blinker_pause, green_light, lead_depart, lead_speed, blind_spot, quiet_mode]
 
     widgets = list(self._toggles)
     widgets.insert(widgets.index(self._blinker_pause) + 1, self._pause_speed)

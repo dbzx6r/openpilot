@@ -97,6 +97,7 @@ class UIState:
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
     self.nav_destination_set: bool = self.params.get("NavDestination") is not None
     self.blind_spot: bool = self.params.get_bool("BlindSpot")
+    self.lead_speed: bool = self.params.get_bool("LeadCarSpeed")
     self.wrx_navigation: bool = self.params.get_bool("WrxNavigation")
     self.nav_eta_only: bool = self.params.get_bool("NavEtaOnly")
     self.nav_time_zone: str = self.params.get("NavTimeZone") or ""
@@ -278,6 +279,7 @@ class UIState:
     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
     self.nav_destination_set = self.params.get("NavDestination") is not None
     self.blind_spot = self.params.get_bool("BlindSpot")
+    self.lead_speed = self.params.get_bool("LeadCarSpeed")
     self.wrx_navigation = self.params.get_bool("WrxNavigation")
     self.nav_eta_only = self.params.get_bool("NavEtaOnly")
     self.nav_time_zone = self.params.get("NavTimeZone") or ""

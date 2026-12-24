@@ -37,6 +37,7 @@ MADS is part of every build of this fork. There is no separate build or setup co
 | Pause when signaling | Releases the wheel while one turn signal is on below 10, 15 or 20 mph. Hazard lights do not count. |
 | Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. |
 | Lead car alert | Chimes when you are stopped and the car ahead drives away. |
+| Lead car speed | Shows the speed of the car ahead, with a pointer to it on the driving screen. On the WRX this is estimated from the camera. |
 | Blind spot display | Shows the car's own blind spot detections on the driving screen. |
 | Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. |
 
