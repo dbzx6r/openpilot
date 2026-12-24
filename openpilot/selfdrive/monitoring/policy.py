@@ -4,7 +4,6 @@ import numpy as np
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.subaru.values import wrx_mads_shift
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import DT_DMON
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -512,9 +511,9 @@ class DriverMonitoring:
       car_speed = cs.vEgo
       enabled = sd.enabled or sd.wrxMadsEngaged
       wrong_gear = cs.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-      if sd.wrxMadsEngaged and (cs.wrxStandbyDrive or wrx_mads_shift(cs) or cs.wrxShiftPause):
+      if sd.wrxMadsEngaged and cs.wrxStandbyDrive:
         wrong_gear = False
-      # A WRX in forward gear can hold steering or restart below the usual alert floor.
+      # A WRX rolling forward can hold steering or restart below the usual alert floor.
       # The interface checks both raw and filtered speed in blockPcmEnable.
       wrx_standby = (sd.wrxMadsEngaged and not sd.enabled and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
                      cs.wrxStandbyDrive and not cs.standstill and not cs.blockPcmEnable)

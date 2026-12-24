@@ -6,12 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from opendbc.car import gen_empty_fingerprint
-from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.structs import car
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR
-from opendbc.car.subaru.wrx_mads import WrxC2Interface, WrxC3Interface, WrxContinuityInterface, WrxMadsInterface, WrxTouchInterface
+from opendbc.car.subaru.wrx_mads import WrxDriveInterface, WrxMadsInterface
 from openpilot.cereal import messaging
 from openpilot.selfdrive.car import card, wrx_mads
 
@@ -27,7 +26,7 @@ class TestWrxStartup(unittest.TestCase):
     self.addCleanup(self.temp.cleanup)
     self.obj = Path(self.temp.name, "panda/board/obj")
     self.obj.mkdir(parents=True)
-    version = b"DEV-12345678-DEBUG-WRX-MADS"
+    version = b"DEV-12345678-C6-DEBUG-WRX-MADS"
     (self.obj / "version").write_bytes(version)
     (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")
     self.enterContext(patch.object(wrx_mads, 'BASEDIR', self.temp.name))
@@ -65,28 +64,25 @@ class TestWrxStartup(unittest.TestCase):
 
     return device.CI
 
-  def test_continuity_requires_matching_firmware_and_opt_in(self):
-    self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
-    previous = b"DEV-12345678-C1-DEBUG-WRX-MADS"
-    (self.obj / "version").write_bytes(previous)
-    (self.obj / "panda_h7.bin.signed").write_bytes(previous + b"\x00")
-    self.assertIs(type(self.start(self.stock(), (0x209, 1024))), WrxMadsInterface)
-    for marker, interface, shift_mph in (("C2", WrxC2Interface, 16), ("C3", WrxC3Interface, 10), ("C4", WrxContinuityInterface, 10),
-                                         ("C5", WrxTouchInterface, 10)):
-      self.settings["WrxMads"] = True
-      version = f"DEV-12345678-{marker}-DEBUG-WRX-MADS".encode()
-      (self.obj / "version").write_bytes(version)
-      # The signed image still belongs to the previous build.
-      self.assertIs(type(self.start(self.stock())), CarInterface)
-      self.assertFalse(wrx_mads.wrx_mads_build(continuity=True))
-      (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")
-      self.assertTrue(wrx_mads.wrx_mads_build(continuity=True))
-      for bsd, param in ((False, 0x209), (True, 0x109)):
-        ci = self.start(self.stock(bsd), (param, 1024))
-        self.assertIs(type(ci), interface)
-        self.assertEqual(ci.SHIFT_SPEED, shift_mph * CV.MPH_TO_MS)
-      self.settings["WrxMads"] = False
-      self.assertIs(type(self.start(self.stock())), CarInterface)
+  def test_requires_matching_firmware_and_opt_in(self):
+    for bsd, param in ((False, 0x209), (True, 0x109)):
+      self.assertIs(type(self.start(self.stock(bsd), (param, 1024))), WrxDriveInterface)
+    self.assertTrue(wrx_mads.wrx_mads_build())
+    self.settings["WrxMads"] = False
+    self.assertIs(type(self.start(self.stock())), CarInterface)
+    self.settings["WrxMads"] = True
+    # The signed image belongs to a different build than the version file.
+    (self.obj / "version").write_bytes(b"DEV-87654321-C6-DEBUG-WRX-MADS")
+    self.assertFalse(wrx_mads.wrx_mads_build())
+    self.assertIs(type(self.start(self.stock())), CarInterface)
+    # Panda builds with other driving rules.
+    for marker in ("", "-C1", "-C4", "-C5", "-C7", "-C66"):
+      with self.subTest(marker=marker):
+        version = f"DEV-12345678{marker}-DEBUG-WRX-MADS".encode()
+        (self.obj / "version").write_bytes(version)
+        (self.obj / "panda_h7.bin.signed").write_bytes(version + b"\x00")
+        self.assertFalse(wrx_mads.wrx_mads_build())
+        self.assertIs(type(self.start(self.stock())), CarInterface)
 
   def test_bsd_and_brake_policy(self):
     for bsd, param in ((False, 0x209), (True, 0x109)):

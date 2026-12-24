@@ -1,28 +1,31 @@
-"""Replay through the WRX session, controlsd, angle controller and both C safety copies."""
+"""Replay shifts, braking and coasting through the WRX session, controlsd, angle controller and both C safety copies."""
 import unittest
 
 from opendbc.car import structs
 from opendbc.car.subaru.values import CAR
-from opendbc.car.subaru.wrx_mads import Restart, WrxContinuityInterface, WrxTouchInterface
+from opendbc.car.subaru.wrx_mads import Restart, WrxDriveInterface
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.car.wrx_mads import update_permission
 from openpilot.selfdrive.controls.tests import test_wrx_lateral
 from openpilot.selfdrive.selfdrived.tests import test_wrx_mads
-from openpilot.tools.wrx.check_mads import WrxMadsHarness, packet
+from openpilot.tools.wrx.check_mads import WrxMadsHarness
 from openpilot.tools.wrx.check_restart import wheels
-from openpilot.tools.wrx.shift_replay import WrxShiftInterface
 
 E = log.OnroadEvent.EventName
+# Gear, clutch, neutral. A press, the lever in neutral, coasting with the
+# clutch up, and the delay before the car reports the new gear.
+COASTING = ((3, True, False), (0, True, False), (0, True, True), (0, False, True), (0, False, False))
+KPH = 1.609344
 
 
-class ShiftHarness(WrxMadsHarness):
-  mads_interface = WrxShiftInterface
+class DriveHarness(WrxMadsHarness):
+  mads_interface = WrxDriveInterface
 
   @classmethod
   def setUpClass(cls):
-    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_shift_replay=True))
+    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_continuity=True))
 
   def safety_library(self):
     return self.safety
@@ -78,407 +81,189 @@ class ShiftHarness(WrxMadsHarness):
     self.engage()
     self.assertTrue(all(self.cycle(True, extra=wheels(72, 3))))
 
-  def check_edge(self, frames, accepted):
-    # Deliver distinct packets to Panda in order, then drain them in one host tick.
-    packets = []
-    for i, frame in enumerate(frames, 1):
-      stamp = self.now + i * 1_000_000
-      self.lib.set_timer(stamp // 1000)
-      self.assertTrue(self.lib.safety_rx_hook(packet(frame)))
-      packets.append((stamp, [frame]))
-    cs = self.ci.update(packets)
-    self.assertTrue(cs.canValid)
-    self.assertFalse(cs.wrxStandbyDrive)
-    self.assertEqual(self.lib.safety_tx_hook(packet(self.angle)), accepted)
-    self.assertEqual(cs.wrxStandbyShift, accepted)
+  def check(self, active, speed, state=(3, False, False), extra=None, **kwargs):
+    # cycle() also fails if either safety copy rejects any frame.
+    self.assertEqual(set(self.cycle(True, extra={**wheels(speed, *state), **(extra or {})}, **kwargs)), {active}, (speed, state))
+    self.assertFalse(self.lib.get_controls_allowed())
+    if active:
+      cs = self.ci.CS.out
+      self.assertTrue(cs.wrxStandbyDrive)
+      self.assertEqual(cs.gearShifter, 'drive')
+      self.assertFalse(cs.carNotReady or cs.blockPcmEnable)
+      self.assertNotIn(E.wrongGear, self.sd.events.names)
 
 
-class TestShift(ShiftHarness):
-  def test_brake_release_alone_cannot_arm_clutch_entry(self):
-    self.moving()
-    self.assertTrue(all(self.cycle(True, brake=True)))
-    # A brake release can precede clutch-in without a new steering send.
-    # The last accepted request was under braking and cannot arm this shift.
-    release = self.pack("Brake_Status", 1, {"Brake": 0})
-    down = self.pack("Cruise_Status", 1, wheels(72, 3, True)["Cruise_Status"])
-    self.check_edge([release, down], False)
-
-  def test_clutch_edge_with_multiple_status_reports(self):
-    for before, after, accepted in (((3,), (), True), ((0,), (), False), ((), (0,), False)):
-      with self.subTest(before=before, after=after):
+class TestDrive(DriveHarness):
+  def test_every_shift_position(self):
+    for brake in (False, True):
+      with self.subTest(brake=brake):
         self.moving()
+        for state in (*COASTING, (4, False, False)):
+          for _ in range(3):
+            self.check(True, 72, state, brake=brake)
 
-        def status(gear, clutch=False):
-          return self.pack("Cruise_Status", 1, wheels(72, gear, clutch)["Cruise_Status"])
+  def test_brake_and_clutch_in_either_order(self):
+    for speed in (20, 40, 110):  # 12, 25 and 68 mph
+      for first, second in (((3, False, False), True), ((0, True, False), False)):
+        with self.subTest(speed=speed, brake_first=second):
+          self.moving()
+          self.check(True, speed)
+          self.check(True, speed, first, brake=second)
+          self.check(True, speed, (0, True, False), brake=True)
+          self.check(True, speed, (0, False, True), brake=True)
+          self.check(True, speed, (0, False, True))
+          self.check(True, speed, (2, False, False))
 
-        frames = [status(g) for g in before] + [status(0, True)] + [status(g) for g in after]
-        self.check_edge(frames, accepted)
-        if accepted:
-          self.assertEqual(self.ci._shift.wrx_shift_start, self.now + 2_000_000)
-
-  def test_shift(self):
+  def test_recorded_slowdown_stop_and_launch(self):
+    # Route 2b, 14:38:48. The clutch went in at 19 mph while braking, the
+    # car coasted in neutral with the clutch up, stopped and pulled away.
     self.moving()
-    for gear, neutral in [(3, False), (0, False), (0, True), (0, False)]:
+    for mph, state in ((19, (3, False, False)), (18, (0, True, False)), (15, (0, True, True)), (12, (0, True, True)),
+                       (9, (0, False, True)), (7, (0, False, True)), (5.5, (0, False, True)), (4.5, (0, False, True)), (4, (0, False, True))):
       for _ in range(6):
-        self.assertTrue(all(self.cycle(True, extra=wheels(72, gear, True, neutral))))
-        self.assertNotEqual(self.ci.CS.out.gearShifter, 'drive')
-        self.assertFalse(self.ci.CS.out.wrxStandbyDrive)
-        self.assertTrue(self.ci.CS.out.wrxStandbyShift)
-        self.assertIn(E.wrongGear, self.sd.events.names)
-        self.assertFalse(self.lib.get_controls_allowed())
-        self.assertTrue(any(self.angle[1][5:7]))
-    self.assertTrue(all(self.cycle(True, extra=wheels(72, 4))))
-    self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-
-  def test_clutch_release_waits_for_indicated_gear(self):
-    self.moving()
-    self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True))))
-    for _ in range(4):
-      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0))))
-      self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-      self.assertTrue(self.mads_session.enabled)
-    self.assertTrue(all(self.cycle(True, extra=wheels(72, 4))))
-
-  def test_double_clutch_no_second_start(self):
-    self.moving()
-    for neutral in (False, True):
-      self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True, neutral))))
-    for clutch, neutral in ((False, True), (False, True), (True, True), (True, False), (False, False)):
-      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0, clutch, neutral))))
-      self.assertTrue(self.mads_session.enabled)
-    self.assertTrue(all(self.cycle(True, extra=wheels(72, 2))))
-
-  def test_timeout(self):
-    self.moving()
-    for _ in range(60):
-      self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True))))
-    for _ in range(4):
-      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0, True))))
-
-  def test_no_prior_request(self):
-    self.start()
-    for _ in range(3):
-      self.cycle(False)
-    down = wheels(72, 0, True)
-    self.cycle(True, pulse=True, extra=down)
-    for _ in range(5):
-      self.assertFalse(any(self.cycle(True, extra=down)))
-      self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-
-  def test_clutch_to_stop(self):
-    self.moving()
-    self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(28, 0, True))))
-    for speed in (25, 28, 0, 36):
-      self.assertFalse(any(self.cycle(True, extra=wheels(speed, 0, True))))
-      self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-
-  def test_rejected_angle_requires_recovery_in_gear(self):
-    for at_entry in (True, False):
-      with self.subTest(at_entry=at_entry):
-        self.moving()
-        down = wheels(72, 0, True)
-        if not at_entry:
-          self.assertTrue(all(self.cycle(True, extra=down)))
-        self.assertFalse(any(self.cycle(True, extra=down, feedback=[(0x124, self.angle[1], 0xC0)])))
-        self.assertFalse(any(self.cycle(True, extra=down, feedback=[(0x124, self.angle[1], 0x80)])))
-        self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-        self.assertTrue(all(self.cycle(True, extra=wheels(72, 4))))
-
-  def test_expired_request_cannot_start_or_extend_shift(self):
-    self.moving()
-    down = wheels(72, 0, True)
-    self.assertTrue(all(self.cycle(True, extra=down)))
-    self.ci._last_request = self.now - 90_000_000  # Next update is exactly 100 ms.
-    self.assertFalse(any(self.cycle(True, extra=down)))
-    self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-
-  def test_deadline_between_update_and_apply(self):
-    self.moving()
-    for _ in range(2):
-      self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True))))
-    self.assertTrue(self.ci.CS.out.wrxStandbyShift)
-    cc = self.fx.sm['carControl']
-    cc.wrxMadsMonoTime = self.now
-    self.ci._shift.wrx_shift_start = self.now - 2_999_000_000
-    _, sends = self.ci.apply(cc.as_reader(), self.now + 1_000_000)
-    self.assertEqual([data[1] & 16 for addr, data, _ in sends if addr == 0x124], [0])
-    self.assertFalse(self.ci._holding)
-
-  def test_withdrawal_lasts_through_clutch_hold(self):
-    for reason in ('brake', 'driver', 'cancel', 'eyesight', 'monitoring', 'main', 'reverse', 'ambiguous'):
-      with self.subTest(reason=reason):
-        self.moving()
-        down = wheels(72, 0, True)
-        self.assertTrue(all(self.cycle(True, extra=down)))
-        self.assertTrue(all(self.cycle(True, extra=down)))
-        self.assertEqual(self.tick % 10, 0)  # BodyInfo is sent at 10 Hz.
-        fields = {'driver': {'Steering_Torque': {'Steer_Torque_Sensor': 90}},
-                  'eyesight': {'ES_LKAS_ANGLE': {'LKAS_Request': 1}},
-                  'reverse': {'BodyInfo': {'WRX_Reverse': 1}},
-                  'ambiguous': wheels(72, 0, True, direction=3)}
-        self.fx.sm['driverMonitoringState'].lockout = reason == 'monitoring'
-        self.assertFalse(any(self.cycle(reason != 'main', extra={**down, **fields.get(reason, {})},
-                                        brake=reason == 'brake', cancel=reason == 'cancel')))
-        self.fx.sm['driverMonitoringState'].lockout = False
-        self.assertFalse(any(self.cycle(True, extra=down)))
-        self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-
-
-CombinedInterface = WrxContinuityInterface
-
-
-class TestRestartShift(ShiftHarness):
-  mads_interface = CombinedInterface
-
-  @classmethod
-  def setUpClass(cls):
-    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_continuity=True))
-
-  def launch(self):
-    self.moving()
-    for _ in range(3):
-      self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
+        self.check(True, mph * KPH, state, brake=True)
+    for mph in (2.5, 1, 0):
+      for _ in range(3):
+        self.check(False, mph * KPH, (0, False, True), brake=True)
+        self.assertTrue(self.mads_session.enabled)
+    for _ in range(80):
+      self.check(False, 0, (0, False, True), brake=True)
+    self.assertTrue(self.mads_session.enabled)
     self.assertEqual(self.ci.restart, Restart.STOPPED)
-    self.assertFalse(any(self.cycle(True, extra=wheels(4))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(12))))
-    self.assertEqual(self.ci.restart, Restart.LAUNCH)
-    for state in (self.lib.safety_a.state, self.lib.safety_b.state):
-      self.assertEqual(state.wrx_restart, Restart.LAUNCH.value)
+    for state in ((0, True, True), (0, True, False)):
+      self.check(False, 0, state)
+    self.check(False, 2 * KPH, (0, True, False))
+    # Steering returns while the clutch is still slipping.
+    self.cycle(True, extra=wheels(5 * KPH, 0, True))
+    self.check(True, 5 * KPH, (0, True, False))
+    self.check(True, 7 * KPH, (0, False, False))
+    self.check(True, 10 * KPH, (1, False, False))
 
-  def test_entry_hold_and_unqualified_reentry(self):
+  def test_long_coast(self):
+    self.moving()
+    for i in range(200):  # 10 s
+      self.check(True, 72, COASTING[i % 5], brake=i % 40 < 20)
+
+  def test_start_with_the_clutch_in(self):
     self.start()
-    below, above = wheels(282 * 0.057), wheels(283 * 0.057)
-    for _ in range(3):
-      self.assertFalse(any(self.cycle(False, extra=below)))
-    self.assertFalse(any(self.cycle(True, pulse=True, extra=below)))
-    self.assertFalse(any(self.cycle(True, extra=below)))
-    self.assertEqual(self.ci.restart, Restart.WAIT)
-    for _ in range(10):
-      self.cycle(True, extra=above)
-    self.assertTrue(all(self.cycle(True, extra=above)))
-    self.assertTrue(all(self.cycle(True, extra=wheels(85 * 0.057), brake=True)))
-    self.assertFalse(any(self.cycle(True, extra=wheels(84 * 0.057))))
-    self.assertEqual(self.ci.restart, Restart.MOVING)
-    self.assertFalse(any(self.cycle(True, extra=wheels(12))))
-    # Raw speed has crossed entry but the filtered estimate is still below it.
-    self.assertFalse(any(self.cycle(True, extra=wheels(18))))
-    self.assertGreater(self.ci.CS.out.vEgoRaw, self.ci.ENTRY_SPEED)
-    self.assertLess(self.ci.CS.out.vEgo, self.ci.ENTRY_SPEED)
-    self.cycle(True, extra=wheels(18))
-    self.assertTrue(all(self.cycle(True, extra=wheels(18))))
+    down = wheels(72, 0, True)
+    for _ in range(4):
+      self.cycle(False, extra=down)
+    self.assertFalse(any(self.cycle(True, pulse=True, extra=down)))
+    self.cycle(True, extra=down)
+    self.check(True, 72, (0, True, False))
+
+  def test_speed_floors(self):
+    below, above = 282 * 0.057, 283 * 0.057
+    self.moving()
+    for state in COASTING:
+      with self.subTest(state=state):
+        self.check(True, 85 * 0.057, state, brake=True)
+        self.check(False, 84 * 0.057, state)
+        self.assertEqual(self.ci.restart, Restart.MOVING)
+        self.check(False, below, state)  # A dip without a stop is a new start.
+        for _ in range(12):
+          self.cycle(True, extra=wheels(above, *state))
+        self.check(True, above, state)
 
   def test_launch_and_repeated_creep(self):
-    self.launch()
+    self.moving()
+    for _ in range(3):
+      self.check(False, 0, (0, True, False))
+    self.assertEqual(self.ci.restart, Restart.STOPPED)
+    self.check(False, 4)
+    self.check(True, 12)
+    for state in (self.lib.safety_a.state, self.lib.safety_b.state):
+      self.assertEqual(state.wrx_restart, Restart.LAUNCH.value)
     for _ in range(2):
-      self.assertFalse(any(self.cycle(True, extra=wheels(84 * 0.057))))
+      self.check(False, 84 * 0.057)
       self.assertEqual(self.ci.restart, Restart.CREEP)
-      self.assertFalse(any(self.cycle(True, extra=wheels(85 * 0.057), brake=True)))
+      # Braking cannot start steering, in gear or not.
+      self.check(False, 85 * 0.057, (0, True, False), brake=True)
       self.assertEqual(self.ci.restart, Restart.LAUNCH)
-      self.assertTrue(all(self.cycle(True, extra=wheels(9))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(18))))
+      self.check(True, 9, (0, True, False))
+    self.check(True, 18)
     self.assertEqual(self.ci.restart, Restart.MOVING)
-    self.assertFalse(any(self.cycle(True, extra=wheels(12, 0, True))))
-    self.assertFalse(any(self.cycle(True, extra=wheels(12, 1))))
 
-  def test_wheel_crossing_and_clutch_edge_order(self):
-    for wheels_first in (False, True):
-      with self.subTest(wheels_first=wheels_first):
-        self.launch()
-        wheel = self.pack("Wheel_Speeds", 1, wheels(34)["Wheel_Speeds"])
-        down = self.pack("Cruise_Status", 1, wheels(34, 0, True)["Cruise_Status"])
-        self.check_edge([wheel, down] if wheels_first else [down, wheel], wheels_first)
+  def test_vetoes_while_coasting(self):
+    fields = {'driver': {'Steering_Torque': {'Steer_Torque_Sensor': 151}},
+              'eyesight': {'ES_LKAS_ANGLE': {'LKAS_Request': 1}},
+              'reverse': {'BodyInfo': {'WRX_Reverse': 1}},
+              'rollback': {'WRX_Direction': {f'State_{i}': 3 for i in range(1, 5)}},
+              'one wheel': {'WRX_Direction': {'State_1': 1, 'State_2': 1, 'State_3': 3, 'State_4': 1}},
+              'unknown gear': {'Cruise_Status': {'WRX_Gear_Indicator': 7, 'Clutch_Depressed': 1}}}
+    ends = ('eyesight', 'reverse', 'rollback', 'one wheel', 'unknown gear', 'main')
+    for speed in (23, 72):
+      for reason in (*fields, 'cancel', 'monitoring', 'main'):
+        with self.subTest(speed=speed, reason=reason):
+          self.moving()
+          for _ in range(2):
+            self.check(True, speed, (0, True, False), brake=True)
+          while self.tick % 10:  # BodyInfo is sent at 10 Hz.
+            self.check(True, speed, (0, True, False), brake=True)
+          self.fx.sm['driverMonitoringState'].lockout = reason == 'monitoring'
+          extra = {**wheels(speed, 0, True), **fields.get(reason, {})}
+          self.assertFalse(any(self.cycle(reason != 'main', extra=extra, brake=True, cancel=reason == 'cancel')))
+          self.fx.sm['driverMonitoringState'].lockout = False
+          # Nothing resumes under braking, and a lost session needs the switch.
+          for _ in range(6):
+            self.check(False, speed, (0, True, False), brake=True)
+          for _ in range(6):
+            self.cycle(True, extra=wheels(speed, 0, True))
+          self.assertEqual(any(self.cycle(True, extra=wheels(speed, 0, True))), reason not in ends)
 
-  def test_first_to_second_below_16_mph(self):
-    # The WRX reported 14.4 and 15.9 mph at clutch-in and zero gear for
-    # another 150 ms after release. Keep that wait separate from clutch-down.
-    for speed, ticks in ((23.2, 42), (25.5, 39)):
-      with self.subTest(kph=speed):
-        self.moving()
-        self.assertTrue(all(self.cycle(True, extra=wheels(speed, 1))))
-        for i in range(ticks):
-          self.assertTrue(all(self.cycle(True, extra=wheels(speed, 0, True, neutral=i == 6))))
-          self.assertTrue(self.ci.CS.out.wrxStandbyShift)
-          self.assertFalse(self.ci.CS.out.wrxStandbyDrive)
-        self.check_release(speed, 3)
-        self.check_in_gear(speed)
-
-  def check_release(self, speed, cycles):
-    for _ in range(cycles):
-      self.assertTrue(all(self.cycle(True, extra=wheels(speed, 0))))
-      self.assertTrue(self.mads_session.enabled)
-      cs = self.ci.CS.out
-      self.assertTrue(cs.wrxStandbyShift)
-      self.assertTrue(cs.wrxShiftRelease)
-      self.assertFalse(cs.wrxShiftPause or cs.wrxStandbyDrive or cs.carNotReady)
-      self.assertEqual(cs.gearShifter, 'unknown')
-
-  def check_in_gear(self, speed):
-    self.assertTrue(all(self.cycle(True, extra=wheels(speed, 2))))
-    cs = self.ci.CS.out
-    self.assertTrue(cs.wrxStandbyDrive)
-    self.assertFalse(cs.wrxStandbyShift or cs.wrxShiftRelease or cs.wrxShiftPause)
-
-  def check_down(self, neutral):
-    self.assertTrue(all(self.cycle(True, extra=wheels(72, 0, True, neutral))))
-    cs = self.ci.CS.out
-    self.assertTrue(cs.wrxStandbyShift and cs.carNotReady)
-    self.assertFalse(cs.wrxStandbyDrive or cs.wrxShiftRelease or cs.wrxShiftPause)
-
-  def check_withdrawn(self, clutch=False, neutral=False, brake=False, gear=0):
-    self.assertFalse(any(self.cycle(True, extra=wheels(72, gear, clutch, neutral), brake=brake)))
-    cs = self.ci.CS.out
-    self.assertFalse(cs.wrxStandbyShift or cs.wrxShiftRelease or cs.wrxShiftPause)
-
-  def test_gear_indication_deadline(self):
+  def test_rejected_angle_while_coasting(self):
     self.moving()
-    for neutral in (False, True, False):
-      self.check_down(neutral)
-    self.check_release(72, 5)  # 0 through 240 ms following clutch release.
-    self.assertEqual(self.tick % 2, 0)  # 250 ms is an actual steering send.
-    self.check_withdrawn()
-    self.check_withdrawn(clutch=True)
-    self.check_in_gear(72)
+    self.check(True, 72, (0, True, False))
+    self.check(False, 72, (0, True, False), feedback=[(0x124, self.angle[1], 0xC0)])
+    self.check(True, 72, (0, True, False), feedback=[(0x124, self.angle[1], 0x80)])
 
-  def test_release_without_neutral_witness(self):
+  def test_acc_keeps_its_shift_rules_then_hands_over(self):
     self.moving()
-    self.check_down(False)
-    self.check_withdrawn()
-    self.check_withdrawn(clutch=True, neutral=True)
-    self.check_withdrawn(clutch=True)
-    self.check_withdrawn()
-    self.check_in_gear(72)
+    self.assertTrue(all(self.cycle(True, acc=True, extra=wheels(72, 3))))
+    # EyeSight cruise continues a shift, but not with the clutch up in neutral.
+    self.assertTrue(all(self.cycle(True, acc=True, extra=wheels(72, 0, True, True))))
+    self.assertTrue(self.ci.CS.out.carNotReady)
+    self.assertEqual(self.ci.CS.out.gearShifter, 'neutral')
+    self.assertFalse(any(self.cycle(True, acc=True, extra=wheels(72, 0, False, True))))
+    # MADS takes over when EyeSight cruise ends, whatever the driveline reads.
+    self.cycle(True, extra=wheels(72, 0, False, True))
+    self.check(True, 72, (0, False, True))
 
-  def test_brake_during_release_prevents_rearm(self):
-    self.moving()
-    for neutral in (False, True, False):
-      self.check_down(neutral)
-    self.check_release(72, 1)
-    self.check_withdrawn(brake=True)
-    self.check_withdrawn()
-    self.check_withdrawn(clutch=True)
-    self.check_in_gear(72)
 
-  def check_neutral_pause(self, cycles):
-    for _ in range(cycles):
-      self.assertFalse(any(self.cycle(True, extra=wheels(72, 0, False, True))))
-      self.assertTrue(self.mads_session.enabled)
-      self.assertFalse(self.fx.sm['carControl'].latActive)
-      cs = self.ci.CS.out
-      self.assertTrue(cs.wrxShiftPause and cs.blockPcmEnable)
-      self.assertEqual(cs.gearShifter, 'neutral')
-      self.assertFalse(cs.carNotReady or cs.wrxStandbyDrive or cs.wrxStandbyShift or cs.wrxShiftRelease)
+class TestNativeSession(WrxMadsHarness):
+  """The same slowdown with sunnypilot's own MADS session deciding when to steer."""
+  mads_interface = WrxDriveInterface
+  safety_library = DriveHarness.safety_library
+  setUpClass = DriveHarness.__dict__['setUpClass']
 
-  def test_double_clutch_neutral_pause(self):
-    for gap in (50, 100):
-      with self.subTest(gap_ms=gap):
-        self.moving()
-        self.check_down(False)
-        self.check_down(True)
-        self.check_neutral_pause(gap // 50)
-        # The source timestamp trails CAN by 1 ms. A send on the second
-        # press itself must still be inactive until a newer publication.
-        same_tick_send = self.tick % 2 == 0
-        requests = self.cycle(True, extra=wheels(72, 0, True, True))
-        self.assertEqual(requests, [False, True, True] if same_tick_send else [True, True])
-        self.check_down(False)
-        self.check_release(72, 3)
-        self.check_in_gear(72)
+  def test_slowdown_stop_and_launch(self):
+    self.engage()
+    for _ in range(2):
+      for speed, state in ((40, (0, True, False)), (30, (0, True, True)), (20, (0, False, True)), (8, (0, False, True))):
+        for _ in range(4):
+          self.assertTrue(all(self.cycle(True, brake=True, extra=wheels(speed, *state))))
+      for _ in range(80):
+        self.assertFalse(any(self.cycle(True, brake=True, extra=wheels(0, 0, False, True))))
+      self.assertTrue(self.intent["mads_enabled"])
+      self.assertFalse(any(self.cycle(True, extra=wheels(0, 0, True))))
+      self.cycle(True, extra=wheels(12, 0, True))
+      self.assertTrue(all(self.cycle(True, extra=wheels(12, 0, True))))
+      self.assertTrue(all(self.cycle(True, extra=wheels(40, 2))))
 
-  def test_double_clutch_invalid_pause_cannot_rearm(self):
-    for reason in ('expired', 'gear_at_release', 'gear_at_press', 'neutral_cleared', 'brake'):
-      with self.subTest(reason=reason):
-        self.moving()
-        self.check_down(False)
-        self.check_down(True)
-        if reason == 'gear_at_release':
-          self.check_withdrawn(neutral=True, gear=2)
-        elif reason == 'brake':
-          self.check_withdrawn(neutral=True, brake=True)
-        else:
-          self.check_neutral_pause(3 if reason == 'expired' else 1)
-          if reason == 'neutral_cleared':
-            self.check_withdrawn()
-        self.check_withdrawn(clutch=True, neutral=True, gear=2 if reason == 'gear_at_press' else 0)
-        self.check_withdrawn(clutch=True)
-        self.check_withdrawn()
-
-  def test_double_clutch_requires_intervening_inactive_command(self):
-    self.moving()
-    self.check_down(False)
-    self.check_down(True)
-    # Two edges in the same drain cannot count as a completed withdrawal.
-    release = self.pack("Cruise_Status", 1, wheels(72, 0)["Cruise_Status"])
-    press = self.pack("Cruise_Status", 1, wheels(72, 0, True)["Cruise_Status"])
-    self.check_edge([release, press], False)
-
-  def test_clutch_speed_boundary_and_no_rearm(self):
-    for entered in (False, True):
-      with self.subTest(entered=entered):
-        self.moving()
-        self.assertTrue(all(self.cycle(True, extra=wheels(23, 1))))
-        if entered:
-          self.assertTrue(all(self.cycle(True, extra=wheels(283 * 0.057, 0, True))))
-        for speed in (282 * 0.057, 23, 36):
-          self.assertFalse(any(self.cycle(True, extra=wheels(speed, 0, True))))
-          self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-        self.assertTrue(all(self.cycle(True, extra=wheels(36, 2))))
-
-  def test_clutch_edge_while_accelerating_in_gear(self):
-    # A rolling session can be active below 10 mph. A later wheel sample
-    # in the same CAN batch must not qualify an earlier clutch press.
-    for wheels_first in (False, True):
-      with self.subTest(wheels_first=wheels_first):
-        self.moving()
-        self.assertTrue(all(self.cycle(True, extra=wheels(282 * 0.057, 1))))
-        self.assertEqual(self.ci.restart, Restart.MOVING)
-        wheel = self.pack("Wheel_Speeds", 1, wheels(34)["Wheel_Speeds"])
-        down = self.pack("Cruise_Status", 1, wheels(34, 0, True)["Cruise_Status"])
-        self.check_edge([wheel, down] if wheels_first else [down, wheel], wheels_first)
-
-  def test_low_speed_shift_withdrawal(self):
-    for reason in ('brake', 'override', 'eyesight', 'reverse', 'monitoring'):
-      with self.subTest(reason=reason):
-        self.moving()
-        self.assertTrue(all(self.cycle(True, extra=wheels(23, 1))))
-        down = wheels(23, 0, True)
+  def test_other_brake_modes(self):
+    down = wheels(72, 0, True)
+    for mode in (1, 2):
+      with self.subTest(mode=mode):
+        self.engage(mode)
         self.assertTrue(all(self.cycle(True, extra=down)))
-        self.assertEqual(self.tick % 10, 0)
-        veto = {'override': {'Steering_Torque': {'Steer_Torque_Sensor': 90}},
-                'eyesight': {'ES_LKAS_ANGLE': {'LKAS_Request': 1}},
-                'reverse': {'BodyInfo': {'WRX_Reverse': 1}}}
-        self.fx.sm['driverMonitoringState'].lockout = reason == 'monitoring'
-        self.assertFalse(any(self.cycle(True, extra={**down, **veto.get(reason, {})}, brake=reason == 'brake')))
-        self.fx.sm['driverMonitoringState'].lockout = False
-        self.assertFalse(any(self.cycle(True, extra=down)))
-        self.assertFalse(self.ci.CS.out.wrxStandbyShift)
-
-  def test_launch_is_not_a_rolling_shift(self):
-    self.launch()
-    self.assertFalse(any(self.cycle(True, extra=wheels(12, 0, True))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(12, 2))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(36, 2))))
-    self.assertEqual(self.ci.restart, Restart.MOVING)
-    self.assertTrue(all(self.cycle(True, extra=wheels(28, 2))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(28, 0, True))))
-    self.assertFalse(any(self.cycle(True, extra=wheels(28, 0))))
-    self.assertFalse(any(self.cycle(True, extra=wheels(14, 3))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(28, 3))))
-    self.assertTrue(all(self.cycle(True, extra=wheels(36, 3))))
+        for _ in range(3):
+          self.assertFalse(any(self.cycle(True, extra=down, brake=True)))
+        self.cycle(True, extra=down)
+        self.assertEqual(set(self.cycle(True, extra=down)), {mode == 1})
 
 
-class TestTouchShift(TestRestartShift):
-  """Every shift and restart policy also holds for the interface that keeps brief touches."""
-  mads_interface = WrxTouchInterface
-
-
-class TestTouch(ShiftHarness):
-  mads_interface = WrxTouchInterface
-
-  @classmethod
-  def setUpClass(cls):
-    cls.safety = libsafety_py.ffi.dlopen(libsafety_py._build_libsafety(wrx_continuity=True))
-
+class TestTouch(DriveHarness):
   def touch(self, torque, extra=None, acc=False):
     return self.cycle(True, acc=acc, extra={"Steering_Torque": {"Steer_Torque_Sensor": torque}, **(extra or {})})
 
@@ -529,23 +314,26 @@ class TestTouch(ShiftHarness):
     self.assertTrue(any(self.touch(0)))
     self.assertTrue(all(self.touch(0)))
 
-  def test_touch_without_confirmed_gear_withdraws_under_acc(self):
+  def test_touch_while_coasting(self):
+    for state in COASTING:
+      with self.subTest(state=state):
+        self.engage()
+        self.assertTrue(all(self.touch(0, wheels(72, *state))))
+        self.assertTrue(all(self.touch(86, wheels(72, *state))))
+        self.assertTrue(all(self.touch(0, wheels(72, *state))))
+        self.assertFalse(any(self.touch(151, wheels(72, *state))))
+
+  def test_touch_during_an_acc_shift_withdraws(self):
     self.engage()
     self.assertTrue(all(self.touch(0, acc=True)))
     self.assertFalse(any(self.touch(86, {"Cruise_Status": {"WRX_Gear_Indicator": 0}}, acc=True)))
 
-  def test_touch_with_clutch_withdraws(self):
-    self.engage()
-    self.assertTrue(all(self.touch(86)))
-    clutch = {"Cruise_Status": {"WRX_Gear_Indicator": 4, "Clutch_Depressed": 1}}
-    self.assertFalse(any(self.touch(86, clutch)))
 
-
-class TestTouch2026(TestTouch):
+class TestDrive2026(TestDrive):
   platform = CAR.SUBARU_WRX_2026
 
 
-class TestTouchShift2026(TestTouchShift):
+class TestTouch2026(TestTouch):
   platform = CAR.SUBARU_WRX_2026
 
 

@@ -9,16 +9,16 @@ repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
 Every source build includes MADS, whether it comes from the launcher, the
 updater or `scons`. There is no build switch and no setting local to the
-checkout. The application version ends in `-C5-DEBUG-WRX-MADS`. A Panda
+checkout. The application version ends in `-C6-DEBUG-WRX-MADS`. A Panda
 image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
 stock ACC steering. The body application and bootstubs are unchanged. The
 Panda application reserves two TX slots and sets up the timer even when
 the switch is off.
 
-The host selects the shift policy that matches the firmware. C2 used a
-16 mph shift threshold. C3 lowered it to 10 mph during clutch-down. C4 added
-delayed gear reports and a short neutral pause during a double clutch. C5
-added the brief touch below. Only C5 is built from this revision.
+The host offers MADS only with matching C6 firmware. With any older label it
+keeps the stock ACC steering. C2 to C5 allowed steering for a limited time
+in parts of a shift. C6 replaces those timers with the rule under
+"Rolling forward counts as Drive".
 
 On a comma four, Driving settings shows **WRX MADS** while offroad. The
 persistent switch defaults off. A saved `Mads` setting from a different
@@ -134,13 +134,13 @@ Cruise main off always ends the session.
 
 The host's 200-tick mismatch limit still applies across repeated denials
 while active. A restored permission report cannot restart a disabled
-session. A fresh entry on C2 through C5 requires at least 10 mph and all usual
+session. A fresh entry requires at least 10 mph and all usual
 controller and Panda checks.
 
 ## Manual stop and restart checklist
 
 MADS can stay enabled while steering is unavailable. Keep control of the
-wheel during shifts. The checked items below cover software tests.
+wheel at all times. The checked items below cover software tests.
 
 - [x] Preserve an existing session through repeated clutch releases at rest
   in confirmed neutral. With mixed wheel directions, Panda requires zero
@@ -151,10 +151,10 @@ wheel during shifts. The checked items below cover software tests.
   at this stop. A first withdrawal has no such exemption. Pending withdrawal
   still blocks every active command until a fresh inactive update succeeds.
   The H7 test `stopped_repeat` covers both harness orientations and rollback.
-- [x] Block steering at standstill and in clutch-up neutral. Revoke on
+- [x] Block steering at standstill. Revoke on
   movement with ambiguous direction, reverse, lost authorization or a
   hard fault. Initial independent entry requires 10 mph. Continuous
-  in-gear steering can remain active down to 3 mph. After an interruption
+  steering can remain active down to 3 mph. After an interruption
   such as a rolling dip below 3 mph without a qualifying stop, ordinary
   entry again requires 10 mph. An ACC command or a lost heartbeat cannot
   supply independent hold history. Stock ACC retains 20/16 mph.
@@ -163,15 +163,11 @@ wheel during shifts. The checked items below cover software tests.
   and 5° step. If the wheel moved too far or the rate and acceleration
   limits conflict at restart, the sender follows the wheel with the request
   bit clear and checks again on the next fresh control update.
-- [x] Verify session retention through ordinary and double-clutch shifts.
-  The three-second wrong-gear timeout at speed still applies.
-- [x] Compare the stock shift timer with recorded gear changes and stops.
-  Exercise the ordinary and double-clutch sequences with the controller
-  and compiled Panda hooks in `test_moving_shift_and_first_confirmed_gear`.
-- [x] Exercise clutch-down continuation offline with the stock shift
-  timer, controlsd, WRX controller and independent Panda checks.
-- [ ] Validate shift delivery, measured steering response and withdrawal in the WRX.
-- [x] Exercise the 3 mph in-gear floor and qualified restart offline.
+- [x] Hold steering through braking with the clutch in, shifts and neutral
+  at every speed above the 3 mph floor in `check_shift.py`, with the
+  controller, sunnypilot's own session logic and the compiled Panda hooks.
+- [ ] Validate steering through shifts and neutral, measured steering response and withdrawal in the WRX.
+- [x] Exercise the 3 mph floor and qualified restart offline.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
   Panda observes an accepted request. Each requires a subsequent moving
@@ -185,10 +181,9 @@ wheel during shifts. The checked items below cover software tests.
   `CREEP` means rolling below 3 mph after a qualified stop. `LAUNCH`
   means the raw speed has reached 3 mph and is still below 10 mph.
   Neither state grants steering. LAUNCH allows restarting at 3 mph
-  with verified forward drive, clutch released and fresh independent
-  permission. The host checks both raw and filtered speed. Full driver
+  while rolling forward with fresh independent permission. The host checks both raw and filtered speed. Full driver
   monitoring applies during an eligible restart. ACC uses its own policy.
-  A speed or gear interruption breaks the prior steering request even
+  A speed interruption breaks the prior steering request even
   if the inactive command is missing. Panda checks the wheel and brake
   again at handback. An unconfirmed controller reset requires a fresh
   inactive submission.
@@ -197,17 +192,15 @@ wheel during shifts. The checked items below cover software tests.
 
 ### Reproduce safety coverage
 
-Run the device configuration and four comparison profiles separately. Each invocation
+Run the device configuration and two comparison profiles separately. Each invocation
 of the opendbc test script runs the full suite with undefined behavior checks,
 then measures coverage in a fresh build. These switches select the PC test
-library. Release checks always build with both replay options off.
+library. Release checks always build with the replay option off.
 
 ```sh
 SAFETY_WRX_CONTINUITY=1 bash opendbc_repo/opendbc/safety/tests/test.sh || exit 1
 for restart in 0 1; do
-  for shift in 0 1; do
-    SAFETY_WRX_RESTART_REPLAY=$restart SAFETY_WRX_SHIFT_REPLAY=$shift bash opendbc_repo/opendbc/safety/tests/test.sh || exit 1
-  done
+  SAFETY_WRX_RESTART_REPLAY=$restart bash opendbc_repo/opendbc/safety/tests/test.sh || exit 1
 done
 ```
 
@@ -219,50 +212,35 @@ in `check_mads.py` and `check_restart.py` also exercise the controller with
 compiled safety hooks. Coverage measures which software paths ran. Vehicle
 acceptance and steering response require separate evidence.
 
-### Independent shift replay
+### Rolling forward counts as Drive
+
+sunnypilot has no clutch logic. Its manual cars report Drive unless the
+reverse light is on, so in Remain Active mode it steers through the brake,
+the clutch and neutral. This branch follows that rule for steering without
+ACC. The clutch, neutral and gear readings no longer withdraw steering, and
+there is no time limit.
+
+The WRX checks more than the reverse light. All four wheels must report
+forward in `WRX_Direction`. In 317 recorded segments from the 2024, every
+wheel reported forward in every sample at 3 mph or more while the car
+rolled forward with the clutch in or in neutral. Rolling backward never
+read as forward. Reverse, an unknown gear code, a stopped engine or a
+missing message also stops steering. A wheel that does not report forward
+while the car moves ends the session. The host and Panda check this
+independently.
+
+The 10 mph start, the 3 mph floor, the driver override and driver monitoring
+are unchanged. These differ from sunnypilot:
+
+- Steering that dropped cannot return while the brake is held.
+- After a dip below 3 mph without a full stop, steering needs 10 mph again.
+- Steering with ACC keeps the stock gear and shift checks.
+
+The speed limits and the direction check are engineering choices, not comma
+or Subaru requirements. On the 2026 the direction signal is unconfirmed.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
-environment. The combined test uses the same `WrxContinuityInterface`
-as card on the matched C5 development build. Panda compiles the
-corresponding checks into both safety copies. Replay-only link symbols
-are absent from the device build.
-
-The candidate requires an active independent request in confirmed forward
-drive followed by a moving wheel sample before clutch-in. A request must
-remain fresh within 100 ms. The app and Panda each track the clutch edge.
-On C3 through C5, continuing a request through clutch-in uses the 10 mph independent
-entry threshold and the three-second ACC shift timer. The app checks the
-wheel speed at clutch-in in CAN arrival order, then requires both raw and
-filtered speeds to stay above or at the threshold. Panda separately checks
-each wheel speed report. Falling below 10 mph ends continuation for that
-clutch press, even if the speed recovers before the next request.
-The timer starts at clutch-in, even if an earlier gear report arrived
-in the same host update. Wheel speed has to qualify the session before
-that edge. A brake release without a fresh request cannot arm a shift.
-The combined restart and shift tests run both policies in the same
-session. The in-gear restart policy alone cannot allow clutch-down steering.
-The shift threshold applies independently of the lower in-gear hold limit.
-The actual clutch and gear readings remain visible. Driver monitoring
-continues throughout. Panda also caps the deadline of a pending request
-at shift expiry, even if the host stops sending.
-
-Braking at clutch-in, override, lost permission or a rejected request
-ends continuation. On C3, clutch release also ends continuation. C4
-recognizes two sequences within the original three-second timer.
-
-- If neutral was observed with the clutch down and gear zero, then
-  cleared before release, an active request may continue for up to
-  250 ms while the gear indication catches up. A positive gear report
-  returns to the ordinary in-gear checks. Neutral or expiry ends the wait.
-- With the clutch up in neutral, steering requests remain inactive.
-  A single second press in neutral with gear zero can qualify within
-  150 ms if Panda accepted an inactive submission during the pause.
-  Resuming requires a fresh control source after the second press and
-  the usual first-request angle checks. The second press cannot extend
-  the original timer.
-
-A clutch press while coasting toward a stop can initially look like
-a shift. The timer cannot resolve intent.
+environment. It uses the same `WrxDriveInterface` as card on the C6 build.
 
 ### Compare manual shifts offline
 
@@ -282,7 +260,7 @@ excluded. The outcome is known only at the end.
   shift timer. `rawMotionClutchDownMs` also requires forward direction,
   raw wheel speed of at least 16 mph and no brake from the preceding
   sample onward. This compares against stock ACC timing, which retains
-  its own 16 mph threshold on C3 through C5. Actual ACC also requires
+  its own 16 mph threshold. Actual ACC also requires
   active cruise, filtered speed and the other vehicle and controller checks.
 - `neutralClutchUpMs` measures time with the clutch released in neutral.
   `gearWaitMs` measures the delay from final release to the gear indication.
@@ -292,7 +270,7 @@ excluded. The outcome is known only at the end.
   within 150 ms of the indicated gear, for shifts preceded by such a request.
   Neither measurement confirms steering response at the wheels.
 
-In 18 recorded shifts preceded by a tagged MADS request, all 1,705
+These results predate C6. In 18 recorded shifts preceded by a tagged MADS request, all 1,705
 host frames during the intervals were inactive. Gear indication lagged
 final release by 150–209 ms. One stop matched the timer and raw motion
 checks for 610 ms. Its preceding host request was inactive.
@@ -359,9 +337,9 @@ braking. If steering is withdrawn while braking, the WRX interface
 reports the restart block to controls until pedal release. The MADS
 session can stay enabled. Inactive frames continue on schedule while
 the brake is held. A pending timing adjustment survives a brake-only
-wait and is discarded on a shift, driver override, main off or fault.
-Restart still needs fresh control, Panda permission, confirmed forward
-drive and either 10 mph for normal entry or 3 mph for a qualified restart.
+wait and is discarded on a driver override, main off or fault.
+Restart still needs fresh control, Panda permission, forward
+motion and either 10 mph for normal entry or 3 mph for a qualified restart.
 Pause and Disengage retain their own brake policies.
 
 The dashboard waits for an active request before showing green. It can
@@ -547,8 +525,7 @@ clears it immediately. The first sample after reconnect cannot arm it.
 
 `card` carries the qualified edge in `cruiseState.wrxMainQualified`.
 The MADS state machine uses this for `MadsMainCruiseAllowed`. The separate
-`wrxStandbyDrive` flag confirms a forward gear in standby using the existing
-WRX checks. Only MADS can use this flag to interpret an unknown gear.
+`wrxStandbyDrive` flag confirms that the car is rolling forward in standby. Only MADS can use this flag to interpret an unknown gear.
 On the stock path, `gearShifter`, dashboard `cruiseState.available` and actual ACC
 `cruiseState.enabled` (0x222) retain their original meanings. An older
 CarState recording omits the new fields, so replay the CAN inputs through
@@ -602,7 +579,7 @@ validation target. It leaves the on-device vehicle profile unchanged.
 
 The tests use synthetic CAN, a one-degree target, in-memory settings and
 explicit heartbeat states. The baseline interface inhibits shifts.
-The combined development tests cover eligible clutch-down continuation.
+The C6 tests cover steering through the clutch, shifts and neutral.
 
 ## Gentler start
 
@@ -631,13 +608,12 @@ override. The controller and C safety checks both require an inactive
 has already dropped by the next steering tick. This uses the existing
 periodic message. It does not confirm delivery to the steering rack.
 
-On C5 a brief touch does not interrupt steering. Active steering in a
-confirmed gear continues for less than 100 ms while torque stays at or
+A brief touch does not interrupt steering. Active steering continues for less than 100 ms while torque stays at or
 below 150, with ACC or without it. Repeated pushes share that deadline
 until torque has stayed at or below 80 for 100 ms. A harder push or the
 deadline withdraws as before. The host stops at 90 ms and Panda enforces
-100 ms on its own. Entry, shifts and resumption keep the first-sample
-withdrawal. The time and torque are engineering choices, not comma or
+100 ms on its own. Entry, resumption and shifts under ACC keep the
+first-sample withdrawal. The time and torque are engineering choices, not comma or
 Subaru requirements. The steering rack's response to an active request
 against the driver has only been recorded at small angles. A lane change
 nudge must also outlast the touch or exceed its torque limit.

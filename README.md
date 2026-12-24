@@ -1,6 +1,6 @@
 ## openpilot with MADS for the manual Subaru WRX (comma four)
 
-This fork adds sunnypilot's Modular Assistive Driving System (MADS) to openpilot v1.0 for the 6-speed manual WRX. With MADS on, openpilot can keep steering without adaptive cruise set and while you brake. The factory EyeSight system still controls speed. This is experimental software and is not affiliated with comma or sunnypilot. Keep your hands on the wheel and be ready to take over.
+This fork adds sunnypilot's Modular Assistive Driving System (MADS) to openpilot v1.0 for the 6-speed manual WRX. With MADS on, openpilot can keep steering without adaptive cruise set, while you brake and through clutch presses, shifts and neutral. The factory EyeSight system still controls speed. This is experimental software and is not affiliated with comma or sunnypilot. Keep your hands on the wheel and be ready to take over.
 
 ### Supported cars
 
@@ -29,8 +29,9 @@ MADS is part of every build of this fork. There is no separate build or setup co
 
 ### Limits
 
-- MADS starts at 10 mph or faster. It can hold steering in gear down to 3 mph. Steering with adaptive cruise starts at 20 mph and drops out below 16 mph.
-- Steering pauses during parts of a shift, in neutral, in reverse and when you turn the wheel. A light touch shorter than 0.1 seconds does not interrupt it.
+- MADS starts at 10 mph or faster. It can hold steering down to 3 mph. Steering with adaptive cruise starts at 20 mph and drops out below 16 mph.
+- Like sunnypilot on its manual cars, MADS treats rolling forward as Drive. The clutch, neutral and gear 1 to 6 do not matter. Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. A light touch shorter than 0.1 seconds does not interrupt it.
+- Steering that stopped does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it yourself with the brake or the cruise switch.
 
 [How it works and how to test it](openpilot/tools/wrx/README.md) · [Fault investigation](WRX_VALIDATION.md)

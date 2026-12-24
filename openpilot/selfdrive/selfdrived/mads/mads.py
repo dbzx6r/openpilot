@@ -6,11 +6,8 @@ See the accompanying LICENSE.md for the custom license and attribution.
 """
 
 from opendbc.car import structs
-from opendbc.car.subaru.values import wrx_mads_shift
 from openpilot.cereal import log
-from openpilot.common.constants import CV
 from openpilot.selfdrive.car.wrx_mads import IGNORED_SAFETY_MODES, panda_state_valid, wrx_mads_profile
-from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.selfdrive.selfdrived.mads.events import EventNameSP, MadsEvents
 from openpilot.selfdrive.selfdrived.mads.state import GEARS_ALLOW_PAUSED_SILENT, State, StateMachine
 
@@ -65,11 +62,8 @@ class ModularAssistiveDrivingSystem:
 
   def update_events(self, CS: structs.CarState):
     sd = self.selfdrive
-    # Adjust only the session's event copy. A shift may continue an active
-    # independent session, never create a new one or reclassify the gear.
-    confirmed_drive = not CS.cruiseState.enabled and CS.gearShifter == GearShifter.unknown and CS.wrxStandbyDrive
-    neutral_pause = CS.wrxShiftPause and CS.blockPcmEnable and CS.gearShifter == GearShifter.neutral and not CS.carNotReady
-    if confirmed_drive or (self.active and not sd.enabled and (wrx_mads_shift(CS) or neutral_pause)):
+    # Adjust only the session's event copy. Rolling forward counts as Drive.
+    if not CS.cruiseState.enabled and CS.gearShifter == GearShifter.unknown and CS.wrxStandbyDrive:
       self.events.discard(EventName.wrongGear)
 
     pedal = EventName.pedalPressed in self.events and not (
@@ -80,15 +74,7 @@ class ModularAssistiveDrivingSystem:
       if CS.standstill:
         self.pause_for(EventName.doorOpen, EventNameSP.silentDoorOpen)
         self.pause_for(EventName.seatbeltNotLatched, EventNameSP.silentSeatbeltNotLatched)
-      # Coasting to a stop in neutral can outlast the wrong-gear timeout.
-      # Pause only an existing manual session below the WRX steering floor.
-      # Forward drive, starting speed and live Panda permission still gate TX.
-      stopping = (sd.CP.transmissionType == structs.CarParams.TransmissionType.manual and not CS.cruiseState.enabled and
-                  CS.canValid and not CS.canTimeout and CS.blockPcmEnable and not CS.wrxStandbyDrive and
-                  0 <= CS.vEgo < 16 * CV.MPH_TO_MS and
-                  (CS.gearShifter == GearShifter.neutral or (CS.gearShifter == GearShifter.unknown and CS.carNotReady)) and
-                  not MadsEvents(self.events - {EventName.wrongGear}).contains(ET.SOFT_DISABLE))
-      if CS.vEgo < 2.5 or CS.gearShifter == GearShifter.reverse or stopping:
+      if CS.vEgo < 2.5 or CS.gearShifter == GearShifter.reverse:
         self.pause_for(EventName.wrongGear, EventNameSP.silentWrongGear)
       self.pause_for(EventName.reverseGear, EventNameSP.silentReverseGear)
       self.pause_for(EventName.brakeHold, EventNameSP.silentBrakeHold)
