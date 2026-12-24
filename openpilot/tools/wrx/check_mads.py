@@ -11,6 +11,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.subarucan import subaru_checksum
 from opendbc.car.subaru.wrx_mads import WrxMadsInterface
 from opendbc.car.subaru.values import CAR, DBC
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -23,7 +24,51 @@ def packet(frame):
   return libsafety_py.make_CANPacket(addr, bus, dat)
 
 
+class CameraSlots:
+  """Model Panda's rule: one host command per camera frame, by arrival time.
+
+  Camera frames that arrive between a CAN read and the command reach the
+  host with the next read. All times are in microseconds.
+  """
+  SEND_DELAY = 3000
+  LIMIT = 20_000
+
+  def __init__(self, first, period):
+    self.next, self.period = first, period
+    self.hold = 0  # delay the next camera frame until this many commands miss
+    self.release = 0
+    self.stamp = self.counter = None
+    self.free = False
+    self.echoes = []
+    self.log = []
+
+  def cameras(self, until, make):
+    frames = []
+    while not self.hold and max(self.next, self.release) <= until:
+      frame = make()
+      self.stamp, self.counter, self.free = max(self.next, self.release), frame[1][1] & 0xF, True
+      self.next += self.period
+      frames.append(frame)
+    return frames
+
+  def submit(self, now, frame, hook):
+    addr, dat, bus = frame
+    wire = bytearray(dat)
+    ok = self.free and self.stamp is not None and now - self.stamp < self.LIMIT
+    if not ok and self.hold:
+      self.hold -= 1
+      self.release = now + 1000
+    if ok:
+      wire[1] = (wire[1] & 0xF0) | self.counter
+      wire[0] = subaru_checksum(addr, None, wire)
+      self.free = False
+      ok = bool(hook(packet((addr, bytes(wire), bus))))
+    self.echoes.append((addr, bytes(wire), 0x80 if ok else 0xC0))
+    self.log.append((now, bool(wire[1] & 0x10), ok))
+
+
 class WrxMadsHarness(unittest.TestCase):
+  slots = None
   mads_interface = WrxMadsInterface
   platform = PLATFORM
   target = 1.0
@@ -65,6 +110,7 @@ class WrxMadsHarness(unittest.TestCase):
       self.assertEqual(experience, 0)
     self.mads = mode is not None
     self.tick = 0
+    self.slots = None
     self.sent = []
     self.dropped = set()
 
@@ -110,12 +156,20 @@ class WrxMadsHarness(unittest.TestCase):
       if "Steering_2" not in (extra or {}):
         fields["Steering_2"] = {"Steering_Angle": self.wheel(self.tick)}
       frames = [self.pack(name, bus, fields.get(name, {})) for name, bus in specs
-                if self.tick % periods.get(name, 5) == (camera_phase if name == "ES_LKAS_ANGLE" else 0)]
+                if self.tick % periods.get(name, 5) == (camera_phase if name == "ES_LKAS_ANGLE" else 0) and
+                not (self.slots and name == "ES_LKAS_ANGLE")]
+      if self.slots:
+        read = self.now // 1000
+        frames += self.late_cameras + self.slots.cameras(read, self.camera_frame)
+        self.late_cameras = []
       for f in frames:
         self.assertTrue(self.lib.safety_rx_hook(packet(f)), hex(f[0]))
       # Panda feedback is only visible to the host, never an incoming bus frame.
       frames.extend(feedback)
       feedback = ()
+      if self.slots:
+        frames.extend(self.slots.echoes)
+        self.slots.echoes = []
       cs = self.ci.update([(self.now, frames)])
       lateral = self.lib.get_controls_allowed_lateral()
       ordinary = self.lib.get_controls_allowed()
@@ -133,11 +187,17 @@ class WrxMadsHarness(unittest.TestCase):
       cc.cruiseControl.cancel = cancel or self.tick == cancel_at
       _, sends = self.ci.apply(cc.as_reader(), self.now)
       angles = [f for f in sends if f[0] == 0x124]
-      self.assertEqual(len(angles), int(self.tick % 2 == steer_phase))
+      if not self.slots:
+        self.assertEqual(len(angles), int(self.tick % 2 == steer_phase))
       for f in sends:
         self.assertIn(f[0], (0x124, 0x321, 0x322, 0x323))
         if f[0] == 0x322:
           self.lkas_dash = (f[1][2] >> 2) & 3
+        if self.slots and f[0] == 0x124:
+          sent = self.now // 1000 + self.slots.SEND_DELAY
+          self.late_cameras += self.slots.cameras(sent, self.camera_frame)
+          self.slots.submit(sent, f, self.lib.safety_tx_hook)
+          continue
         self.assertTrue(self.lib.safety_tx_hook(packet(f)), (self.tick, f, event, self.intent, ordinary, lateral))
       if angles:
         self.angle = angles[0]
@@ -150,6 +210,13 @@ class WrxMadsHarness(unittest.TestCase):
       self.assertFalse(self.lib.safety_redundancy_fault)
       self.tick += 1
     return requests
+
+  def camera_frame(self):
+    return self.pack("ES_LKAS_ANGLE", 2, {})
+
+  def use_slots(self, phase, period):
+    self.late_cameras = []
+    self.slots = CameraSlots(self.now // 1000 + phase, period)
 
   def engage(self, mode=0):
     self.start(mode)

@@ -322,6 +322,21 @@ MADS profile. The echo indicates submission only. Panda still enforces
 withdrawal if the controller subsequently cancels that frame. The
 ordinary cruise-only profile is unchanged.
 
+One refusal is treated as timing instead. Panda replaces the counter of an
+accepted angle with the counter of the camera frame it used. If the last
+accepted angle already used the newest camera frame the host had read, a
+refused independent angle only arrived before the next camera frame. The
+host then continues once, from the last accepted angle, and Panda checks
+that command in full. A second refusal, or one with an unused camera frame,
+withdraws as above. Cruise steering always withdraws.
+
+The host also moves its sender before the two clocks collide. An echo that
+returns in the same read as its camera frame means the command arrived
+within a few milliseconds of that frame. The next command then waits one
+100 Hz tick. The same move follows 50 commands in a row that were sent more
+than one read after the camera frame. The move never delays a withdrawal.
+These thresholds are engineering choices based on recorded drives.
+
 After a rejection, an inactive echo cannot release the hold while the
 last host request is still active. On the first eligible independent
 or ACC steering tick after recovery in the WRX MADS profile, if the camera frame
@@ -346,8 +361,8 @@ Pause and Disengage retain their own brake policies.
 
 The dashboard waits for an active request before showing green. It can
 still clear immediately on a veto. The indicator does not confirm
-transmission. The timing change targets repeated rejections at the camera
-boundary. It cannot prevent an initial rejection or guarantee delivery.
+transmission. The timing changes target rejections at the camera boundary.
+A late read or camera frame can still cause one. They do not guarantee delivery.
 
 If the previous EyeSight transmission is still completing or cancelling,
 Panda retains only the current valid camera frame, including a release.

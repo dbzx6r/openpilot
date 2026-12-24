@@ -1,4 +1,5 @@
 """Replay shifts, braking and coasting through the WRX session, controlsd, angle controller and both C safety copies."""
+from itertools import pairwise
 import unittest
 
 from opendbc.car import structs
@@ -340,6 +341,99 @@ class TestTouch(DriveHarness):
     self.engage()
     self.assertTrue(all(self.touch(0, acc=True)))
     self.assertFalse(any(self.touch(86, {"Cruise_Status": {"WRX_Gear_Indicator": 0}}, acc=True)))
+
+
+class TestCameraTiming(DriveHarness):
+  """The two clocks drift. Panda takes one command per camera frame."""
+  def run_slots(self, cycles, **kwargs):
+    start = len(self.slots.log)
+    for _ in range(cycles):
+      self.cycle(True, **kwargs)
+    return self.slots.log[start:]
+
+  def test_sender_moves_before_a_collision(self):
+    # Real drift is far slower. Each case crosses the full 20 ms interval.
+    for period in (20_100, 19_900):
+      for phase in (2_000, 9_000, 16_000):
+        with self.subTest(period=period, phase=phase):
+          self.engage()
+          self.use_slots(phase, period)
+          log = self.run_slots(100)
+          self.assertEqual([entry for entry in log if not (entry[1] and entry[2])], [])
+          gaps = [b[0] - a[0] for a, b in pairwise(log)]
+          self.assertEqual(set(gaps), {20_000, 30_000})
+          # A full interval needs about one move for each 10 ms of drift.
+          self.assertLessEqual(gaps.count(30_000), 4)
+
+  def test_steady_clocks_do_not_keep_moving_the_sender(self):
+    for phase in range(500, 20_000, 1_500):
+      with self.subTest(phase=phase):
+        self.engage()
+        self.use_slots(phase, 20_000)
+        log = self.run_slots(40)
+        self.assertEqual([entry for entry in log if not entry[2]], [])
+        self.assertLessEqual([b[0] - a[0] for a, b in pairwise(log)].count(30_000), 1)
+
+  def test_timing_change_never_delays_a_withdrawal(self):
+    for phase in range(500, 20_000, 1_500):
+      with self.subTest(phase=phase):
+        self.engage()
+        self.use_slots(phase, 20_000)
+        self.run_slots(1)
+        log = self.run_slots(2, cancel=True)
+        self.assertFalse(any(active for _, active, _ in log[1:]))
+        self.assertLessEqual(log[1][0] - log[0][0], 20_000)
+
+  def test_one_missed_slot_continues(self):
+    for speed, brake in ((45, False), (8, False), (8, True), (4, True)):
+      with self.subTest(speed=speed, brake=brake):
+        self.engage()
+        self.use_slots(5_000, 20_000)
+        road = wheels(speed * KPH, 1)
+        self.run_slots(2, extra=road, brake=brake)
+        self.slots.hold = 1
+        sent = len(self.sent)
+        log = self.run_slots(4, extra=road, brake=brake)
+        sent += [ok for _, _, ok in log].index(False)
+        self.assertEqual([ok for _, _, ok in log].count(False), 1)
+        self.assertTrue(all(active for _, active, _ in log))
+        self.assertEqual(self.ci.restart, Restart.MOVING)
+        # The lost command never reached the car. The next one starts from
+        # the last angle that did, so it cannot take two steps at once.
+        angles = [angle for _, angle in self.sent[sent - 1:]]
+        self.assertLessEqual(abs(angles[2] - angles[0]), abs(angles[1] - angles[0]) + 0.05 + 1e-6)
+
+  def test_second_missed_slot_withdraws(self):
+    self.engage()
+    self.use_slots(5_000, 20_000)
+    self.run_slots(2)
+    self.slots.hold = 2
+    log = self.run_slots(3)
+    first = next(i for i, (_, _, ok) in enumerate(log) if not ok)
+    self.assertEqual([(active, ok) for _, active, ok in log[first:first + 3]], [(True, False), (True, False), (False, True)])
+
+  def test_policy_rejection_still_withdraws(self):
+    # Panda had a free slot, so timing cannot explain this refusal.
+    self.engage()
+    self.use_slots(5_000, 20_000)
+    self.run_slots(2)
+    submit = self.slots.submit
+    self.slots.submit = lambda now, frame, _: submit(now, frame, lambda _: False)
+    log = self.run_slots(1)
+    self.assertEqual([active for _, active, _ in log], [True] + [False] * (len(log) - 1))
+
+  def test_missed_slot_cannot_hide_an_override(self):
+    self.engage()
+    self.use_slots(5_000, 20_000)
+    self.run_slots(2)
+    self.slots.hold = 1
+    self.assertEqual([ok for _, _, ok in self.run_slots(1)].count(False), 1)
+    log = self.run_slots(2, extra={"Steering_Torque": {"Steer_Torque_Sensor": 200}})
+    self.assertFalse(any(active for _, active, _ in log[1:]))
+
+
+class TestCameraTiming2026(TestCameraTiming):
+  platform = CAR.SUBARU_WRX_2026
 
 
 class TestDrive2026(TestDrive):
