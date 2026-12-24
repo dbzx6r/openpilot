@@ -31,7 +31,7 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 | Feature | What it does | Made by |
 | --- | --- | --- |
 | Lead car speed | Shows the speed of the car ahead with a pointer to it. The WRX estimates it from the camera. | sunnypilot, adapted |
-| Seconds behind | Shows how many seconds you are behind the car ahead, next to its speed. | sunnypilot, adapted |
+| Seconds behind | Shows how many seconds you are behind the car ahead. Works alone or next to its speed. | sunnypilot, adapted |
 | Blind spot display | Shows the car's own blind spot detections. | sunnypilot, adapted |
 | Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. | sunnypilot, adapted |
 | Lead car alert | Chimes when you are stopped and the car ahead drives away. | sunnypilot, adapted |
@@ -39,14 +39,15 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 
 ### Your WRX on screen
 
-These are options in the wrxPilot menu. They are visual only.
+These are options in the **wrxPilot** menu. They are visual only and nothing is drawn while the screen is off.
 
 | Feature | What it does | Made by |
 | --- | --- | --- |
-| wrxPilot home | In the "home screen" submenu. Shows a drawn 2022+ WRX on an animated road. The sun, moon and stars follow the real sky where you last drove. | wrxPilot |
-| After-drive card | After you park, shows a smoothness score, your speed and your route as a line of light. The score is about comfort, not safety. It saves the route's shape without a map or location. | wrxPilot |
-| Home screen effects | Turns the moving road, stars, clouds and car motion on or off. The effects may use slightly more power or cause some lag while the screen is on. | wrxPilot |
-| Car color | Picks the color of the drawn car. | wrxPilot |
+| wrxPilot home | Replaces the home screen with a drawn 2022+ WRX on an animated road. The sun, moon and stars follow the real sky where you last drove. Turn it on in the "home screen" submenu. | wrxPilot |
+| Home screen effects | A switch each for the moving road, stars, clouds and car motion, in the same submenu. They may cause some lag or use slightly more power while the screen is on. | wrxPilot |
+| Car color | Picks one of eight Subaru colors for the drawn car. White is the default. | wrxPilot |
+| After-drive card | For up to a minute after you park, shows a smoothness score, your speed and your route as a line of light. Tap the car on the home screen to see it again. The score is about comfort, not safety. It saves the route's shape without a map or location. | wrxPilot |
+| Time zone | Sets the clock for the greeting and arrival times. | wrxPilot |
 
 ### Navigation
 
@@ -67,7 +68,8 @@ Everything else, including the driving model, lane changes and driver monitoring
 The software checks pass. On the road:
 
 - **Driven on a 2024 WRX:** MADS, steering through shifts, low speed hold and restart.
-- **Not driven yet:** the newest steering timing fix, all of navigation, the new home screen and after-drive card, and every setting in the sunnypilot menu except MADS.
+- **Driven briefly, results not reviewed yet:** the newest steering timing fix.
+- **Not confirmed on the road yet:** navigation, the new home screen and after-drive card, and every setting in the sunnypilot menu except MADS.
 - **Never tested on a 2026.**
 
 ## Supported cars
@@ -84,7 +86,7 @@ The software checks pass. On the road:
 ## Install
 
 1. On the comma four, install custom software from `installer.comma.ai/dbzx6r/<branch>`, using a branch below. The first boot builds the software and updates the comma's built-in Panda.
-2. Park, turn the ignition off and open **Settings > Driving**. The **sunnypilot** and **wrxPilot** menus hold the optional features. They all start off.
+2. Park, turn the ignition off and open **Settings > Driving**. The **sunnypilot** and **wrxPilot** menus hold the optional features. They all start off. The home screen effects start on, but only show once wrxPilot home is on.
 3. For MADS, turn it on in the **sunnypilot** menu. It takes effect at the next ignition.
 4. Turn on cruise main to start a MADS session. Turn cruise main off to end it.
 
