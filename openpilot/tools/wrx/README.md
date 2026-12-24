@@ -9,17 +9,17 @@ repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
 Every source build includes MADS, whether it comes from the launcher, the
 updater or `scons`. There is no build switch and no setting local to the
-checkout. The application version ends in `-C7-DEBUG-WRX-MADS`. A Panda
+checkout. The application version ends in `-C8-DEBUG-WRX-MADS`. A Panda
 image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
 stock ACC steering. The body application and bootstubs are unchanged. The
 Panda application reserves two TX slots and sets up the timer even when
 the switch is off.
 
-The host offers MADS only with matching C7 firmware. With any older label it
+The host offers MADS only with matching C8 firmware. With any older label it
 keeps the stock ACC steering. C2 to C5 allowed steering for a limited time
 in parts of a shift. C6 replaced those timers with the rule under
-"Rolling forward counts as Drive". C7 also counts slowing below 3 mph as a
-stop.
+"Rolling forward counts as Drive". C7 also counted slowing below 3 mph as a
+stop. C8 starts, holds and restarts steering at 0.3 m/s with no other history.
 
 On a comma four, **MADS** is under Settings > Driving > sunnypilot. It can
 only be changed while offroad. The persistent switch defaults off. A saved `Mads` setting from a different
@@ -52,8 +52,8 @@ to ACC steering in this profile. A missing message stops both.
 Before driving a 2026, record a stationary session with the engine running
 and MADS on. Check `Clutch_Depressed`, `Neutral`, `WRX_Gear_Indicator`,
 `WRX_Reverse` and the main switch pulse against what the driver did. Check
-`WRX_Direction` and the first gear reports at walking speed before any
-steering above 10 mph.
+`WRX_Direction` and the first gear reports at walking speed with MADS off,
+before any steering.
 
 ## MADS heartbeat and permission reporting
 
@@ -135,7 +135,7 @@ Cruise main off always ends the session.
 
 The host's 200-tick mismatch limit still applies across repeated denials
 while active. A restored permission report cannot restart a disabled
-session. A fresh entry requires at least 10 mph and all usual
+session. A fresh entry requires at least 0.3 m/s and all usual
 controller and Panda checks.
 
 ## Manual stop and restart checklist
@@ -154,21 +154,21 @@ wheel at all times. The checked items below cover software tests.
   The H7 test `stopped_repeat` covers both harness orientations and rollback.
 - [x] Block steering at standstill. Revoke on
   movement with ambiguous direction, reverse, lost authorization or a
-  hard fault. Initial independent entry requires 10 mph. Continuous
-  steering can remain active down to 3 mph. Rolling below 3 mph counts
-  as a stop. After any other interruption between 3 and 10 mph, ordinary
-  entry again requires 10 mph. An ACC command or a lost heartbeat cannot
-  supply independent hold history. Stock ACC retains 20/16 mph.
+  hard fault. Independent steering starts, holds and restarts at 0.3 m/s
+  while every wheel reports forward. Stock ACC retains 20/16 mph.
 - [x] Check the first independent request against both the previous command
   and the current wheel angle. Panda enforces the WRX sender's 190° range
   and 5° step. If the wheel moved too far or the rate and acceleration
   limits conflict at restart, the sender follows the wheel with the request
   bit clear and checks again on the next fresh control update.
 - [x] Hold steering through braking with the clutch in, shifts and neutral
-  at every speed above the 3 mph floor in `check_shift.py`, with the
+  at every speed above the 0.3 m/s floor in `check_shift.py`, with the
   controller, sunnypilot's own session logic and the compiled Panda hooks.
 - [ ] Validate steering through shifts and neutral, measured steering response and withdrawal in the WRX.
-- [x] Exercise the 3 mph floor and qualified restart offline.
+- [x] Exercise the 0.3 m/s floor offline, including the first start of a
+  session from rest and a rollback with a late direction report.
+- [x] Exercise the older qualified restart offline. The C8 application does
+  not compile this history. It remains in the replay and legacy profiles.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
   Panda observes an accepted request. Each requires a subsequent moving
@@ -179,9 +179,9 @@ wheel at all times. The checked items below cover software tests.
   even when several frames arrive in one host update. A withdrawn heartbeat
   clears both Panda copies. A driver override pending before the first
   moving sample invalidates the earlier request.
-  `CREEP` means rolling below 3 mph after a qualified stop. `LAUNCH`
-  means the raw speed has reached 3 mph and is still below 10 mph.
-  Neither state grants steering. LAUNCH allows restarting at 3 mph
+  `CREEP` means rolling below 5 mph after a qualified stop. `LAUNCH`
+  means the raw speed has reached 5 mph and is still below 20 mph.
+  Neither state grants steering. LAUNCH allows restarting at 5 mph
   while rolling forward with fresh independent permission. The host checks both raw and filtered speed. Full driver
   monitoring applies during an eligible restart. ACC uses its own policy.
   A speed interruption breaks the prior steering request even
@@ -230,19 +230,20 @@ missing message also stops steering. A wheel that does not report forward
 while the car moves ends the session. The host and Panda check this
 independently.
 
-The 10 mph start, the 3 mph floor, the driver override and driver monitoring
-are unchanged. These differ from sunnypilot:
+Steering starts, holds and restarts at 0.3 m/s (0.67 mph), sunnypilot's own
+limit. In 380 recorded segments, all 38 rolls backward from rest read as not
+forward from the first moving sample. All 59 launches read forward by 0.67 mph.
+
+These differ from sunnypilot:
 
 - Steering that dropped cannot return while the brake is held.
-- After a driver override or another interruption between 3 and 10 mph,
-  steering needs 10 mph again.
 - Steering with ACC keeps the stock gear and shift checks.
 
 The speed limits and the direction check are engineering choices, not comma
 or Subaru requirements. On the 2026 the direction signal is unconfirmed.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
-environment. It uses the same `WrxDriveInterface` as card on the C7 build.
+environment. It uses the same `WrxDriveInterface` as card on the C8 build.
 
 ### Compare manual shifts offline
 
@@ -356,7 +357,7 @@ session can stay enabled. Inactive frames continue on schedule while
 the brake is held. A pending timing adjustment survives a brake-only
 wait and is discarded on a driver override, main off or fault.
 Restart still needs fresh control, Panda permission, forward
-motion and either 10 mph for normal entry or 3 mph for a qualified restart.
+motion and at least 0.3 m/s.
 Pause and Disengage retain their own brake policies.
 
 The dashboard waits for an active request before showing green. It can

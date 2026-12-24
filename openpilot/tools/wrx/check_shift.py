@@ -4,7 +4,7 @@ import unittest
 
 from opendbc.car import structs
 from opendbc.car.subaru.values import CAR
-from opendbc.car.subaru.wrx_mads import Restart, WrxDriveInterface
+from opendbc.car.subaru.wrx_mads import WrxDriveInterface
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.selfdrive.car.car_events import CarEvents
@@ -120,22 +120,24 @@ class TestDrive(DriveHarness):
     # car coasted in neutral with the clutch up, stopped and pulled away.
     self.moving()
     for mph, state in ((19, (3, False, False)), (18, (0, True, False)), (15, (0, True, True)), (12, (0, True, True)),
-                       (9, (0, False, True)), (7, (0, False, True)), (5.5, (0, False, True)), (4.5, (0, False, True)), (4, (0, False, True))):
+                       (9, (0, False, True)), (7, (0, False, True)), (5.5, (0, False, True)), (4.5, (0, False, True)), (4, (0, False, True)),
+                       (2.5, (0, False, True)), (1.5, (0, False, True)), (1, (0, False, True))):
       for _ in range(6):
         self.check(True, mph * KPH, state, brake=True)
-    for mph in (2.5, 1, 0):
+    for mph in (0.6, 0.3, 0):
       for _ in range(3):
         self.check(False, mph * KPH, (0, False, True), brake=True)
         self.assertTrue(self.mads_session.enabled)
     for _ in range(80):
       self.check(False, 0, (0, False, True), brake=True)
     self.assertTrue(self.mads_session.enabled)
-    self.assertEqual(self.ci.restart, Restart.STOPPED)
     for state in ((0, True, True), (0, True, False)):
       self.check(False, 0, state)
-    self.check(False, 2 * KPH, (0, True, False))
+    self.check(False, 0.6 * KPH, (0, True, False))
     # Steering returns while the clutch is still slipping.
-    self.cycle(True, extra=wheels(5 * KPH, 0, True))
+    for _ in range(6):
+      self.cycle(True, extra=wheels(2 * KPH, 0, True))
+    self.check(True, 2 * KPH, (0, True, False))
     self.check(True, 5 * KPH, (0, True, False))
     self.check(True, 7 * KPH, (0, False, False))
     self.check(True, 10 * KPH, (1, False, False))
@@ -155,21 +157,42 @@ class TestDrive(DriveHarness):
     self.check(True, 72, (0, True, False))
 
   def test_speed_floors(self):
-    below, above = 282 * 0.057, 283 * 0.057
     self.moving()
     for state in COASTING:
       with self.subTest(state=state):
-        self.check(True, 85 * 0.057, state, brake=True)
-        self.check(False, 84 * 0.057, state)
-        self.assertEqual(self.ci.restart, Restart.CREEP)
-        # A near-stop counts as a stop, so steering returns from 3 mph.
+        self.check(True, 22 * 0.057, state, brake=True)
+        self.check(False, 18 * 0.057, state)
         for _ in range(8):
-          self.cycle(True, extra=wheels(below, *state))
-        self.check(True, below, state)
-        self.assertEqual(self.ci.restart, Restart.LAUNCH)
-        self.check(True, above, state)
+          self.cycle(True, extra=wheels(22 * 0.057, *state))
+        self.check(True, 22 * 0.057, state)
+        self.check(True, 283 * 0.057, state)
 
-  def test_interruption_without_a_near_stop_needs_entry_speed(self):
+  def test_first_start_from_a_stop(self):
+    # Main on at rest. The session has never steered and never saw 10 mph.
+    self.start()
+    parked = wheels(0, 0, True)
+    for _ in range(4):
+      self.cycle(False, extra=parked)
+    self.assertFalse(any(self.cycle(True, pulse=True, extra=parked)))
+    for _ in range(3):
+      self.check(False, 0, (0, True, False))
+    self.assertTrue(self.mads_session.enabled)
+    self.check(False, 0.6 * KPH, (0, True, False))
+    for _ in range(6):
+      self.cycle(True, extra=wheels(2 * KPH, 1))
+    self.check(True, 2 * KPH, (1, False, False))
+
+  def test_rollback_from_a_stop_never_steers(self):
+    # Neither the first movement nor a backward report can steer.
+    self.moving()
+    for _ in range(3):
+      self.check(False, 0, (0, True, False))
+    for mph in (0.3, 0.6):
+      self.check(False, mph * KPH, (0, True, False))
+    for mph in (0.8, 1.2, 3):
+      self.check(False, mph * KPH, (0, True, False), extra={'WRX_Direction': {f'State_{i}': 3 for i in range(1, 5)}})
+
+  def test_steering_returns_after_an_interruption(self):
     self.moving()
     for _ in range(12):
       self.cycle(True, extra=wheels(8 * KPH, 1))
@@ -177,27 +200,20 @@ class TestDrive(DriveHarness):
     self.cycle(True, extra={**wheels(8 * KPH, 1), 'Steering_Torque': {'Steer_Torque_Sensor': 200}})
     for _ in range(15):
       self.cycle(True, extra=wheels(8 * KPH, 1))
-    self.check(False, 8 * KPH, (1, False, False))
-    self.assertEqual(self.ci.restart, Restart.MOVING)
+    self.check(True, 8 * KPH, (1, False, False))
 
   def test_launch_and_repeated_creep(self):
     self.moving()
     for _ in range(3):
       self.check(False, 0, (0, True, False))
-    self.assertEqual(self.ci.restart, Restart.STOPPED)
-    self.check(False, 4)
+    self.check(False, 18 * 0.057)
     self.check(True, 12)
-    for state in (self.lib.safety_a.state, self.lib.safety_b.state):
-      self.assertEqual(state.wrx_restart, Restart.LAUNCH.value)
     for _ in range(2):
-      self.check(False, 84 * 0.057)
-      self.assertEqual(self.ci.restart, Restart.CREEP)
+      self.check(False, 18 * 0.057)
       # Braking cannot start steering, in gear or not.
       self.check(False, 85 * 0.057, (0, True, False), brake=True)
-      self.assertEqual(self.ci.restart, Restart.LAUNCH)
       self.check(True, 9, (0, True, False))
     self.check(True, 18)
-    self.assertEqual(self.ci.restart, Restart.MOVING)
 
   def test_vetoes_while_coasting(self):
     fields = {'driver': {'Steering_Torque': {'Steer_Torque_Sensor': 151}},
@@ -397,7 +413,6 @@ class TestCameraTiming(DriveHarness):
         sent += [ok for _, _, ok in log].index(False)
         self.assertEqual([ok for _, _, ok in log].count(False), 1)
         self.assertTrue(all(active for _, active, _ in log))
-        self.assertEqual(self.ci.restart, Restart.MOVING)
         # The lost command never reached the car. The next one starts from
         # the last angle that did, so it cannot take two steps at once.
         angles = [angle for _, angle in self.sent[sent - 1:]]

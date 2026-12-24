@@ -19,7 +19,7 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 | Steering through shifts | Keeps an engagement through a clutch press, neutral and double-clutch downshifts. | wrxPilot |
 | MADS | Keeps steering without cruise set, while you brake and through shifts. | sunnypilot, adapted |
 | Rolling forward counts as Drive | MADS ignores the clutch, neutral and gears 1 to 6 while the car rolls forward, like sunnypilot on its manual cars. | sunnypilot's approach, built by wrxPilot |
-| Low speed hold and restart | Holds steering down to 3 mph and can start again at 3 mph after a stop or near-stop. | wrxPilot |
+| Steering from a stop | Starts, holds and restarts from 0.7 mph, as soon as all four wheels report rolling forward. | sunnypilot, adapted |
 | Brief touch hold | A light touch shorter than 0.1 seconds does not drop steering. | wrxPilot |
 | Gentle start | Steering picks up from where the wheel is, without a jerk. | wrxPilot |
 | Cruise reminder | Tells you to cancel cruise yourself when steering is off but EyeSight cruise is still on. | wrxPilot |
@@ -98,7 +98,7 @@ The software checks pass. On the road:
 
 ## Limits
 
-- **MADS** first starts at 10 mph. Once it is steering, it stays on down to 3 mph, and after a stop or near-stop it comes back at 3 mph. If you turn the wheel or something else interrupts it between 3 and 10 mph, it needs 10 mph again.
+- **MADS** steers from about 0.7 mph (0.3 m/s), the same as sunnypilot, while all four wheels report rolling forward. Steering below 3 mph has not been driven yet.
 - **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
