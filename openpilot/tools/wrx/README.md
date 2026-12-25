@@ -121,13 +121,15 @@ into an ACC request. The sender keeps its original angle and rate limits.
 
 The button itself is on no recorded bus. The camera reports its effect in
 0x322 `LKAS_Dash_State`: 0 off, 1 ready, 2 steering with ACC. sunnypilot
-reads the same signal. It was off at the start of every recorded ignition.
+reads the same signal. The car remembers the setting between ignitions, but
+the dash state reads 0 while cruise main is off. If LKAS was left on, it
+returns together with cruise main.
 
 Host and Panda apply the same rule. A change to on starts an independent
 session, with cruise main on and every wheel reporting forward, or keeps the
-one cruise main started. A change to off always ends it. If LKAS was left on,
-the dash state also goes off and on together with cruise main. A held brake or a hand on the
-wheel does not lose the press, but both still block the first angle request.
+one cruise main started. A change to off always ends it. A held brake or a
+hand on the wheel does not lose the press, but both still block the first
+angle request.
 In the mode where the brake ends MADS, a press while braking does nothing.
 A change seen across a fault, a bad frame or a reverse signal is not a press.
 
