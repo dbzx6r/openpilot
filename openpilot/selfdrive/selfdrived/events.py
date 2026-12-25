@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import bisect
+import copy
 import math
 import os
 from enum import IntEnum
@@ -7,6 +8,7 @@ from collections.abc import Callable
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import CAR as SUBARU
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
@@ -382,6 +384,17 @@ def personality_changed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging
   return NormalPermanentAlert(f"Driving Personality: {personality}", duration=1.5)
 
 
+def cruise_mismatch_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # openpilot can't cancel EyeSight's cruise on the WRX
+  if CP.carFingerprint != SUBARU.SUBARU_WRX_2024:
+    return copy.copy(EmptyAlert)
+  return Alert(
+    "Cancel Cruise Manually",
+    "openpilot is not steering",
+    AlertStatus.userPrompt, AlertSize.mid,
+    Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2)
+
+
 def invalid_lkas_setting_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   text = "Toggle stock LKAS on or off to engage"
   if CP.brand == "tesla":
@@ -465,7 +478,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.cruiseMismatch: {
-    #ET.PERMANENT: ImmediateDisableAlert("openpilot failed to cancel cruise"),
+    ET.PERMANENT: cruise_mismatch_alert,
   },
 
   # openpilot doesn't recognize the car. This switches openpilot into a

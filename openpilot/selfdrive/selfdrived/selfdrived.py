@@ -7,6 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import CAR as SUBARU
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -262,7 +263,9 @@ class SelfdriveD:
       # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
       if not self.startup_cruise_checked:
         self.startup_cruise_checked = True
-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
+        # openpilot can't cancel cruise on the WRX, cruiseMismatch covers it
+        can_cancel = self.CP.carFingerprint != SUBARU.SUBARU_WRX_2024
+        if CS.cruiseState.enabled and can_cancel and not self.events.contains(ET.ENABLE) and not REPLAY:
           self.events.add(EventName.startupCruiseCanceled)
 
     # Create events for temperature, disk space, and memory
