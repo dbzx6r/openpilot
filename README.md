@@ -1,3 +1,21 @@
+# openpilot for the Subaru WRX: `stock` branch
+
+This is comma's openpilot from December 9, 2026 with only the Subaru WRX port added. There is no MADS and there are no extra menus or features. For those, see [`wrx-mads-dev`](https://github.com/dbzx6r/openpilot/tree/wrx-mads-dev).
+
+**Cars:** 2024 WRX and 2026 WRX tS, manual transmission, with EyeSight.
+
+**Status:** tested on a computer with recorded drives from a 2024. This branch has not been driven yet.
+
+**Read the port:**
+* [Car port commits](https://github.com/dbzx6r/opendbc/compare/96c175e1b...stock): firmware, gear, steering and safety limits
+* [openpilot commits](https://github.com/dbzx6r/openpilot/compare/2b1151b7d...stock): use the port, and ask the driver to cancel cruise
+
+**How it drives:** openpilot steers while EyeSight cruise is set. EyeSight controls speed. openpilot can't cancel cruise on this car, so if it disengages and cruise stays on, cancel cruise yourself.
+
+The angle steering and its safety limits are by [elkoled](https://github.com/elkoled), from commaai/opendbc pull requests [3946](https://github.com/commaai/opendbc/pull/3946) and [3949](https://github.com/commaai/opendbc/pull/3949). The 2026 firmware is from [TPNxl](https://github.com/TPNxl/opendbc). The WRX is proposed to comma in [4254](https://github.com/commaai/opendbc/pull/4254).
+
+---
+
 <div align="center" style="text-align: center;">
 
 <h1>openpilot</h1>
