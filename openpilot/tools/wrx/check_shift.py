@@ -349,7 +349,8 @@ class TestLkasButton(DriveHarness):
 
   def test_press_after_cruise_main(self):
     self.moving()
-    self.settled(1, False)
+    # Switching on never interrupts the session that main started.
+    self.assertTrue(all(self.lkas(1, 6)))
     self.settled(0, False)
     self.settled(1, True)
 
@@ -362,7 +363,8 @@ class TestLkasButton(DriveHarness):
       self.ci.lateral_allowed = self.lib.safety_controls_allowed_mads()
       return update(packets)
     self.ci.update = status_first
-    for setting, active in ((1, False), (0, False), (1, True), (0, False), (1, True)):
+    self.assertTrue(all(self.lkas(1)))
+    for setting, active in ((1, True), (0, False), (1, True), (0, False), (1, True)):
       self.settled(setting, active)
 
   def test_press_after_panda_lost_the_session(self):
@@ -474,6 +476,22 @@ class TestLkasButton(DriveHarness):
     self.sd.state_machine = type(self.sd.state_machine)()
     self.assertFalse(any(self.acc(2)))
     self.assertFalse(self.sd.enabled)
+
+  def test_setting_follows_the_main_switch(self):
+    # Recorded on route 38: with LKAS left on, cruise main takes the dash state with it.
+    self.moving()
+    self.assertTrue(all(self.lkas(1, 4)))
+    off, on = ({**wheels(72, 3), "ES_LKAS_State": {"LKAS_Dash_State": s}} for s in (0, 1))
+    for _ in range(2):
+      self.cycle(False, pulse=True, extra=off)
+      for _ in range(4):
+        self.assertFalse(any(self.cycle(False, extra=off)))
+      self.assertFalse(self.mads_session.enabled)
+      for _ in range(3):
+        self.cycle(True, pulse=True, extra=on)
+      self.lkas(1, 2)
+      self.assertTrue(all(self.lkas(1, 12)))
+      self.assertTrue(self.mads_session.enabled)
 
   def test_main_off_ends_it(self):
     self.waiting()

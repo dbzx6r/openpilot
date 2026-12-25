@@ -9,13 +9,13 @@ repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
 Every source build includes MADS, whether it comes from the launcher, the
 updater or `scons`. There is no build switch and no setting local to the
-checkout. The application version ends in `-C10-DEBUG-WRX-MADS`. A Panda
+checkout. The application version ends in `-C11-DEBUG-WRX-MADS`. A Panda
 image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
 stock ACC steering. The body application and bootstubs are unchanged. The
 Panda application reserves two TX slots and sets up the timer even when
 the switch is off.
 
-The host offers MADS only with matching C10 firmware. With any older label it
+The host offers MADS only with matching C11 firmware. With any older label it
 keeps the stock ACC steering. C2 to C5 allowed steering for a limited time
 in parts of a shift. C6 replaced those timers with the rule under
 "Rolling forward counts as Drive". C7 also counted slowing below 3 mph as a
@@ -123,10 +123,10 @@ The button itself is on no recorded bus. The camera reports its effect in
 0x322 `LKAS_Dash_State`: 0 off, 1 ready, 2 steering with ACC. sunnypilot
 reads the same signal. It was off at the start of every recorded ignition.
 
-Host and Panda apply the same rule. A change between off and on ends an
-independent session that exists. Only a change to on may start one, with
-cruise main on and every wheel reporting forward. The camera could switch
-off by itself, so off never starts anything. A held brake or a hand on the
+Host and Panda apply the same rule. A change to on starts an independent
+session, with cruise main on and every wheel reporting forward, or keeps the
+one cruise main started. A change to off always ends it. If LKAS was left on,
+the dash state also goes off and on together with cruise main. A held brake or a hand on the
 wheel does not lose the press, but both still block the first angle request.
 In the mode where the brake ends MADS, a press while braking does nothing.
 A change seen across a fault, a bad frame or a reverse signal is not a press.
@@ -138,9 +138,9 @@ within 1.4 seconds. A camera request at any other time, `LKAS_ACTIVE` from the
 camera or an unknown dash state still withdraws. The 2 seconds are an
 engineering choice.
 
-Panda ends its session on the same frame as the press and its status can
-reach the host first. The host therefore treats a session as already lost only
-after half a second without permission.
+Panda's status reaches the host a little after a session starts. The host
+therefore treats a session as lost only after half a second without permission.
+Switching LKAS on then starts a new one.
 
 Once LKAS has been on, switching it off also ends openpilot with ACC set. ACC
 itself stays on and the disengage sound plays. This follows the setting, not
@@ -192,7 +192,7 @@ wheel at all times. The checked items below cover software tests.
 - [ ] Validate steering through shifts and neutral, measured steering response and withdrawal in the WRX.
 - [x] Exercise the 0.3 m/s floor offline, including the first start of a
   session from rest and a rollback with a late direction report.
-- [x] Exercise the older qualified restart offline. The C10 application does
+- [x] Exercise the older qualified restart offline. The C11 application does
   not compile this history. It remains in the replay and legacy profiles.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
@@ -274,7 +274,7 @@ The speed limits and the direction check are engineering choices, not comma
 or Subaru requirements. On the 2026 the direction signal is unconfirmed.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
-environment. It uses the same `WrxDriveInterface` as card on the C10 build.
+environment. It uses the same `WrxDriveInterface` as card on the C11 build.
 
 ### Compare manual shifts offline
 
