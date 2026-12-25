@@ -53,7 +53,7 @@ function run_tests() {
 
   if [[ -z "$FAST" ]]; then
     run "ty" ty check openpilot
-    run "codespell" codespell "${ALL_FILES[@]}" --ignore-words="$ROOT/.codespellignore"
+    run "codespell" codespell "${ALL_FILES[@]}"
   fi
 
   return "$FAILED"
@@ -108,9 +108,6 @@ SKIP="@($(echo "$SKIP" | sed 's/ /|/g'))"
 ALL_FILES=()
 PYTHON_FILES=()
 while IFS= read -r -d '' f; do
-  if [[ $f =~ ^openpilot/third_party/.* ]]; then
-    continue
-  fi
   if [[ -f $f ]]; then
     ALL_FILES+=("$f")
     if [[ $f == *.py ]]; then

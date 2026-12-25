@@ -23,11 +23,6 @@
 
 ExitHandler do_exit;
 
-bool process_mads_heartbeat(SubMaster *sm) {
-  const auto &mads = (*sm)["selfdriveStateSP"].getSelfdriveStateSP().getMads();
-  return sm->allAliveAndValid({"selfdriveStateSP"}) && mads.getEnabled();
-}
-
 Panda *connect(std::string serial) {
   std::unique_ptr<Panda> panda;
   try {
@@ -43,13 +38,6 @@ Panda *connect(std::string serial) {
 
   for (int i = 0; i < PANDA_CAN_CNT; i++) {
     panda->set_can_fd_auto(i, true);
-  }
-
-  bool is_supported_panda = std::find(SUPPORTED_PANDA_TYPES.begin(), SUPPORTED_PANDA_TYPES.end(), panda->hw_type) != SUPPORTED_PANDA_TYPES.end();
-
-  if (!is_supported_panda) {
-    LOGW("panda %s is not supported (hw_type: %i), skipping firmware check...", panda->hw_serial().c_str(), static_cast<uint16_t>(panda->hw_type));
-    return panda.release();
   }
 
   if (!panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK")) {
@@ -79,7 +67,7 @@ void can_send_thread(Panda *panda, bool fake_send) {
 
     // Don't send if older than 1 second
     if ((nanos_since_boot() - event.getLogMonoTime() < 1e9) && !fake_send) {
-      panda->can_send(event.getSendcan());
+      panda->can_send(event);
     } else {
       LOGE("sendcan too old to send: %" PRIu64 ", %" PRIu64, nanos_since_boot(), event.getLogMonoTime());
     }
@@ -113,7 +101,12 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setSafetyRxInvalid(health.safety_rx_invalid_pkt);
   ps.setIgnitionLine((health.flags_pkt & HEALTH_FLAG_IGNITION_LINE) != 0U);
   ps.setIgnitionCan((health.flags_pkt & HEALTH_FLAG_IGNITION_CAN) != 0U);
-  ps.setControlsAllowed((health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED) != 0U);
+  const bool ordinary = (health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED) != 0U;
+  const bool independent = (health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED_MADS) != 0U;
+  ps.setControlsAllowed(ordinary);
+  ps.setControlsAllowedLateral(ordinary || independent);
+  ps.setControlsAllowedLongitudinal(ordinary);
+  ps.setControlsAllowedMads(independent);
   ps.setTxBufferOverflow(health.tx_buffer_overflow_pkt);
   ps.setRxBufferOverflow(health.rx_buffer_overflow_pkt);
   ps.setPandaType(hw_type);
@@ -133,8 +126,6 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setSbu1Voltage(health.sbu1_voltage_mV / 1000.0f);
   ps.setSbu2Voltage(health.sbu2_voltage_mV / 1000.0f);
   ps.setSoundOutputLevel(health.sound_output_level_pkt);
-  ps.setControlsAllowedLateral(health.controls_allowed_sp_pkt & 1);
-  ps.setControlsAllowedLongitudinal((health.controls_allowed_sp_pkt >> 1) & 1);
 }
 
 void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const can_health_t &can_health) {
@@ -165,7 +156,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad) {
+std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started) {
   // build msg
   MessageBuilder msg;
   auto evt = msg.initEvent();
@@ -191,7 +182,7 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     health.flags_pkt |= HEALTH_FLAG_IGNITION_LINE;
   }
 
-  bool ignition_local = ((health.flags_pkt & (HEALTH_FLAG_IGNITION_LINE | HEALTH_FLAG_IGNITION_CAN)) != 0U) && !always_offroad;
+  bool ignition_local = (health.flags_pkt & (HEALTH_FLAG_IGNITION_LINE | HEALTH_FLAG_IGNITION_CAN)) != 0U;
 
   // Make sure CAN buses are live: safety_setter_thread does not work if Panda CAN are silent and there is only one other CAN node
   if (health.safety_mode_pkt == (uint8_t)(cereal::CarParams::SafetyModel::SILENT)) {
@@ -235,6 +226,33 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
   return ignition_local;
 }
 
+void log_wrx_tx(cereal::PeripheralState::Builder &ps, const health_t &health,
+                const std::function<std::optional<WrxTxStats>(bool factory)> &read_stats) {
+  // Only the independent WRX manual development profiles have dedicated buffers.
+  if (ps.getPandaType() != cereal::PandaState::PandaType::CUATRO ||
+      health.safety_mode_pkt != static_cast<uint8_t>(cereal::CarParams::SafetyModel::SUBARU) ||
+      (health.safety_param_pkt != 0x109U && health.safety_param_pkt != 0x209U)) {
+    return;
+  }
+  for (bool factory : {false, true}) {
+    uint64_t start = nanos_since_boot();
+    auto stats = read_stats(factory);
+    if (!stats) continue;
+    auto tx = factory ? ps.initWrxFactoryTx() : ps.initWrxHostTx();
+    tx.setReadStartMonoTime(start);
+    tx.setReadEndMonoTime(nanos_since_boot());
+    tx.setSubmitted(stats->submitted);
+    tx.setCancelRequests(stats->cancel_requests);
+    tx.setSent(stats->sent);
+    tx.setCancelled(stats->cancelled);
+    tx.setSentDespiteCancel(stats->sent_despite_cancel);
+    tx.setSentWithoutCancelFlag(stats->sent_without_cancel_flag);
+    tx.setUnknown(stats->unknown);
+    tx.setPending(stats->pending);
+    tx.setLastCancelObservationUs(stats->last_cancel_observation_us);
+  }
+}
+
 void send_peripheral_state(Panda *panda, PubMaster *pm) {
   auto health_opt = panda->get_state();
   if (!health_opt) {
@@ -254,17 +272,31 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
 
   uint16_t fan_speed_rpm = panda->get_fan_speed();
   ps.setFanSpeedRpm(fan_speed_rpm);
+  log_wrx_tx(ps, health, [panda](bool factory) { return panda->get_wrx_tx(factory); });
 
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started, bool always_offroad) {
-  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started, always_offroad);
+// A paused MADS session is still enabled. An absent or stale publisher is not.
+bool mads_engaged(SubMaster &sm, uint64_t now) {
+  if (!sm.allAliveAndValid({"selfdriveState", "selfdriveStateSP"})) {
+    return false;
+  }
+  const auto state = sm["selfdriveStateSP"];
+  // Match SubMaster's ten-period validity window at 100 Hz, including time in transit.
+  constexpr uint64_t max_age_ns = 100000000ULL;
+  return state.isSelfdriveStateSP() && state.getLogMonoTime() <= now && (now - state.getLogMonoTime() < max_age_ns) &&
+         state.getSelfdriveStateSP().getMads().getEnabled();
+}
+
+void process_panda_state(Panda *panda, PubMaster *pm, SubMaster &sm, bool engaged, bool is_onroad, bool spoofing_started) {
+  auto ignition_opt = send_panda_states(pm, panda, is_onroad, spoofing_started);
   if (!ignition_opt) {
     LOGE("Failed to get ignition_opt");
     return;
   }
 
+  const bool engaged_mads = is_onroad && *ignition_opt && mads_engaged(sm, nanos_since_boot());
   panda->send_heartbeat(engaged, engaged_mads);
 }
 
@@ -358,13 +390,11 @@ void pandad_run(Panda *panda) {
   std::thread send_thread(can_send_thread, panda, fake_send);
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState", "selfdriveStateSP"});
+  SubMaster sm({"selfdriveState", "selfdriveStateSP", "deviceState"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
   bool engaged = false;
-  bool engaged_mads = false;
   bool is_onroad = false;
-  bool always_offroad = false;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
@@ -382,9 +412,7 @@ void pandad_run(Panda *panda) {
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
       }
-      engaged_mads = process_mads_heartbeat(&sm);
-      always_offroad = panda_safety.getOffroadMode();
-      process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad);
+      process_panda_state(panda, &pm, sm, engaged, is_onroad, spoofing_started);
       panda_safety.configureSafetyMode(is_onroad);
     }
 

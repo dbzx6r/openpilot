@@ -507,13 +507,20 @@ class DriverMonitoring:
       steering_angle_deg = 0.0
       rpyCalib = [0., 0., 0.]
     else:
-      car_speed = sm['carState'].vEgo
-      enabled = sm['selfdriveState'].enabled or sm['carControl'].latActive
-      wrong_gear = sm['carState'].gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-      lowspeed = car_speed < self.settings._ALERT_MIN_SPEED
-      driver_engaged = sm['carState'].steeringPressed or (sm['selfdriveState'].enabled and sm['carState'].gasPressed)
+      cs, sd = sm['carState'], sm['selfdriveState']
+      car_speed = cs.vEgo
+      enabled = sd.enabled or sd.wrxMadsEngaged
+      wrong_gear = cs.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
+      if sd.wrxMadsEngaged and cs.wrxStandbyDrive:
+        wrong_gear = False
+      # A WRX rolling forward can hold steering or restart below the usual alert floor.
+      # The interface checks both raw and filtered speed in blockPcmEnable.
+      wrx_standby = (sd.wrxMadsEngaged and not sd.enabled and not cs.cruiseState.enabled and cs.cruiseState.wrxMainQualified and
+                     cs.wrxStandbyDrive and not cs.standstill and not cs.blockPcmEnable)
+      lowspeed = car_speed < self.settings._ALERT_MIN_SPEED and not wrx_standby
+      driver_engaged = cs.steeringPressed or cs.gasPressed
       brake_disengage_prob = sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs[0] # brake disengage prob in next 2s
-      steering_angle_deg = sm['carState'].steeringAngleDeg
+      steering_angle_deg = cs.steeringAngleDeg
       rpyCalib = sm['extrinsicsCalibration'].rpyCalib
 
     self._set_pose_strictness(

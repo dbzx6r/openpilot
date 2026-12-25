@@ -115,6 +115,10 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     dashcamMode @76;
     selfdriveInitializing @77;
     cruiseMismatch @79;
+    wrxCruiseActive @107;
+    greenLight @108;
+    leadDeparted @109;
+    laneChangeRoadEdge @110;
     canBusMissing @80;
     selfdrivedLagging @81;
     resumeBlocked @82;
@@ -411,6 +415,10 @@ struct CanData {
   dat     @2 :Data;
   src     @3 :UInt8;
 
+  # Host intent only, for active WRX bus 0 0x124 in sendcan. Both false on older logs.
+  wrxCruiseRequest @4 :Bool;
+  wrxMadsRequest @5 :Bool;
+
   deprecated :group {
     busTime @1 :UInt16;
   }
@@ -568,10 +576,9 @@ struct PandaState @0xa7649e2575e4591e {
   voltage @0 :UInt32;
   current @1 :UInt32;
 
-  # these fields are not used by openpilot, but they're
-  # reserved for forks building alternate experiences.
-  controlsAllowedLateral @38 :Bool;
-  controlsAllowedLongitudinal @39 :Bool;
+  controlsAllowedLateral @38 :Bool;      # ordinary or independent permission
+  controlsAllowedLongitudinal @39 :Bool; # ordinary permission
+  controlsAllowedMads @42 :Bool;         # independent session with MADS heartbeat
 
   nmiReset @40 :Bool;
   hardfaultReset @41 :Bool;
@@ -695,6 +702,25 @@ struct PeripheralState {
   current @2 :UInt32;
   fanSpeedRpm @3 :UInt16;
 
+  # Optional, non-atomic snapshots of the two dedicated WRX 0x124 buffers.
+  # A missing snapshot is not a zero count. No information about EPS acceptance.
+  wrxHostTx @5 :WrxTxStats;
+  wrxFactoryTx @6 :WrxTxStats;
+
+  struct WrxTxStats {
+    submitted @0 :UInt32;
+    cancelRequests @1 :UInt32;
+    sent @2 :UInt32;
+    cancelled @3 :UInt32;
+    sentDespiteCancel @4 :UInt32;
+    sentWithoutCancelFlag @5 :UInt32;
+    unknown @6 :UInt32;
+    pending @7 :UInt32;
+    lastCancelObservationUs @8 :UInt32;
+    readStartMonoTime @9 :UInt64;
+    readEndMonoTime @10 :UInt64;
+  }
+
   deprecated :group {
     usbPowerMode @4 :Deprecated.UsbPowerModeDEPRECATED;
   }
@@ -817,6 +843,7 @@ struct SelfdriveState {
   enabled @1 :Bool;
   active @2 :Bool;
   engageable @9 :Bool;  # can OP be engaged?
+  wrxMadsEngaged @14 :Bool;  # driver monitoring, never an actuator permission
 
   # UI alerts
   alertText1 @3 :Text;
@@ -887,6 +914,8 @@ struct ControlsState @0x97ff69c53601abf1 {
   curvature @37 :Float32;  # path curvature from vehicle model
   desiredCurvature @61 :Float32;  # lag adjusted curvatures used by lateral controllers
   forceDecel @51 :Bool;
+  wrxLaneChangeOverride @67 :Bool;  # planning only, never authorizes steering
+  blinkerPause @68 :Bool;  # steering is released for a signaled turn
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;
@@ -1128,6 +1157,7 @@ struct ModelDataV2 {
     hardBrakePredicted @7 :Bool;
     laneChangeState @8 :LaneChangeState;
     laneChangeDirection @9 :LaneChangeDirection;
+    laneChangeRoadEdge @10 :Bool;  # blocked, no lane on the signaled side
 
 
     deprecated :group {
@@ -2544,6 +2574,9 @@ struct Touch {
 struct Event {
   logMonoTime @0 :UInt64;  # nanoseconds
   valid @67 :Bool = true;
+  # WRX validation sendcan only. Age of the consumed control at publication,
+  # rounded up in microseconds plus one. Zero selects ordinary CAN transport.
+  wrxControlAgeUsPlusOne @154 :UInt32;
 
   union {
     # *********** log metadata ***********
@@ -2655,16 +2688,16 @@ struct Event {
     # DON'T change the ID (e.g. @107)
     # DON'T change which struct it points to
     selfdriveStateSP @107 :Custom.SelfdriveStateSP;
-    modelManagerSP @108 :Custom.ModelManagerSP;
-    longitudinalPlanSP @109 :Custom.LongitudinalPlanSP;
-    onroadEventsSP @110 :Custom.OnroadEventSP;
-    carParamsSP @111 :Custom.CarParamsSP;
-    carControlSP @112 :Custom.CarControlSP;
-    backupManagerSP @113 :Custom.BackupManagerSP;
-    carStateSP @114 :Custom.CarStateSP;
-    liveMapDataSP @115 :Custom.LiveMapDataSP;
-    modelDataV2SP @116 :Custom.ModelDataV2SP;
-    gpsLocationSP @136 :Custom.GpsLocationSP;
+    customReserved1 @108 :Custom.CustomReserved1;
+    customReserved2 @109 :Custom.CustomReserved2;
+    customReserved3 @110 :Custom.CustomReserved3;
+    customReserved4 @111 :Custom.CustomReserved4;
+    customReserved5 @112 :Custom.CustomReserved5;
+    customReserved6 @113 :Custom.CustomReserved6;
+    customReserved7 @114 :Custom.CustomReserved7;
+    customReserved8 @115 :Custom.CustomReserved8;
+    customReserved9 @116 :Custom.CustomReserved9;
+    customReserved10 @136 :Custom.CustomReserved10;
     customReserved11 @137 :Custom.CustomReserved11;
     customReserved12 @138 :Custom.CustomReserved12;
     customReserved13 @139 :Custom.CustomReserved13;

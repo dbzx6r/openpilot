@@ -21,7 +21,6 @@ from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.ui.lib.multilang import FONT_FALLBACK_LANGUAGES, TRANSLATIONS_DIR, multilang
 from openpilot.common.realtime import Ratekeeper
 
-from openpilot.system.ui.sunnypilot.lib.application import GuiApplicationExt
 if TYPE_CHECKING:
   from openpilot.system.ui.widgets import Widget
 
@@ -85,7 +84,6 @@ class FontWeight(StrEnum):
   BOLD = "Inter-Bold.ttf"
   SEMI_BOLD = "Inter-SemiBold.ttf"
   UNIFONT = "unifont.otf"
-  AUDIOWIDE = "Audiowide-Regular.ttf"
 
   # Small UI fonts
   DISPLAY_REGULAR = "Inter-Regular.ttf"
@@ -191,7 +189,7 @@ class MouseState:
         self._prev_mouse_event[slot] = ev
 
 
-class GuiApplication(GuiApplicationExt):
+class GuiApplication:
   def __init__(self, width: int | None = None, height: int | None = None):
     self._set_log_callback()
 
@@ -239,8 +237,6 @@ class GuiApplication(GuiApplicationExt):
     self._profile_render_frames = PROFILE_RENDER
     self._render_profiler = None
     self._render_profile_start_time = None
-
-    GuiApplicationExt.__init__(self)
 
   @property
   def frame(self):
@@ -647,9 +643,6 @@ class GuiApplication(GuiApplicationExt):
 
         if self._show_touches:
           self._draw_touch_points()
-
-        if self._show_mouse_coords:
-          self._draw_mouse_coordinates(gui_app.font(FontWeight.SEMI_BOLD))
 
         if self._grid_size > 0:
           self._draw_grid()

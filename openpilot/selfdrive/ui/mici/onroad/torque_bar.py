@@ -149,10 +149,8 @@ DEFAULT_MAX_LAT_ACCEL = 3.0  # m/s^2
 
 
 class TorqueBar(Widget):
-  def __init__(self, scale: float = 1.0, always: bool = False):
+  def __init__(self):
     super().__init__()
-    self._scale = scale
-    self._always = always
     self._torque_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
     self._torque_line_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
@@ -187,24 +185,21 @@ class TorqueBar(Widget):
 
   def _render(self, rect: rl.Rectangle) -> None:
     # adjust y pos with torque
-    torque_line_offset = np.interp(abs(self._torque_filter.x), [0.5, 1], [22 * self._scale, 26 * self._scale])
-    torque_line_height = np.interp(abs(self._torque_filter.x), [0.5, 1], [14 * self._scale, 56 * self._scale])
+    torque_line_offset = np.interp(abs(self._torque_filter.x), [0.5, 1], [22, 26])
+    torque_line_height = np.interp(abs(self._torque_filter.x), [0.5, 1], [14, 56])
 
     # animate alpha and angle span
-    # sunnypilot: MADS lateral-only shows like engaged, longitudinal-only hides the bar like disengaged
-    line_alpha = self._torque_line_alpha_filter.update(not self._hidden) * \
-                 (1 - self._status.weight(UIStatus.DISENGAGED) - self._status.weight(UIStatus.LONG_ONLY))
-    engaged = self._status.weight(UIStatus.ENGAGED) + self._status.weight(UIStatus.LAT_ONLY)
+    line_alpha = self._torque_line_alpha_filter.update(not self._hidden) * (1 - self._status.weight(UIStatus.DISENGAGED))
+    engaged = self._status.weight(UIStatus.ENGAGED)
 
     # dimmer while not engaged
     torque_line_bg_alpha = 0.15 + (np.interp(abs(self._torque_filter.x), [0.5, 1.0], [0.25, 0.5]) - 0.15) * engaged
     torque_line_bg_color = rl.Color(255, 255, 255, int(255 * torque_line_bg_alpha * line_alpha))
 
     # draw curved line polygon torque bar
-    torque_line_radius = 1200 * self._scale
+    torque_line_radius = 1200
     top_angle = -90
-    view_width = gui_app.width - SIDE_PANEL_WIDTH if self._scale == 1.0 else 476 * self._scale
-    torque_bg_angle_span = line_alpha * TORQUE_ANGLE_SPAN * min(1.0, rect.width / view_width)
+    torque_bg_angle_span = line_alpha * TORQUE_ANGLE_SPAN * rect.width / (gui_app.width - SIDE_PANEL_WIDTH)
     torque_start_angle = top_angle - torque_bg_angle_span / 2
     torque_end_angle = top_angle + torque_bg_angle_span / 2
     # centerline radius & center (you already have these values)
@@ -215,13 +210,13 @@ class TorqueBar(Widget):
     offset = np.array([cx, cy], dtype=np.float32)
 
     # draw bg torque indicator line
-    bg_pts = arc_bar_pts(mid_r, torque_line_height, torque_start_angle, torque_end_angle, cap_radius=7 * self._scale) + offset
+    bg_pts = arc_bar_pts(mid_r, torque_line_height, torque_start_angle, torque_end_angle) + offset
     draw_polygon(rect, bg_pts, color=torque_line_bg_color)
 
     # draw torque indicator line
     a0s = top_angle
     a1s = a0s + torque_bg_angle_span / 2 * self._torque_filter.x
-    sl_pts = arc_bar_pts(mid_r, torque_line_height, a0s, a1s, cap_radius=7 * self._scale) + offset
+    sl_pts = arc_bar_pts(mid_r, torque_line_height, a0s, a1s) + offset
 
     # draw beautiful gradient from center to 65% of the bg torque bar width
     start_grad_pt = (cx - rect.x) / rect.width
@@ -260,5 +255,5 @@ class TorqueBar(Widget):
     # draw center torque bar dot
     if abs(self._torque_filter.x) < 0.5:
       dot_y = self._rect.y + self._rect.height - torque_line_offset - torque_line_height / 2
-      rl.draw_circle(int(cx), int(dot_y), (10 // 2 * self._scale),
+      rl.draw_circle(int(cx), int(dot_y), 10 // 2,
                      rl.Color(182, 182, 182, int(255 * 0.9 * line_alpha)))

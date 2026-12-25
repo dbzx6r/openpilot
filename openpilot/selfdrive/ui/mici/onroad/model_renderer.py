@@ -11,8 +11,6 @@ from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer as BaseMo
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
 
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.model_renderer import LANE_LINE_COLORS_SP, ModelRendererSP
-
 LEAD_BAR_LENGTH = 10.0  # px
 LEAD_BAR_WIDTH = 1.8  # m
 LANE_EDGES = (-1.8, 1.8)  # m, a 3.6 m lane for a stop bar without lane lines
@@ -26,7 +24,6 @@ LANE_LINE_COLORS = {
   UIStatus.DISENGAGED: rl.Color(200, 200, 200, 255),
   UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
   UIStatus.ENGAGED: rl.Color(0, 255, 64, 255),
-  **LANE_LINE_COLORS_SP,
 }
 
 
@@ -90,13 +87,12 @@ def hysteresis(x: float, state: bool, on: float, off: float) -> bool:
   return x > on or (state and x > off)
 
 
-class ModelRenderer(BaseModelRenderer, ModelRendererSP):
+class ModelRenderer(BaseModelRenderer):
   LANE_LINE_WIDTHS = (0.12, 0.16, 0.16, 0.16)
   ROAD_EDGE_WIDTH = 0.16
 
   def __init__(self):
     super().__init__()
-    ModelRendererSP.__init__(self)
     self._lead_bars = [LeadVehicle(), LeadVehicle()]
     self._stop_point = StopPoint()
     self.has_lead = False
@@ -111,10 +107,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
   def _render(self, rect: rl.Rectangle):
     sm = ui_state.sm
     self.has_lead = False
-
-    if self._counter % 180 == 0:  # This runs at 60fps, so we query every 3 seconds
-      self._camera_offset = ui_state.params.get("CameraOffset", return_default=True) if ui_state.active_bundle else 0.0
-    self._counter += 1
 
     self._torque_filter.update(-ui_state.sm['carOutput'].actuatorsOutput.torque)
 
@@ -154,7 +146,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     if self._visible > 1e-2:
       self._draw_lane_lines()
       self._draw_path()
-      self.blendful.draw(self._rect)
 
     if render_lead_indicator:
       self._update_lead_bars(sm)
@@ -207,10 +198,18 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
         edges.append(f.update(y))
       self._stop_point.bar = self._get_lead_bar(lane, d_stop, 0.0, edges)
 
+  def project_lead(self, d_rel: float, y_rel: float) -> tuple[float, float] | None:
+    """Screen position of the road under a lead car"""
+    path, x = self._path.raw_points, d_rel + RADAR_TO_CAMERA
+    if len(path) == 0 or not 0 < x < MAX_DRAW_DISTANCE:
+      return None
+    px, py, pz = self._car_space_transform @ np.array([x, -y_rel, np.interp(x, path[:, 0], path[:, 2]) + self._path_offset_z])
+    return (self._rect.x + px / pz, self._rect.y + py / pz) if pz > 1e-3 else None
+
   def _get_lead_bar(self, lane, d_rel, y_rel, edges=(-LEAD_BAR_WIDTH / 2, LEAD_BAR_WIDTH / 2)):
     # bar on the road behind the lead, following the lane
     x = np.array([d_rel, d_rel - min(6.0, 0.25 * d_rel)])
-    y = np.interp(x, lane[:, 0], lane[:, 1]) - np.interp(d_rel, lane[:, 0], lane[:, 1]) - y_rel + self._camera_offset
+    y = np.interp(x, lane[:, 0], lane[:, 1]) - np.interp(d_rel, lane[:, 0], lane[:, 1]) - y_rel
     z = np.interp(x, self._path.raw_points[:, 0], self._path.raw_points[:, 2]) + self._path_offset_z
     corners = np.vstack((np.column_stack((x, y + edges[0], z)), np.column_stack((x, y + edges[1], z))[::-1]))
     pts = self._car_space_transform @ corners.T
@@ -265,10 +264,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       return
 
     path_pts = self._path.projected_points + self._draw_offset()
-
-    if ui_state.rainbow_path:
-      draw_polygon(self._rect, path_pts, gradient=_faded(self.rainbow_path.get_gradient(), self._visible))
-      return
 
     if not ui_state.has_longitudinal_control:
       draw_polygon(self._rect, path_pts, gradient=_faded(STOCK_PATH_GRADIENT, self._visible))

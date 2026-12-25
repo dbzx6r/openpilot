@@ -3,7 +3,7 @@ import numpy as np
 import raylib_nb as rl
 from collections.abc import Callable
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.common.qrcode import make_texture
+from openpilot.selfdrive.ui.mici.widgets.qr import QR
 from openpilot.system.ui.lib.application import FontWeight, gui_app, TextAlignment
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.button import SmallCircleIconButton
@@ -12,22 +12,19 @@ from openpilot.system.ui.widgets.nav_widget import NavWidget
 from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton, BigPillButton
 from openpilot.system.ui.widgets.label import gui_label
 from openpilot.system.ui.lib.multilang import tr
-from openpilot.common.version import terms_version, training_version, terms_version_sp
-from openpilot.common.version import sunnylink_consent_version, sunnylink_consent_declined
+from openpilot.common.version import terms_version, training_version
 from openpilot.selfdrive.ui.ui_state import ui_state, device
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.cabin_camera_dialog import BaseCabinCameraDialog
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.onboarding import SunnylinkConsentPage
 
 
-class DriverCameraSetupDialog(BaseCabinCameraDialog):
+class CabinCameraSetupDialog(BaseCabinCameraDialog):
   def __init__(self):
     super().__init__()
     self.driver_state_renderer = DriverStateRenderer(inset=True)
     self.driver_state_renderer.set_rect(rl.Rectangle(0, 0, 120, 120))
     self.driver_state_renderer.load_icons()
-    self.driver_state_renderer.set_force_active(True)
 
   def _render(self, rect):
     rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
@@ -63,7 +60,7 @@ class TrainingGuidePreDMTutorial(NavScroller):
       GreyBigButton("driver monitoring\ncheck", "scroll to continue",
                     gui_app.texture("icons_mici/setup/green_dm.png", 64, 64)),
       GreyBigButton("", "Next, we'll confirm comma four can see you."),
-      GreyBigButton("", "sunnypilot uses the cabin camera to monitor driver attentiveness."),
+      GreyBigButton("", "openpilot uses the cabin camera to monitor driver attentiveness."),
       GreyBigButton("", "If it does not have a clear view of the driver, unplug and remount."),
       continue_button,
     ])
@@ -106,7 +103,7 @@ class TrainingGuideDMTutorial(NavWidget):
     self._good_button.set_enabled(False)
 
     self._progress = FirstOrderFilter(0.0, 0.5, 1 / gui_app.target_fps)
-    self._dialog = DriverCameraSetupDialog()
+    self._dialog = CabinCameraSetupDialog()
     self._bad_face_page = DMBadFaceDetected()
 
     # Disable driver monitoring model when device times out for inactivity
@@ -130,6 +127,7 @@ class TrainingGuideDMTutorial(NavWidget):
 
     dm_state = ui_state.sm["driverMonitoringState"]
     driver_data = self._dialog.driver_state_renderer.get_driver_data()
+    self._dialog.driver_state_renderer.set_force_active(dm_state.visionPolicyState.faceDetected)
 
     if len(driver_data.faceOrientation) == 3:
       pitch, yaw, _ = driver_data.faceOrientation
@@ -232,9 +230,9 @@ class TrainingGuideRecordFront(NavScroller):
                                                        exit_on_confirm=False)
 
     self._scroller.add_widgets([
-      GreyBigButton("driver camera data", "do you want to share video data for training?",
+      GreyBigButton("cabin camera data", "do you want to share video data for training?",
                     gui_app.texture("icons_mici/setup/green_dm.png", 64, 64)),
-      GreyBigButton("", "Sharing your data with comma helps improve openpilot and sunnypilot for everyone."),
+      GreyBigButton("", "Sharing your data with comma helps improve openpilot for everyone."),
       self._accept_button,
       self._decline_button,
     ])
@@ -248,12 +246,12 @@ class TrainingGuideAttentionNotice(Scroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton("welcome to sunnypilot", "scroll to continue",
+      GreyBigButton("welcome to openpilot", "scroll to continue",
                     gui_app.texture("icons_mici/setup/green_info.png", 64, 64)),
-      GreyBigButton("", "sunnypilot is a driver assistance system."),
+      GreyBigButton("", "openpilot is a driver assistance system."),
       GreyBigButton("", "It can assist with steering, accelerating, and braking."),
       GreyBigButton("", "It works with an attentive driver, not without one. You must be ready to take over at all times."),
-      GreyBigButton("", "sunnypilot is not a self-driving car. You are fully responsible for driving the car.",
+      GreyBigButton("", "openpilot is not a self-driving car. You are fully responsible for driving the car.",
                     underline="not a self-driving car"),
       continue_button,
     ])
@@ -267,16 +265,16 @@ class TrainingGuideEngage(NavScroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton("engaging\nsunnypilot", "scroll to continue",
+      GreyBigButton("engaging\nopenpilot", "scroll to continue",
                     gui_app.texture("icons_mici/wheel.png", 64, 64)),
-      GreyBigButton("", "Engage sunnypilot with your cruise control buttons.",
+      GreyBigButton("", "Engage openpilot with your cruise control buttons.",
                     gui_app.texture("icons_mici/offroad_alerts/green_wheel.png", 64, 64)),
       GreyBigButton("", "While engaged, you can override the accelerator and steering at any time."),
       GreyBigButton("", "Disengage at any time by pressing the brake or your car's cancel button."),
       GreyBigButton("", "See your car's manual for info and limits that may apply."),
       GreyBigButton("read more about openpilot limitations", "swipe for QR code",
                     gui_app.texture("icons_mici/setup/small_slider/slider_arrow.png", 64, 56, flip_x=True)),
-      QRCodeWidget("https://docs.comma.ai/limitations"),
+      QR("https://docs.comma.ai/limitations"),
       continue_button,
     ])
 
@@ -291,9 +289,9 @@ class TrainingGuideLaneChange(NavScroller):
     self._scroller.add_widgets([
       GreyBigButton("changing\nlanes", "scroll to continue",
                     gui_app.texture("icons_mici/onroad/turn_signal_left.png", 69, 64, flip_x=True)),
-      GreyBigButton("", "sunnypilot can perform assisted lane changes."),
+      GreyBigButton("", "openpilot can perform assisted lane changes."),
       GreyBigButton("", "Above 20 mph (32 km/h), signal and nudge the wheel to initiate."),
-      GreyBigButton("", "Check the lane is clear. Once started, sunnypilot won't stop for other cars.",
+      GreyBigButton("", "Check the lane is clear. Once started, openpilot won't stop for other cars.",
                     gui_app.texture("icons_mici/onroad/blind_spot_left.png", 64, 64)),
       continue_button,
     ])
@@ -307,10 +305,10 @@ class TrainingGuideMaxSpeed(NavScroller):
     continue_button.set_click_callback(continue_callback)
 
     self._scroller.add_widgets([
-      GreyBigButton("sunnypilot adaptive cruise control", "scroll to continue",
+      GreyBigButton("openpilot adaptive cruise control", "scroll to continue",
                     gui_app.texture("icons_mici/longitudinal/speed_dial.png", 75, 64)),
-      GreyBigButton("", "On certain supported cars, sunnypilot controls your speed."),
-      GreyBigButton("", "sunnypilot uses your set speed as a maximum, not a target speed to drive."),
+      GreyBigButton("", "On certain supported cars, openpilot controls your speed."),
+      GreyBigButton("", "openpilot uses your set speed as a maximum, not a target speed to drive."),
       GreyBigButton("", "It can slow for curves, stop for stop signs, stop for red lights, and more."),
       GreyBigButton("", "Adjust the max speed using your cruise control buttons."),
       continue_button,
@@ -340,23 +338,6 @@ class TrainingGuide(NavWidget):
     self._steps[0].render(self._rect)
 
 
-class QRCodeWidget(Widget):
-  def __init__(self, url: str, size: int = 170):
-    super().__init__()
-    self.set_rect(rl.Rectangle(0, 0, size, size))
-    self._size = size
-    self._qr_texture = make_texture(url, inverted=True)
-
-  def _render(self, _):
-    if self._qr_texture:
-      scale = self._size / self._qr_texture.height
-      rl.draw_texture_ex(self._qr_texture, rl.Vector2(round(self._rect.x), round(self._rect.y)), 0.0, scale, rl.WHITE)
-
-  def __del__(self):
-    if self._qr_texture and self._qr_texture.id != 0:
-      rl.unload_texture(self._qr_texture)
-
-
 class TermsPage(Scroller):
   def __init__(self, on_accept, on_decline):
     super().__init__()
@@ -365,15 +346,15 @@ class TermsPage(Scroller):
     self._decline_button = BigConfirmationCircleButton("decline &\nuninstall", gui_app.texture("icons_mici/setup/cancel.png", 64, 64), on_decline,
                                                        red=True, exit_on_confirm=False)
 
-    self._terms_header = GreyBigButton("terms of\nservice", "scroll to continue",
+    self._terms_header = GreyBigButton("terms &\nconditions", "scroll to continue",
                                        gui_app.texture("icons_mici/setup/green_info.png", 64, 64))
-    self._must_accept_card = GreyBigButton("", "You must accept the Terms of Service to use sunnypilot.")
+    self._must_accept_card = GreyBigButton("", "You must accept the Terms & Conditions to use openpilot.")
 
     self._scroller.add_widgets([
       self._terms_header,
-      GreyBigButton("swipe for QR code", "or go to https://sunnypilot.ai/terms",
+      GreyBigButton("swipe for QR code", "or go to https://comma.ai/terms",
                     gui_app.texture("icons_mici/setup/small_slider/slider_arrow.png", 64, 56, flip_x=True)),
-      QRCodeWidget("https://sunnypilot.ai/terms"),
+      QR("https://comma.ai/terms"),
       self._must_accept_card,
       self._accept_button,
       self._decline_button,
@@ -388,30 +369,21 @@ class OnboardingWindow(Widget):
   def __init__(self, completed_callback: Callable[[], None]):
     super().__init__()
     self._completed_callback = completed_callback
-    self._accepted_terms: bool = (ui_state.params.get("HasAcceptedTerms") == terms_version and
-                                  ui_state.params.get("HasAcceptedTermsSP") == terms_version_sp)
+    self._accepted_terms: bool = ui_state.params.get("HasAcceptedTerms") == terms_version
     self._training_done: bool = ui_state.params.get("CompletedTrainingVersion") == training_version
-    self._sunnylink_consent_done: bool = ui_state.params.get("CompletedSunnylinkConsentVersion") in {
-      sunnylink_consent_version, sunnylink_consent_declined
-    }
 
     self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
 
-    # Windows — all pushed onto nav stack, _terms is always rendered as base layer
+    # Windows
     self._terms = TermsPage(on_accept=self._on_terms_accepted, on_decline=self._on_uninstall)
     self._terms.set_enabled(lambda: self.enabled)  # for nav stack
-
-    self._sunnylink_consent = SunnylinkConsentPage(
-      on_accept=self._on_sunnylink_accepted,
-      on_decline=self._on_sunnylink_declined,
-    )
-
     # the driver monitoring setup didn't change, so skip it if any previous version of the guide was completed
     skip_dm = ui_state.params.get("CompletedTrainingVersion") not in (None, "0")
     self._training_guide = TrainingGuide(completed_callback=self._on_completed_training, skip_dm=skip_dm)
     self._training_guide.set_enabled(lambda: self.enabled)  # for nav stack
 
-    self._needs_initial_push = False
+    # skip terms if they're already accepted, e.g. when only the training guide was updated
+    self._first_page = self._training_guide.first_step if self._accepted_terms else self._terms
 
   def _on_uninstall(self):
     ui_state.params.put_bool("DoUninstall", True, block=True)
@@ -420,7 +392,6 @@ class OnboardingWindow(Widget):
     super().show_event()
     device.set_override_interactive_timeout(300)
     device.set_offroad_brightness(100)
-    self._needs_initial_push = True
 
   def hide_event(self):
     super().hide_event()
@@ -430,7 +401,7 @@ class OnboardingWindow(Widget):
 
   @property
   def completed(self) -> bool:
-    return self._accepted_terms and self._sunnylink_consent_done and self._training_done
+    return self._accepted_terms and self._training_done
 
   def close(self):
     ui_state.params.put_bool("IsDriverViewEnabled", False)
@@ -438,47 +409,12 @@ class OnboardingWindow(Widget):
 
   def _on_terms_accepted(self):
     ui_state.params.put("HasAcceptedTerms", terms_version, block=True)
-    ui_state.params.put("HasAcceptedTermsSP", terms_version_sp, block=True)
-    self._accepted_terms = True
-    if not self._sunnylink_consent_done:
-      gui_app.push_widget(self._sunnylink_consent)
-    elif not self._training_done:
-      gui_app.push_widget(self._training_guide)
-    else:
-      self.close()
-
-  def _on_sunnylink_accepted(self):
-    ui_state.params.put("CompletedSunnylinkConsentVersion", sunnylink_consent_version, block=True)
-    ui_state.params.put_bool("SunnylinkEnabled", True)
-    self._sunnylink_consent_done = True
-    if not self._training_done:
-      gui_app.push_widget(self._training_guide)
-    else:
-      self.close()
-
-  def _on_sunnylink_declined(self):
-    ui_state.params.put("CompletedSunnylinkConsentVersion", sunnylink_consent_declined, block=True)
-    ui_state.params.put_bool("SunnylinkEnabled", False)
-    self._sunnylink_consent_done = True
-    if not self._training_done:
-      gui_app.push_widget(self._training_guide)
-    else:
-      self.close()
+    gui_app.push_widget(self._training_guide)
 
   def _on_completed_training(self):
     ui_state.params.put("CompletedTrainingVersion", training_version, block=True)
-    self._training_done = True
     self.close()
 
   def _render(self, _):
     rl.draw_rectangle_rec(self._rect, rl.BLACK)
-
-    # Deferred from show_event to avoid nested push_widget re-enable bug
-    if self._needs_initial_push:
-      self._needs_initial_push = False
-      if self._accepted_terms and not self._sunnylink_consent_done:
-        gui_app.push_widget(self._sunnylink_consent)
-      elif self._accepted_terms and self._sunnylink_consent_done and not self._training_done:
-        gui_app.push_widget(self._training_guide)
-
-    self._terms.render(self._rect)
+    self._first_page.render(self._rect)

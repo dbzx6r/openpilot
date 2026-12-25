@@ -5,26 +5,23 @@
 #include "common/params.h"
 #include "selfdrive/pandad/panda.h"
 
+class SubMaster;
+
 void pandad_main_thread(std::string serial);
-
-// deprecated devices
-static const std::vector<cereal::PandaState::PandaType> SUPPORTED_PANDA_TYPES = {
-  cereal::PandaState::PandaType::RED_PANDA,
-  cereal::PandaState::PandaType::TRES,
-  cereal::PandaState::PandaType::CUATRO,
-};
-
+bool mads_engaged(SubMaster &sm, uint64_t now);
+void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::PandaType hw_type, const health_t &health);
+void log_wrx_tx(cereal::PeripheralState::Builder &ps, const health_t &health,
+                const std::function<std::optional<WrxTxStats>(bool factory)> &read_stats);
 
 class PandaSafety {
 public:
   PandaSafety(Panda *panda) : panda_(panda) {}
   void configureSafetyMode(bool is_onroad);
-  bool getOffroadMode();
 
 private:
   void updateMultiplexingMode();
-  std::vector<std::string> fetchCarParams();
-  void setSafetyMode(const std::vector<std::string> &params_string);
+  std::string fetchCarParams();
+  void setSafetyMode(const std::string &params_string);
 
   bool initialized_ = false;
   bool log_once_ = false;

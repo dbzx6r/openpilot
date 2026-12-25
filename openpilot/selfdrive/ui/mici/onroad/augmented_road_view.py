@@ -6,10 +6,13 @@ from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
+from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import CONFIDENCE_BALL_WIDTH, BlindSpotIndicators
+from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import NavigationBubble
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
+from openpilot.selfdrive.ui.mici.onroad.lead_speed import LeadSpeed
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
@@ -22,17 +25,14 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCamera
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
-if gui_app.sunnypilot_ui():
-  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
-  from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
-
 OpState = log.SelfdriveState.OpenpilotState
 CALIBRATED = log.ExtrinsicsCalibration.Status.calibrated
 NARROW_ROAD_CAM = VisionStreamType.VISION_STREAM_NARROW_ROAD
 WIDE_CAM = VisionStreamType.VISION_STREAM_WIDE_ROAD
 VisualAlert = car.CarControl.HUDControl.VisualAlert
 DM_ALERTS = ('driverDistracted2', 'driverDistracted3')
-UNCOLORED_ALERTS = ('brakeHold', 'resumeRequired', 'laneChangeBlocked', 'driverUnresponsive1', 'driverUnresponsive2', 'driverUnresponsive3')
+UNCOLORED_ALERTS = ('brakeHold', 'resumeRequired', 'laneChangeBlocked', 'laneChangeRoadEdge',
+                    'driverUnresponsive1', 'driverUnresponsive2', 'driverUnresponsive3')
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
 
 
@@ -121,14 +121,14 @@ class BookmarkIcon(Widget):
       # Store relative position within widget
       self._swipe_start_x = mouse_event.pos.x
       self._swipe_current_x = mouse_event.pos.x
-      self._is_swiping = abs(self._rect.x) < 1  # not while the camera page is sliding
+      self._is_swiping = True
       self._is_swiping_left = False
       self._swipe_expired = False
 
     elif mouse_event.left_down and self._is_swiping:
       self._swipe_current_x = mouse_event.pos.x
       swipe_offset = self._swipe_start_x - self._swipe_current_x
-      self._is_swiping_left = swipe_offset > 6  # a thumb roll isn't a bookmark swipe
+      self._is_swiping_left = swipe_offset > 0
       if self._is_swiping_left:
         self._interacting = True
         if self._state == BookmarkState.HIDDEN and not self._swipe_expired:
@@ -162,7 +162,7 @@ class BookmarkIcon(Widget):
 
 
 class AugmentedRoadView(CameraView):
-  def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
+  def __init__(self, bookmark_callback=None, navigate_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
     super().__init__("camerad", stream_type)
     self._bookmark_callback = bookmark_callback
     self._set_placeholder_color(rl.BLACK)
@@ -184,6 +184,11 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer = HudRenderer()
     self._long_indicator = LongIndicator()
     self._alert_renderer = AlertRenderer()
+    self._blind_spot_indicators = BlindSpotIndicators()
+    self._lead_speed = LeadSpeed(self._model_renderer.project_lead)
+    self._navigation_bubble = self._child(NavigationBubble(navigate_callback))
+    self._navigation_bubble.set_enabled(lambda: self.enabled)
+    self._navigation_bubble.set_touch_valid_callback(lambda: self._touch_valid() and not self.is_swiping_left())
     self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
@@ -191,7 +196,7 @@ class AugmentedRoadView(CameraView):
                                        text_color=rl.Color(255, 255, 255, 255),
                                        alignment=TextAlignment.LEFT,
                                        alignment_vertical=TextAlignmentVertical.TOP)
-    self._offroad_sublabel = UnifiedLabel("to use sunnypilot", 40, FontWeight.ROMAN,
+    self._offroad_sublabel = UnifiedLabel("to use openpilot", 40, FontWeight.ROMAN,
                                           text_color=rl.Color(255, 255, 255, int(255 * 0.65)),
                                           alignment=TextAlignment.LEFT)
 
@@ -216,11 +221,11 @@ class AugmentedRoadView(CameraView):
     else:
       self._offroad_label.set_text("start the car")
       self._offroad_label.set_font_size(46)
-      self._offroad_sublabel.set_text("to use sunnypilot")
+      self._offroad_sublabel.set_text("to use openpilot")
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    # Don't trigger click callback if bookmark was triggered
-    if not self._bookmark_icon.interacting():
+    # Don't trigger click callback if bookmark was triggered, or the navigate button took the tap
+    if not self._bookmark_icon.interacting() and not self._navigation_bubble.contains(mouse_pos):
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
@@ -279,6 +284,16 @@ class AugmentedRoadView(CameraView):
     self._driver_state_renderer.set_warning(warning and event in DM_ALERTS and (ui_state.status != UIStatus.DISENGAGED or ui_state.always_on_dm))
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
+    self._blind_spot_indicators.set_hidden(alert_to_render is not None)
+    # Stay clear of the left column with navigation, and of the confidence ball without it
+    left, right = (LEFT_COLUMN_WIDTH, 0) if show_navigation else (0, CONFIDENCE_BALL_WIDTH)
+    overlay_rect = rl.Rectangle(self._content_rect.x + left, self._content_rect.y, self._content_rect.width - left - right, self._content_rect.height)
+    self._blind_spot_indicators.render(overlay_rect)
+    self._lead_speed.set_hidden(show_navigation or alert_to_render is not None)
+    self._lead_speed.render(overlay_rect)
+
+    self._navigation_bubble.set_hidden(show_navigation or alert_to_render is not None)
+    self._navigation_bubble.render_in(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(self._content_rect)
@@ -439,14 +454,6 @@ class AugmentedRoadView(CameraView):
     self._model_renderer.set_transform(video_transform @ calib_transform)
 
     return self._cached_matrix
-
-  def show_event(self):
-    if gui_app.sunnypilot_ui():
-      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.RESUME)
-
-  def hide_event(self):
-    if gui_app.sunnypilot_ui():
-      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.PAUSE)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,6 @@ from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_che
 from openpilot.selfdrive.modeld.helpers import chestnut_compiled
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
-from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP, DeviceSP
-
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
 BACKLIGHT_MIN = 30  # the lowest backlight the display shows properly
 # auto brightness goes below the backlight's floor by dimming the UI, down to 40% black
@@ -30,8 +28,6 @@ class UIStatus(Enum):
   DISENGAGED = "disengaged"
   ENGAGED = "engaged"
   OVERRIDE = "override"
-  LAT_ONLY = "lat_only"
-  LONG_ONLY = "long_only"
 
 
 class ChestnutState(Enum):
@@ -43,7 +39,7 @@ class ChestnutState(Enum):
   FAILED = "failed"
 
 
-class UIState(UIStateSP):
+class UIState:
   _instance: 'UIState | None' = None
 
   def __new__(cls):
@@ -53,7 +49,6 @@ class UIState(UIStateSP):
     return cls._instance
 
   def _initialize(self):
-    UIStateSP.__init__(self)
     self.params = Params()
     self.sm = messaging.SubMaster(
       [
@@ -81,7 +76,7 @@ class UIState(UIStateSP):
         "vehicleParameters",
         "testJoystick",
         "rawAudioData",
-      ] + self.sm_services_ext
+      ]
     )
 
     self.prime_state = PrimeState()
@@ -97,10 +92,21 @@ class UIState(UIStateSP):
     # Core state variables
     self.is_metric: bool = self.params.get_bool("IsMetric")
     self.initial_cruise_speed: int = self.params.get("InitialCruiseSpeedKph", return_default=True)
-    self.is_release = False  # self.params.get_bool("IsReleaseBranch")
+    self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
-    self.nav_destination_set: bool = self.params.get("NavDestination") is not None
+    self.nav_destination: dict | None = self.params.get("NavDestination")
+    self.nav_destination_set: bool = self.nav_destination is not None
+    self.blind_spot: bool = self.params.get_bool("BlindSpot")
+    self.lead_speed: bool = self.params.get_bool("LeadCarSpeed")
+    self.lead_gap: bool = self.params.get_bool("LeadCarGap")
+    self.wrx_home: bool = self.params.get_bool("WrxHome")
+    self.wrx_effects: frozenset[str] = self._wrx_effects()
+    self.wrx_drive_card: bool = self.params.get_bool("WrxDriveCard")
+    self.wrx_color: str = self.params.get("WrxCarColor", return_default=True)
+    self.wrx_navigation: bool = self.params.get_bool("WrxNavigation")
+    self.nav_eta_only: bool = self.params.get_bool("NavEtaOnly")
+    self.nav_time_zone: str = self.params.get("NavTimeZone") or ""
     self.chestnut_present: bool = False
     self.chestnut_compiled: bool = chestnut_compiled()
     self.chestnut_active: bool | None = None
@@ -140,7 +146,8 @@ class UIState(UIStateSP):
 
   @property
   def engaged(self) -> bool:
-    return self.started and (self.sm["selfdriveState"].enabled or self.sm["selfdriveStateSP"].mads.enabled)
+    ss = self.sm["selfdriveState"]
+    return self.started and (ss.enabled or ss.wrxMadsEngaged)
 
   def is_onroad(self) -> bool:
     return self.started
@@ -163,7 +170,6 @@ class UIState(UIStateSP):
     self._update_status()
     self._update_chestnut_state()
     device.update()
-    UIStateSP.update(self)
 
   def _params_refresh_worker(self):
     drop_realtime()
@@ -208,10 +214,15 @@ class UIState(UIStateSP):
 
       if state in (log.SelfdriveState.OpenpilotState.preEnabled, log.SelfdriveState.OpenpilotState.overriding):
         self.status = UIStatus.OVERRIDE
+      elif ss.wrxMadsEngaged and not ss.enabled:
+        # Keep a paused or overridden session distinct from a lateral request.
+        cc = self.sm["carControl"]
+        steering = self.sm.all_checks(["carControl"]) and cc.latActive and cc.wrxMadsMonoTime != 0
+        self.status = UIStatus.ENGAGED if steering else UIStatus.OVERRIDE
+      elif ss.enabled and self.sm.all_checks(["controlsState"]) and self.sm["controlsState"].blinkerPause:
+        self.status = UIStatus.OVERRIDE  # the wheel is released for a signaled turn
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
-
-      self.status = UIStatus(UIStateSP.update_status(ss, self.sm["selfdriveStateSP"], self.sm["onroadEvents"]))
 
     # Check for engagement state changes
     if self.engaged != self._engaged_prev:
@@ -255,6 +266,10 @@ class UIState(UIStateSP):
     else:
       self.chestnut_state = ChestnutState.ACTIVE
 
+  def _wrx_effects(self) -> frozenset[str]:
+    names = {"WrxHomeRoad": "road", "WrxHomeStars": "stars", "WrxHomeClouds": "clouds", "WrxHomeCarMotion": "car"}
+    return frozenset(name for param, name in names.items() if self.params.get_bool(param))
+
   def update_params(self) -> None:
     # For slower operations
     # Update longitudinal control state
@@ -272,7 +287,18 @@ class UIState(UIStateSP):
     self.always_on_dm = self.params.get_bool("AlwaysOnDM")
     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
-    self.nav_destination_set = self.params.get("NavDestination") is not None
+    self.nav_destination = self.params.get("NavDestination")
+    self.nav_destination_set = self.nav_destination is not None
+    self.blind_spot = self.params.get_bool("BlindSpot")
+    self.lead_speed = self.params.get_bool("LeadCarSpeed")
+    self.lead_gap = self.params.get_bool("LeadCarGap")
+    self.wrx_home = self.params.get_bool("WrxHome")
+    self.wrx_effects = self._wrx_effects()
+    self.wrx_drive_card = self.params.get_bool("WrxDriveCard")
+    self.wrx_color = self.params.get("WrxCarColor", return_default=True)
+    self.wrx_navigation = self.params.get_bool("WrxNavigation")
+    self.nav_eta_only = self.params.get_bool("NavEtaOnly")
+    self.nav_time_zone = self.params.get("NavTimeZone") or ""
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
@@ -294,12 +320,9 @@ class UIState(UIStateSP):
         self.usb_connected_ts = None
         self.usb_unknown = False
 
-    UIStateSP.update_params(self)
 
-
-class Device(DeviceSP):
+class Device:
   def __init__(self):
-    DeviceSP.__init__(self)
     self._ignition = False
     self._interaction_time: float = -1
     self._override_interactive_timeout: int | None = None
@@ -323,13 +346,14 @@ class Device(DeviceSP):
     self._override_interactive_timeout = timeout
     self._reset_interactive_timeout()
 
+  def clear_override_interactive_timeout(self) -> None:
+    # Keeps the time that is left, so closing a screen because of the timeout doesn't turn the display back on
+    self._override_interactive_timeout = None
+
   @property
   def interactive_timeout(self) -> int:
     if self._override_interactive_timeout is not None:
       return self._override_interactive_timeout
-
-    if gui_app.sunnypilot_ui() and ui_state.custom_interactive_timeout != 0:
-      return ui_state.custom_interactive_timeout
 
     ignition_timeout = 10 if gui_app.big_ui() else 5
     return ignition_timeout if ui_state.ignition else 30
@@ -379,28 +403,18 @@ class Device(DeviceSP):
       else:
         clipped_brightness = ((clipped_brightness + 16.0) / 116.0) ** 3.0
 
-      min_brightness = BRIGHTNESS_MIN
-      if gui_app.sunnypilot_ui():
-        min_brightness = DeviceSP.set_min_onroad_brightness(ui_state, min_brightness)
-
-      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [min_brightness, 100]))
+      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [BRIGHTNESS_MIN, 100]))
 
     brightness = self._brightness_filter.update(clipped_brightness)
-
-    if gui_app.sunnypilot_ui():
-      brightness = DeviceSP.set_onroad_brightness(ui_state, self._awake, brightness, BRIGHTNESS_MIN, BACKLIGHT_MIN)
-      brightness, dim = DeviceSP.backlight_and_dim(brightness, BACKLIGHT_MIN, dims=BRIGHTNESS_MIN < BACKLIGHT_MIN)
-      gui_app.set_dim(dim)
-    else:
-      gui_app.set_dim(1 - brightness / BACKLIGHT_MIN)
-      brightness = round(max(brightness, BACKLIGHT_MIN)) if brightness > 0 else 0
+    gui_app.set_dim(1 - brightness / BACKLIGHT_MIN)
+    brightness = round(max(brightness, BACKLIGHT_MIN))
     if not self._awake:
       brightness = 0
 
     if brightness != self._last_brightness:
-      self._brightness_target = int(brightness)
+      self._brightness_target = brightness
       self._brightness_event.set()
-      self._last_brightness = int(brightness)
+      self._last_brightness = brightness
 
   def _update_wakefulness(self):
     # Handle interactive timeout
@@ -408,9 +422,6 @@ class Device(DeviceSP):
     self._ignition = ui_state.ignition
 
     if ignition_just_turned_off or any(ev.left_down for ev in gui_app.mouse_events):
-      if gui_app.sunnypilot_ui():
-        DeviceSP.wake_from_dimmed_onroad_brightness(ui_state, gui_app.mouse_events)
-
       self._reset_interactive_timeout()
 
     interaction_timeout = time.monotonic() > self._interaction_time
@@ -421,15 +432,8 @@ class Device(DeviceSP):
 
     self._set_awake(ui_state.ignition or not interaction_timeout or PC)
 
-  def _set_awake(self, on: bool, _ui_state=None):
-    # screensaver holds _awake True, so waking is not a state change
-    if on and self._blocked_by_screensaver:
-      self.dismiss_screensaver(_ui_state or ui_state)
-
+  def _set_awake(self, on: bool):
     if on != self._awake:
-      super()._set_awake(on, _ui_state or ui_state)
-      if self._blocked_by_screensaver:
-        return
       self._awake = on
       cloudlog.debug(f"setting display power {int(on)}")
       HARDWARE.set_display_power(on)

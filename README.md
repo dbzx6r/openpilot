@@ -1,74 +1,142 @@
-![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
+# wrxPilot
 
-## 🌞 What is sunnypilot?
-[sunnypilot](https://github.com/sunnyhaibin/sunnypilot) is a fork of comma.ai's openpilot, an open source driver assistance system. sunnypilot offers the user a unique driving experience for over 300+ supported car makes and models with modified behaviors of driving assist engagements. sunnypilot complies with comma.ai's safety rules as accurately as possible.
+openpilot for the 6-speed manual Subaru WRX, on the comma four.
 
-## 💭 Join our Community Forum
-Join the official sunnypilot community forum to stay up to date with all the latest features and be a part of shaping the future of sunnypilot!
-* https://community.sunnypilot.ai/
+wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on steering (MADS), a set of sunnypilot features, and navigation made for this fork. The car's EyeSight system still controls speed.
 
-## Documentation
-https://docs.sunnypilot.ai/ is your one stop shop for everything from features to installation to FAQ about the sunnypilot
+> [!WARNING]
+> This is experimental software. Keep your hands on the wheel, watch the road and be ready to take over. It is not affiliated with comma, sunnypilot or Subaru.
 
-## 🚘 Running on a dedicated device in a car
-First, check out this list of items you'll need to [get started](https://community.sunnypilot.ai/t/getting-started-using-sunnypilot-in-your-supported-car/251).
+## Features
 
-## Installation
-Next, refer to the sunnypilot community forum for [installation instructions](https://community.sunnypilot.ai/t/read-before-installing-sunnypilot/254), as well as a complete list of [Recommended Branch Installations](https://community.sunnypilot.ai/t/recommended-branch-installations/235).
+**Made by** says where each feature came from. "Adapted" means the idea and original code are sunnypilot's, changed here to fit the manual WRX or the comma four.
 
-## 🎆 Pull Requests
-We welcome both pull requests and issues on GitHub. Bug fixes are encouraged.
+### Steering
 
-Pull requests should be against the most current `master` branch.
+| Feature | What it does | Made by |
+| --- | --- | --- |
+| Manual WRX support | Steers with EyeSight cruise on the 6-speed WRX. | TPNxl, extended by wrxPilot |
+| Steering through shifts | Keeps an engagement through a clutch press, neutral and double-clutch downshifts. | wrxPilot |
+| MADS | Keeps steering without cruise set, while you brake and through shifts. | sunnypilot, adapted |
+| Rolling forward counts as Drive | MADS ignores the clutch, neutral and gears 1 to 6 while the car rolls forward, like sunnypilot on its manual cars. | sunnypilot's approach, built by wrxPilot |
+| Steering from a stop | Starts, holds and restarts from 0.7 mph, as soon as all four wheels report rolling forward. | sunnypilot, adapted |
+| LKAS button for MADS | The car's own LKAS button turns MADS on and off while cruise main is on. | sunnypilot, adapted |
+| LKAS off for plain cruise | With MADS on in the menu, switching the car's LKAS off also stops openpilot while EyeSight cruise is set. Cruise carries on without steering. | wrxPilot |
+| No EyeSight nudge | With the car's LKAS on, hides EyeSight's keep-hands-on-wheel warning and its beep. openpilot's own driver monitoring stays on. | openpilot's filter, extended by wrxPilot |
+| Brief touch hold | A light touch shorter than 0.1 seconds does not drop steering. | wrxPilot |
+| Gentle start | Steering picks up from where the wheel is, without a jerk. | wrxPilot |
+| Cruise reminder | Tells you to cancel cruise yourself when steering is off but EyeSight cruise is still on. | wrxPilot |
+| Pause when signaling | Releases the wheel while one turn signal is on below 10, 15 or 20 mph. Hazard lights do not count. | sunnypilot, adapted |
+| Road edge check | Blocks an assisted lane change when the camera sees a road edge instead of a lane. | sunnypilot, adapted |
 
-## 📊 User Data
+### Driving screen and alerts
 
-By default, sunnypilot uploads the driving data to comma servers. You can also access your data through [comma connect](https://connect.comma.ai/).
+| Feature | What it does | Made by |
+| --- | --- | --- |
+| Lead car speed | Shows the speed of the car ahead with a pointer to it. The WRX estimates it from the camera. | sunnypilot, adapted |
+| Seconds behind | Shows how many seconds you are behind the car ahead. Works alone or next to its speed. | sunnypilot, adapted |
+| Blind spot display | Shows the car's own blind spot detections. | sunnypilot, adapted |
+| Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. | sunnypilot, adapted |
+| Lead car alert | Chimes when you are stopped and the car ahead drives away. | sunnypilot, adapted |
+| Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. | sunnypilot, adapted |
 
-sunnypilot is open source software. The user is free to disable data collection if they wish to do so.
+### Your WRX on screen
 
-sunnypilot logs the road-facing camera, CAN, GPS, IMU, magnetometer, thermal sensors, crashes, and operating system logs.
-The driver-facing camera and microphone are only logged if you explicitly opt-in in settings.
+These are options in the **wrxPilot** menu. They are visual only and nothing is drawn while the screen is off.
 
-By using this software, you understand that use of this software or its related services will generate certain types of user data, which may be logged and stored at the sole discretion of comma. By accepting this agreement, you grant an irrevocable, perpetual, worldwide right to comma for the use of this data.
+| Feature | What it does | Made by |
+| --- | --- | --- |
+| wrxPilot home | Replaces the home screen with a drawn 2022+ WRX on an animated road. The sun, moon and stars follow the real sky where you last drove. Turn it on in the "home screen" submenu. | wrxPilot |
+| Home screen effects | A switch each for the moving road, stars, clouds and car motion, in the same submenu. They may cause some lag or use slightly more power while the screen is on. | wrxPilot |
+| Car color | Picks one of eight Subaru colors for the drawn car. White is the default. | wrxPilot |
+| After-drive card | For up to a minute after you park, shows a smoothness score, your speed and your route as a line of light. Tap the car on the home screen to see it again. The score is about comfort, not safety. It saves the route's shape without a map or location. | wrxPilot |
+| Time zone | Sets the clock for the greeting and arrival times. | wrxPilot |
 
-## Licensing
+### Navigation
 
-sunnypilot is released under the [MIT License](LICENSE). This repository includes original work as well as significant portions of code derived from [openpilot by comma.ai](https://github.com/commaai/openpilot), which is also released under the MIT license with additional disclaimers.
+Navigation gives directions only. It never steers or changes lanes.
 
-The original openpilot license notice, including comma.ai’s indemnification and alpha software disclaimer, is reproduced below as required:
+| Feature | What it does | Made by |
+| --- | --- | --- |
+| Navigate button | Starts a trip to home, work or any address from the driving screen. | wrxPilot |
+| Arrival and turn bubble | Shows when you will arrive and grows as a turn gets close. "eta only" hides the turns. | wrxPilot |
+| Address search | Finds places with OpenStreetMap. A passenger can type while the car moves. A steering or attention warning closes it. | wrxPilot, with OpenStreetMap data |
+| Resume trip | Offers an unfinished trip for 30 seconds at the next start. | wrxPilot |
+| Routes and traffic | Plans the route. Needs comma prime and a connection. | comma |
 
-> openpilot is released under the MIT license. Some parts of the software are released under other licenses as specified.
->
-> Any user of this software shall indemnify and hold harmless Comma.ai, Inc. and its directors, officers, employees, agents, stockholders, affiliates, subcontractors and customers from and against all allegations, claims, actions, suits, demands, damages, liabilities, obligations, losses, settlements, judgments, costs and expenses (including without limitation attorneys’ fees and costs) which arise out of, relate to or result from any use of this software by user.
->
-> **THIS IS ALPHA QUALITY SOFTWARE FOR RESEARCH PURPOSES ONLY. THIS IS NOT A PRODUCT.
-> YOU ARE RESPONSIBLE FOR COMPLYING WITH LOCAL LAWS AND REGULATIONS.
-> NO WARRANTY EXPRESSED OR IMPLIED.**
+Everything else, including the driving model, lane changes and driver monitoring, comes from [comma's openpilot](https://github.com/commaai/openpilot).
 
-For full license terms, please see the [`LICENSE`](LICENSE) file.
+### What has been tested
 
-## 💰 Support sunnypilot
-If you find any of the features useful, consider becoming a [sponsor on GitHub](https://github.com/sponsors/sunnyhaibin) to support future feature development and improvements.
+The software checks pass. On the road:
 
+- **Driven on a 2024 WRX:** MADS, steering through shifts, low speed hold and restart.
+- **Driven briefly, results not reviewed yet:** the newest steering timing fix.
+- **Not confirmed on the road yet:** navigation, the new home screen and after-drive card, and every setting in the sunnypilot menu except MADS.
+- **Never tested on a 2026.**
 
-By becoming a sponsor, you will gain access to exclusive content, early access to new features, and the opportunity to directly influence the project's development.
+## Supported cars
 
+| Car | Recognized | MADS | Driven |
+| --- | --- | --- | --- |
+| 2024 WRX 6MT | yes | yes | yes |
+| 2026 WRX tS 6MT | yes | yes | **no** |
 
-<h3>GitHub Sponsor</h3>
+- The camera and ABS firmware must exactly match a known car. If the engine computer replies, it must match too. Other firmware and automatic cars stay in dashcam mode.
+- The 2026 uses clutch, neutral, gear, direction and cruise signals recorded on a 2024. No 2026 recording confirms them. If a signal is missing or reads as an unknown value, MADS does not steer, but a signal that means something different on the 2026 would not be caught. Before driving, park with the engine running and check that the gear and clutch are read correctly.
+- With MADS off, the 2026 keeps [TPNxl's original behavior](https://github.com/TPNxl/opendbc/commit/8177c7bd35e26954af35752d9642f1ef734124f6), which assumes a forward gear while EyeSight cruise is active.
 
-<a href="https://github.com/sponsors/sunnyhaibin">
-  <img src="https://user-images.githubusercontent.com/47793918/244135584-9800acbd-69fd-4b2b-bec9-e5fa2d85c817.png" alt="Become a Sponsor" width="300" style="max-width: 100%; height: auto;">
-</a>
-<br>
+## Install
 
-<h3>PayPal</h3>
+1. On the comma four, install custom software from `installer.comma.ai/dbzx6r/<branch>`, using a branch below. The first boot builds the software and updates the comma's built-in Panda.
+2. Park, turn the ignition off and open **Settings > Driving**. The **sunnypilot** and **wrxPilot** menus hold the optional features. They all start off. The home screen effects start on, but only show once wrxPilot home is on.
+3. For MADS, turn it on in the **sunnypilot** menu. It takes effect at the next ignition.
+4. Turn on cruise main, with your foot off the brake, to start a MADS session. Turn cruise main off to end it.
+5. While cruise main is on, the car's LKAS button also works. LKAS on means MADS on, and LKAS off means MADS off. The car remembers its LKAS setting between drives, and it only shows while cruise main is on. If LKAS was left on, the first press turns both off. If it was left off, cruise main still starts MADS, the first press turns LKAS on and keeps MADS, and the second turns both off.
 
-<a href="https://paypal.me/sunnyhaibin0850" target="_blank">
-<img src="https://www.paypalobjects.com/en_US/i/btn/btn_donateCC_LG.gif" alt="PayPal this" title="PayPal - The safer, easier way to pay online!" border="0" />
-</a>
-<br></br>
+| Branch | Purpose |
+| --- | --- |
+| `wrx-mads-dev` | Newest changes. Passes the software checks but may not have been driven. |
+| `wrx-mads` | Staging. Currently older than both, with MADS but without the menus and navigation. |
+| `master` | Release. Everything listed above. See Limits for what has not been driven yet. |
 
-Your continuous love and support are greatly appreciated! Enjoy 🥰
+## Limits
 
-<span>-</span> Jason, Founder of sunnypilot
+- **MADS** steers from about 0.7 mph (0.3 m/s), the same as sunnypilot, while all four wheels report rolling forward. Steering below 3 mph has only been driven for a few seconds.
+- **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
+- After you switch LKAS off, openpilot does not steer with EyeSight cruise either, even if you set cruise again. Switch LKAS on to get it back. With cruise set this needs 20 mph and a forward gear, the same as setting cruise. If LKAS was already off when you started the car, openpilot steers with cruise as usual, until you use the button.
+- The LKAS button was driven once, with an earlier rule where any press ended MADS. The current rule, using the button with EyeSight cruise set, and the nudge filter have only been tested on recordings.
+- MADS waits while you turn the wheel, also right after you switch it on. Ease off and it steers shortly after. It does not need lane lines to start.
+- Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
+- openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
+- Lane changes need 20 mph.
+- wrxPilot navigation and comma's navigation (alpha) share the screen, so turning one on turns the other off.
+
+## Privacy
+
+- Address search sends what you type, and the car's position rounded to a whole degree, to [OpenStreetMap's Nominatim](https://operations.osmfoundation.org/policies/nominatim/).
+- Home, work and an unfinished trip stay on the device and out of drive logs. Drive logs do include your position and the current destination.
+- As in openpilot, drives upload to comma by default. See [comma's privacy policy](https://comma.ai/privacy).
+
+## More
+
+- [How MADS works on the WRX and how to test it](openpilot/tools/wrx/README.md)
+- [Fault investigation](openpilot/tools/wrx/FAULT_INVESTIGATION.md)
+- [openpilot safety](docs/SAFETY.md)
+- The matching car code and Panda firmware are in [opendbc](https://github.com/dbzx6r/opendbc) and [panda](https://github.com/dbzx6r/panda), pinned here as submodules.
+
+## Credits and license
+
+- [comma](https://github.com/commaai/openpilot/tree/8773a6b3f7a92479638e2e97829a10d067f61e27): openpilot v1.0 and AGNOS 20.8.
+- [sunnypilot](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208): MADS and the features marked above.
+- [TPNxl](https://github.com/TPNxl/openpilot): the original manual WRX work.
+- © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright): address data.
+
+This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
+This software is licensed under a custom license requiring permission for use. [sunnypilot license](openpilot/selfdrive/selfdrived/mads/LICENSE.md)
+
+openpilot itself is released under the [MIT license](LICENSE). Any user of this software shall indemnify and hold harmless Comma.ai, Inc. and its directors, officers, employees, agents, stockholders, affiliates, subcontractors and customers from and against all allegations, claims, actions, suits, demands, damages, liabilities, obligations, losses, settlements, judgments, costs and expenses (including without limitation attorneys’ fees and costs) which arise out of, relate to or result from any use of this software by user.
+
+**THIS IS ALPHA QUALITY SOFTWARE FOR RESEARCH PURPOSES ONLY. THIS IS NOT A PRODUCT.
+YOU ARE RESPONSIBLE FOR COMPLYING WITH LOCAL LAWS AND REGULATIONS.
+NO WARRANTY EXPRESSED OR IMPLIED.**

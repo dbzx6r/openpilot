@@ -1,10 +1,15 @@
 import time
 import raylib_nb as rl
 import openpilot.cereal.messaging as messaging
-from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
+from openpilot.cereal import log
+from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.ui.mici.layouts.navigation import NavigationPicker
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
+from openpilot.selfdrive.ui.mici.scenery.drive import DriveRecorder
+from openpilot.selfdrive.ui.mici.scenery.drive_card import DriveCard
+from openpilot.selfdrive.ui.mici.scenery.home import WrxHomeLayout, is_wrx
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
@@ -12,9 +17,6 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.lib.application import gui_app
 
-if gui_app.sunnypilot_ui():
-  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP as SettingsLayout
-  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP as MiciHomeLayout
 
 ONROAD_DELAY = 2.5  # seconds
 GREET_IGNITION_OFF_TIME = 60 * 60  # greet again when the car turns on after being off this long
@@ -33,10 +35,14 @@ class MiciMainLayout(Scroller):
     self._ignition_off_time = time.monotonic()  # home already greets on boot
 
     # Initialize widgets
-    self._home_layout = MiciHomeLayout()
+    self._home_layout = WrxHomeLayout()
     self._alerts_layout = MiciOffroadAlerts()
     self._settings_layout = SettingsLayout()
-    self._car_onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked)
+    self._navigation_picker = NavigationPicker()
+    self._drive_recorder = DriveRecorder()
+    self._drive_card = DriveCard()
+    self._car_onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked,
+                                                 navigate_callback=lambda: gui_app.push_widget(self._navigation_picker))
     self._body_onroad_layout = BodyLayout()
 
     # Initialize widget rects
@@ -59,6 +65,8 @@ class MiciMainLayout(Scroller):
     self._setup_callbacks()
 
     gui_app.add_nav_stack_tick(self._handle_transitions)
+    gui_app.add_nav_stack_tick(self._record_drive)
+    ui_state.add_offroad_transition_callback(self._on_offroad_transition)
     gui_app.push_widget(self)
 
     # Start onboarding if terms or training not completed, make sure to push after self
@@ -82,6 +90,7 @@ class MiciMainLayout(Scroller):
       alert_count_callback=self._alerts_layout.active_alerts,
       alert_icon_callback=self._alerts_layout.highest_severity_icon,
     )
+    self._home_layout.set_car_click_callback(self._show_last_drive)
     for layout in (self._car_onroad_layout, self._body_onroad_layout):
       layout.set_click_callback(lambda: self._scroll_to(self._home_layout))
 
@@ -113,6 +122,7 @@ class MiciMainLayout(Scroller):
       if ui_state.started:
         self._onroad_time_delay = rl.get_time()
       else:
+        self._onroad_time_delay = None
         self._scroll_to(self._home_layout)
 
     # FIXME: these two pops can interrupt user interacting in the settings
@@ -122,9 +132,44 @@ class MiciMainLayout(Scroller):
 
     # When car leaves standstill, pop nav stack and scroll to onroad
     CS = ui_state.sm["carState"]
-    if not CS.standstill and self._prev_standstill:
+    # A passenger may be typing an address, so the navigation picker stays open until an alert needs the screen
+    picking = gui_app.widget_in_stack(self._navigation_picker)
+    if picking and ui_state.started and ui_state.sm["selfdriveState"].alertStatus != log.SelfdriveState.AlertStatus.normal:
+      gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+    elif not CS.standstill and self._prev_standstill and not picking:
       gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
     self._prev_standstill = CS.standstill
+
+  def _record_drive(self):
+    sm = ui_state.sm
+    if not (ui_state.started and ui_state.wrx_drive_card and is_wrx()):
+      return
+    if sm.updated["carState"] and sm.valid["carState"]:
+      CS = sm["carState"]
+      curvature = sm["controlsState"].curvature if sm.valid["controlsState"] else 0.
+      self._drive_recorder.update(sm.logMonoTime["carState"] * 1e-9, CS.vEgo, CS.aEgo, curvature)
+      source = latest_gps_source(sm)
+      if source is not None and sm.updated[source] and CS.vEgo > 1:
+        gps = sm[source]
+        self._drive_recorder.update_position(gps.longitude, gps.latitude, gps.horizontalAccuracy)
+
+  def _on_offroad_transition(self):
+    if ui_state.started:
+      self._drive_recorder.reset()
+      return
+    drive = self._drive_recorder.finish(ui_state.params.get("WrxBestDrive", return_default=True))
+    if drive is None or not ui_state.wrx_drive_card:
+      return
+    ui_state.params.put("WrxBestDrive", drive["best"])
+    ui_state.params.put("WrxLastDrive", drive)
+    # settings and onboarding stay as they are
+    if gui_app.get_active_widget() == self:
+      self._drive_card.show(drive)
+
+  def _show_last_drive(self):
+    drive = ui_state.params.get("WrxLastDrive") if ui_state.wrx_drive_card and not ui_state.started else None
+    if drive:
+      self._drive_card.show(drive)
 
   def _on_interactive_timeout(self):
     # Don't pop if onboarding

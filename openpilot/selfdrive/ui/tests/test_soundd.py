@@ -1,18 +1,18 @@
 import threading
-import time
+from types import SimpleNamespace
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log, messaging
 from openpilot.cereal.messaging import SubMaster, PubMaster
-from openpilot.selfdrive.ui.soundd import SELFDRIVE_STATE_TIMEOUT, check_selfdrive_timeout_alert
+from openpilot.selfdrive.ui.soundd import QUIET_MODE_MUTED, SELFDRIVE_STATE_TIMEOUT, Soundd, check_selfdrive_timeout_alert
 
 AudibleAlert = log.SelfdriveState.AudibleAlert
 
 
 class TestSoundd(OpenpilotTestCase):
   def test_check_selfdrive_timeout_alert(self, mocker):
-    sm = SubMaster(['selfdriveState', 'selfdriveStateSP'])
-    pm = PubMaster(['selfdriveState', 'selfdriveStateSP'])
+    sm = SubMaster(['selfdriveState'])
+    pm = PubMaster(['selfdriveState'])
 
     cs = messaging.new_message('selfdriveState')
     cs.selfdriveState.enabled = True
@@ -30,30 +30,16 @@ class TestSoundd(OpenpilotTestCase):
     clock.return_value = SELFDRIVE_STATE_TIMEOUT + 10
     assert not check_selfdrive_timeout_alert(sm)
 
-  def test_check_selfdrive_timeout_alert_mads_lateral_only(self):
-    sm = SubMaster(['selfdriveState', 'selfdriveStateSP'])
-    pm = PubMaster(['selfdriveState', 'selfdriveStateSP'])
-
-    for _ in range(100):
-      cs = messaging.new_message('selfdriveState')
-      cs.selfdriveState.enabled = False
-
-      ss_sp = messaging.new_message('selfdriveStateSP')
-      ss_sp.selfdriveStateSP.mads.enabled = True
-
-      pm.send("selfdriveState", cs)
-      pm.send("selfdriveStateSP", ss_sp)
-
-      time.sleep(0.01)
-
-      sm.update(0)
-
-      assert not check_selfdrive_timeout_alert(sm)
-
-    for _ in range(SELFDRIVE_STATE_TIMEOUT * 110):
-      sm.update(0)
-      time.sleep(0.01)
-
-    assert check_selfdrive_timeout_alert(sm)
+  def test_quiet_mode_only_mutes_routine_sounds(self):
+    for name, value in AudibleAlert.schema.enumerants.items():
+      for quiet in (False, True):
+        played = []
+        sound = SimpleNamespace(quiet_mode=quiet, update_alert=played.append)
+        state = log.SelfdriveState.new_message(alertSound=name).as_reader()
+        sm = type("SM", (dict, ), {"updated": {"selfdriveState": True}})(selfdriveState=state)
+        Soundd.get_audible_alert(sound, sm)
+        muted = quiet and name in ("engage", "disengage", "refuse")
+        assert played == [AudibleAlert.none if muted else value], (name, quiet)
+    assert len(QUIET_MODE_MUTED) == 3
 
   # TODO: add test with micd for checking that soundd actually outputs sounds

@@ -32,8 +32,8 @@ void Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16
   handle->control_write(0xdc, (uint16_t)safety_model, safety_param);
 }
 
-void Panda::set_alternative_experience(uint16_t alternative_experience, uint16_t safety_param_sp) {
-  handle->control_write(0xdf, alternative_experience, safety_param_sp);
+void Panda::set_alternative_experience(uint16_t alternative_experience) {
+  handle->control_write(0xdf, alternative_experience, 0);
 }
 
 std::string Panda::serial_read(int port_number) {
@@ -76,7 +76,7 @@ void Panda::set_ir_pwr(uint16_t ir_pwr) {
 std::optional<health_t> Panda::get_state() {
   health_t health {0};
   int err = handle->control_read(0xd2, 0, 0, (unsigned char*)&health, sizeof(health));
-  return err >= 0 ? std::make_optional(health) : std::nullopt;
+  return err == static_cast<int>(sizeof(health)) ? std::make_optional(health) : std::nullopt;
 }
 
 std::optional<can_health_t> Panda::get_can_state(uint16_t can_number) {
@@ -137,7 +137,8 @@ static uint8_t len_to_dlc(uint8_t len) {
 }
 
 void Panda::pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data_list,
-                            std::function<void(uint8_t *, size_t)> write_func) {
+                            std::function<void(uint8_t *, size_t)> write_func,
+                            std::function<void(cereal::CanData::Reader)> write_angle) {
   int32_t pos = 0;
   uint8_t send_buf[2 * USB_TX_SOFT_LIMIT];
 
@@ -148,6 +149,12 @@ void Panda::pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data
       continue;
     }
     auto can_data = cmsg.getDat();
+    if (write_angle && bus == 0 && cmsg.getAddress() == 0x124 && can_data.size() == 8 && (can_data[1] & 0x10)) {
+      if (pos > 0) write_func(send_buf, pos);
+      pos = 0;
+      write_angle(cmsg);
+      continue;
+    }
     uint8_t data_len_code = len_to_dlc(can_data.size());
     assert(can_data.size() <= 64);
     assert(can_data.size() == dlc_to_len[data_len_code]);
@@ -178,10 +185,20 @@ void Panda::pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data
   if (pos > 0) write_func(send_buf, pos);
 }
 
-void Panda::can_send(const capnp::List<cereal::CanData>::Reader &can_data_list) {
-  pack_can_buffer(can_data_list, [=](uint8_t* data, size_t size) {
+void Panda::can_send(cereal::Event::Reader event) {
+  std::function<void(cereal::CanData::Reader)> write_angle;
+  const uint32_t age = event.getWrxControlAgeUsPlusOne();
+  if (age != 0) {
+    write_angle = [&](cereal::CanData::Reader msg) {
+      const uint64_t elapsed = (age - 1ULL) * 1000ULL;
+      if (event.getValid() && event.getLogMonoTime() > elapsed && msg.getWrxMadsRequest() != msg.getWrxCruiseRequest()) {
+        handle->send_wrx_angle(msg.getDat().begin(), msg.getWrxCruiseRequest(), event.getLogMonoTime() - elapsed);
+      }
+    };
+  }
+  pack_can_buffer(event.getSendcan(), [=](uint8_t* data, size_t size) {
     handle->bulk_write(3, data, size);
-  });
+  }, write_angle);
 }
 
 bool Panda::can_receive(std::vector<can_frame>& out_vec) {

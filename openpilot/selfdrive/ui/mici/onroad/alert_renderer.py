@@ -14,8 +14,6 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 
-from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit import SpeedLimitAlertRenderer
-
 AlertStatus = log.SelfdriveState.AlertStatus
 
 ALERT_MARGIN = 20
@@ -47,7 +45,6 @@ class IconLayout(NamedTuple):
   side: IconSide
   margin_x: int
   margin_y: int
-  alpha: float = 255.0
 
 
 class AlertLayout(NamedTuple):
@@ -55,10 +52,9 @@ class AlertLayout(NamedTuple):
   icon: IconLayout | None
 
 
-class AlertRenderer(Widget, SpeedLimitAlertRenderer):
+class AlertRenderer(Widget):
   def __init__(self, alert_source: Callable[[], Alert | None] | None = None):
-    Widget.__init__(self)
-    SpeedLimitAlertRenderer.__init__(self)
+    super().__init__()
     self._alert_source = alert_source or (lambda: get_alert(ui_state.sm))
 
     self._alert_text1_label = UnifiedLabel(text="", font_size=ALERT_FONT_BIG, font_weight=FontWeight.DISPLAY, line_height=0.86,
@@ -101,7 +97,6 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
   def _icon_helper(self, alert: Alert) -> AlertLayout:
     icon_side = None
     txt_icon = None
-    icon_alpha = 255.0
     icon_margin_x = 20
     icon_margin_y = 18
 
@@ -138,9 +133,6 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       icon_margin_x = 8
       icon_margin_y = 0
 
-    elif event_name == 'speedLimitPreActive':
-      icon_side, txt_icon, icon_alpha, icon_margin_x, icon_margin_y = SpeedLimitAlertRenderer.speed_limit_pre_active_icon_helper(self)
-
     else:
       self._turn_signal_timer = 0.0
 
@@ -162,7 +154,7 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       text_width,
       self._rect.height,
     )
-    icon_layout = IconLayout(txt_icon, icon_side, icon_margin_x, icon_margin_y, icon_alpha) if txt_icon is not None and icon_side is not None else None
+    icon_layout = IconLayout(txt_icon, icon_side, icon_margin_x, icon_margin_y) if txt_icon is not None and icon_side is not None else None
     return AlertLayout(text_rect, icon_layout)
 
   def _render(self, rect: rl.Rectangle) -> bool:
@@ -171,9 +163,6 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
     # Animate fade and slide in/out
     self._alert_y_filter.update(self._rect.y - 50 if alert is None else self._rect.y)
     self._alpha_filter.update(0 if alert is None else 1)
-
-    if gui_app.sunnypilot_ui():
-      ui_state.onroad_brightness_handle_alerts(ui_state, alert)
 
     if alert is None:
       # If still animating out, keep the previous alert
@@ -186,9 +175,6 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       self._prev_alert = alert
 
     self._draw_background(alert)
-
-    # update speed limit UI states
-    SpeedLimitAlertRenderer.update(self)
 
     alert_layout = self._icon_helper(alert)
     self._draw_text(alert, alert_layout)
@@ -212,7 +198,7 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       pos_x = int(self._rect.x + self._rect.width - alert_layout.icon.margin_x - alert_layout.icon.texture.width)
 
     if alert_layout.icon.texture not in (self._txt_turn_signal_left, self._txt_turn_signal_right):
-      icon_alpha = alert_layout.icon.alpha
+      icon_alpha = 255
     else:
       icon_alpha = int(min(self._turn_signal_alpha_filter.x, 255))
 
@@ -235,7 +221,7 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
       bg_height = small_alert_height
     elif event_name == 'preLaneChangeRight':
       bg_height = small_alert_height
-    elif event_name == 'laneChange':
+    elif event_name in ('laneChange', 'laneChangeRoadEdge'):
       bg_height = small_alert_height
     elif event_name == 'laneChangeBlocked':
       bg_height = medium_alert_height

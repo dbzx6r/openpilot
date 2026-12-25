@@ -18,10 +18,8 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import gzip
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -51,7 +49,7 @@ from openpilot.tools.lib.helpers import RE
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
-from openpilot.system.athena.rpc import (boolean, dict_of, dispatcher, either, handle, integer, is_call, is_response,
+from openpilot.system.athena.rpc import (boolean, dict_of, dispatcher, dumps_call, either, handle, integer, is_call, is_response,
                                          list_of, loads, number, one_of, regex, struct)
 
 
@@ -164,7 +162,6 @@ def send_queue_push(data: str, priority: int) -> None:
   send_queue.put_nowait((priority, next(send_seq), data)) # tie-break with a monotonic counter
 
 
-# TODO-SP: adapt zst for sunnylink
 def strip_zst_extension(fn: str) -> str:
   if fn.endswith('.zst'):
     return fn[:-4]
@@ -245,7 +242,6 @@ def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
     threading.Thread(target=upload_handler, args=(end_event,), name='upload_handler3'),
     threading.Thread(target=upload_handler, args=(end_event,), name='upload_handler4'),
     threading.Thread(target=log_handler, args=(end_event,), name='log_handler'),
-    threading.Thread(target=stat_handler, args=(end_event,), name='stat_handler'),
   ] + [
     threading.Thread(target=jsonrpc_handler, args=(end_event,), name=f'worker_{x}')
     for x in range(HANDLER_THREADS)
@@ -257,13 +253,7 @@ def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
   end_event.wait()  # any thread ending the session ends the process
 
 
-COMMA_PROXY_URI = regex(r'wss://ssh\.comma\.ai(:(443|8443))?/[0-9a-f]{16}')
-
-
-def jsonrpc_handler(end_event: threading.Event, localProxyHandler = None, proxy_uri_validator = COMMA_PROXY_URI) -> None:
-  if localProxyHandler is not None:
-    dispatcher.add_method(localProxyHandler, name="startLocalProxy",
-                          remote_ws_uri=proxy_uri_validator, local_port=one_of(8022, *LOCAL_PORT_WHITELIST))
+def jsonrpc_handler(end_event: threading.Event) -> None:
   while not end_event.is_set():
     try:
       data = recv_queue.get(timeout=1)
@@ -430,22 +420,20 @@ def getVersion() -> dict[str, str]:
   }
 
 
-def scan_dir(path: str, prefix: str, base: str | None = None) -> list[str]:
-  if base is None:
-    base = path
+def scan_dir(path: str, prefix: str) -> list[str]:
   files = []
   # only walk directories that match the prefix
   # (glob and friends traverse entire dir tree)
   with os.scandir(path) as i:
     for e in i:
-      rel_path = os.path.relpath(e.path, base)
+      rel_path = os.path.relpath(e.path, Paths.log_root())
       if e.is_dir(follow_symlinks=False):
         # add trailing slash
         rel_path = os.path.join(rel_path, '')
         # if prefix is a partial dir name, current dir will start with prefix
         # if prefix is a partial file name, prefix with start with dir name
         if rel_path.startswith(prefix) or prefix.startswith(rel_path):
-          files.extend(scan_dir(e.path, prefix, base))
+          files.extend(scan_dir(e.path, prefix))
       else:
         if rel_path.startswith(prefix):
           files.append(rel_path)
@@ -453,12 +441,7 @@ def scan_dir(path: str, prefix: str, base: str | None = None) -> list[str]:
 
 @dispatcher.add_method(prefix=either(one_of(''), regex(DATA_PATH)))
 def listDataDirectory(prefix='') -> list[str]:
-  internal_files = scan_dir(Paths.log_root(), prefix, Paths.log_root())
-  try:
-    external_files = scan_dir(Paths.log_root_external(), prefix, Paths.log_root_external())
-  except FileNotFoundError:
-    external_files = []
-  return sorted(set(internal_files + external_files))
+  return scan_dir(Paths.log_root(), prefix)
 
 
 class VideoClips:
@@ -477,6 +460,9 @@ class VideoClips:
   def __init__(self):
     self.clip_path = os.path.join(Paths.log_root(), "clips")
     self.queue_path = os.path.join(self.clip_path, ".queue")
+
+  def _offroad(self) -> bool:
+    return PC or Params().get_bool("IsOffroad")
 
   @contextmanager
   def _locked(self):
@@ -532,7 +518,7 @@ class VideoClips:
           process.stdin.write(f"file 'file:{escaped_path}'\noption framerate {CAMERA_FPS}\nduration {SEGMENT_LENGTH}\n")
         process.stdin.close()
       while process.poll() is None:
-        if self._request(clip.filename) != clip:  # deleted or replaced
+        if self._request(clip.filename) != clip or not self._offroad():  # deleted or replaced, or a drive needs the encoder
           process.kill()  # encoderd ignores SIGTERM
         time.sleep(0.5)
       if process.returncode != 0:
@@ -552,7 +538,7 @@ class VideoClips:
         if entry.name.startswith(".") and entry.is_file():
           os.unlink(entry.path)  # left over from a killed encode, including encoderd's lock that blocks the deleter
     while True:
-      if not (queued := self._requests()):
+      if not self._offroad() or not (queued := self._requests()):
         time.sleep(1)
         continue
       clip = queued[0]
@@ -572,7 +558,7 @@ class VideoClips:
             os.unlink(self._request_path(clip.filename))
       except Exception:
         with self._locked():
-          if self._request(clip.filename) == clip:
+          if self._request(clip.filename) == clip and self._offroad():  # stopped by a drive: try again after it
             os.unlink(self._request_path(clip.filename))
             cloudlog.exception("athena.video_clip.failed")
       finally:
@@ -632,8 +618,6 @@ class VideoClips:
     return available
 
   def createClip(self, route: str, source_start_time: float, source_end_time: float, clip: dict):
-    if not PC and not Params().get_bool("IsOffroad"):
-      raise RuntimeError("video clips can only be created while offroad")
     route_match = re.fullmatch(RE.ROUTE_NAME, route)
     assert route_match is not None, "invalid route"
     route_name = route_match.group("log_id")
@@ -709,13 +693,8 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   items: list[UploadItemDict] = []
   failed: list[str] = []
   for file in files:
-    path_internal = os.path.join(Paths.log_root(), file.fn)
-    path_external = os.path.join(Paths.log_root_external(), file.fn)
-    if os.path.exists(path_internal) or os.path.exists(strip_zst_extension(path_internal)):
-      path = path_internal
-    elif os.path.exists(path_external) or os.path.exists(strip_zst_extension(path_external)):
-      path = path_external
-    else:
+    path = os.path.join(Paths.log_root(), file.fn)
+    if not os.path.exists(path) and not os.path.exists(strip_zst_extension(path)):
       failed.append(file.fn)
       continue
 
@@ -776,7 +755,9 @@ def setNavDestination(latitude: float, longitude: float) -> dict[str, int | str]
 
 @dispatcher.add_method
 def clearNavDestination() -> dict[str, int]:
-  Params().remove("NavDestination")
+  params = Params()
+  params.remove("NavDestination")
+  params.remove("NavLastTrip")  # ended by the user, so it isn't offered again
   return {"success": 1}
 
 
@@ -796,24 +777,21 @@ def setRouteViewed(route: str) -> dict[str, int | str]:
   return {"success": 1}
 
 
-@dispatcher.add_method(remote_ws_uri=COMMA_PROXY_URI, local_port=one_of(8022, *LOCAL_PORT_WHITELIST))
+@dispatcher.add_method(remote_ws_uri=regex(r'wss://ssh\.comma\.ai(:(443|8443))?/[0-9a-f]{16}'), local_port=one_of(8022, *LOCAL_PORT_WHITELIST))
 def startLocalProxy(remote_ws_uri: str, local_port: int) -> dict[str, int]:
-  cloudlog.debug("athena.startLocalProxy.starting")
-  dongle_id = Params().get("DongleId")
-  identity_token = Api(dongle_id).get_token()
-  ws = create_connection(remote_ws_uri, cookie="jwt=" + identity_token, redirect_limit=0, enable_multithread=True)
-
-  return start_local_proxy_shim(None, local_port, ws)
-
-
-def start_local_proxy_shim(global_end_event: threading.Event | None, local_port: int, ws: WebSocket) -> dict[str, int]:
   try:
-    if ws.sock is None:
-      raise Exception("WebSocket is not connected")
-
     # migration, can be removed once 0.9.8 is out for a while
     if local_port == 8022:
       local_port = 22
+
+    cloudlog.debug("athena.startLocalProxy.starting")
+
+    dongle_id = Params().get("DongleId")
+    identity_token = Api(dongle_id).get_token()
+    ws = create_connection(remote_ws_uri,
+                           cookie="jwt=" + identity_token,
+                           redirect_limit=0,
+                           enable_multithread=True)
 
     # Set TOS to keep connection responsive while under load.
     assert ws.sock is not None
@@ -826,7 +804,7 @@ def start_local_proxy_shim(global_end_event: threading.Event | None, local_port:
 
     proxy_end_event = threading.Event()
     threads = [
-      threading.Thread(target=ws_proxy_recv, args=(ws, local_sock, ssock, proxy_end_event, global_end_event)),
+      threading.Thread(target=ws_proxy_recv, args=(ws, local_sock, ssock, proxy_end_event)),
       threading.Thread(target=ws_proxy_send, args=(ws, local_sock, csock, proxy_end_event))
     ]
     for thread in threads:
@@ -907,7 +885,7 @@ def startStream(sdp: str, enabled: bool) -> dict:
   return post_stream_request(StreamRequestBody(sdp, ["wideRoad"], enabled, bridge_services_in, ["carState", "deviceState"]))
 
 
-def get_logs_to_send_sorted(log_attr_name=LOG_ATTR_NAME) -> list[str]:
+def get_logs_to_send_sorted() -> list[str]:
   # TODO: scan once then use inotify to detect file creation/deletion
   curr_time = int(time.time())  # noqa: TID251
   logs = []
@@ -915,7 +893,7 @@ def get_logs_to_send_sorted(log_attr_name=LOG_ATTR_NAME) -> list[str]:
     log_path = os.path.join(Paths.swaglog_root(), log_entry)
     time_sent = 0
     try:
-      value = getxattr(log_path, log_attr_name)
+      value = getxattr(log_path, LOG_ATTR_NAME)
       if value is not None:
         time_sent = int.from_bytes(value, sys.byteorder)
     except (ValueError, TypeError):
@@ -927,68 +905,8 @@ def get_logs_to_send_sorted(log_attr_name=LOG_ATTR_NAME) -> list[str]:
   return sorted(logs)[:-1]
 
 
-def add_log_to_queue(log_path, log_id, is_sunnylink=False):
-  MAX_SIZE_KB = 32
-  MAX_SIZE_BYTES = MAX_SIZE_KB * 1024
-
-  with open(log_path) as f:
-    data = f.read()
-
-    # Check if the file is empty
-    if not data:
-      cloudlog.warning(f"Log file {log_path} is empty.")
-      return
-
-    # Initialize variables for encoding
-    payload = data
-    is_compressed = False
-
-    # Log the current size of the file
-    current_size = len(json.dumps(payload).encode("utf-8")) + len(log_id.encode("utf-8")) + 100  # Add 100 bytes to account for encoding overhead
-    cloudlog.debug(f"Current size of log file {log_path}: {current_size} bytes")
-
-    if is_sunnylink and current_size > MAX_SIZE_BYTES:
-      # Compress and encode the data if it exceeds the maximum size
-      compressed_data = gzip.compress(data.encode())
-      payload = base64.b64encode(compressed_data).decode()
-      is_compressed = True
-
-      # Log the size after compression and encoding
-      compressed_size = len(compressed_data)
-      encoded_size = len(payload)
-      cloudlog.debug(f"Size of log file {log_path} " +
-                     f"after compression: {compressed_size} bytes, " +
-                     f"after encoding: {encoded_size} bytes")
-
-    params: dict[str, str | bool] = {"logs": payload}
-    if is_sunnylink and is_compressed:
-      params["compressed"] = is_compressed
-
-    jsonrpc: dict = {
-      "method": "forwardLogs",
-      "params": params,
-      "jsonrpc": "2.0",
-      "id": log_id
-    }
-
-    jsonrpc_str = json.dumps(jsonrpc)
-    size_in_bytes = len(jsonrpc_str.encode('utf-8'))
-
-    if is_sunnylink and size_in_bytes <= MAX_SIZE_BYTES:
-      cloudlog.debug(f"Target is sunnylink and log file {log_path} is small enough to send in one request ({size_in_bytes} bytes).")
-      send_queue_push(jsonrpc_str, SEND_PRIORITY_LOW)
-    elif is_sunnylink:
-      cloudlog.warning(f"Target is sunnylink and log file {log_path} is too large to send in one request.")
-    else:
-      cloudlog.debug(f"Target is not sunnylink, proceeding to send log file {log_path} in one request ({size_in_bytes} bytes).")
-      send_queue_push(jsonrpc_str, SEND_PRIORITY_LOW)
-
-
-def log_handler(end_event: threading.Event, log_attr_name=LOG_ATTR_NAME) -> None:
-  is_sunnylink = log_attr_name != LOG_ATTR_NAME
+def log_handler(end_event: threading.Event) -> None:
   if PC:
-    cloudlog.debug("athena.log_handler: Not supported on PC")
-    time.sleep(1)
     return
 
   log_files = []
@@ -997,7 +915,7 @@ def log_handler(end_event: threading.Event, log_attr_name=LOG_ATTR_NAME) -> None
     try:
       curr_scan = time.monotonic()
       if curr_scan - last_scan > 10:
-        log_files = get_logs_to_send_sorted(log_attr_name)
+        log_files = get_logs_to_send_sorted()
         last_scan = curr_scan
 
       # send one log
@@ -1008,10 +926,10 @@ def log_handler(end_event: threading.Event, log_attr_name=LOG_ATTR_NAME) -> None
         try:
           curr_time = int(time.time())  # noqa: TID251
           log_path = os.path.join(Paths.swaglog_root(), log_entry)
-          setxattr(log_path, log_attr_name, int.to_bytes(curr_time, 4, sys.byteorder))
-
-          add_log_to_queue(log_path, log_entry, is_sunnylink)
-          curr_log = log_entry
+          setxattr(log_path, LOG_ATTR_NAME, int.to_bytes(curr_time, 4, sys.byteorder))
+          with open(log_path) as f:
+            send_queue_push(dumps_call("forwardLogs", {"logs": f.read()}, request_id=log_entry), SEND_PRIORITY_LOW)
+            curr_log = log_entry
         except OSError:
           pass  # file could be deleted by log rotation
 
@@ -1028,7 +946,7 @@ def log_handler(end_event: threading.Event, log_attr_name=LOG_ATTR_NAME) -> None
           if log_entry and log_success:
             log_path = os.path.join(Paths.swaglog_root(), log_entry)
             try:
-              setxattr(log_path, log_attr_name, LOG_ATTR_VALUE_MAX_UNIX_TIME)
+              setxattr(log_path, LOG_ATTR_NAME, LOG_ATTR_VALUE_MAX_UNIX_TIME)
             except OSError:
               pass  # file could be deleted by log rotation
           if curr_log == log_entry:
@@ -1041,50 +959,8 @@ def log_handler(end_event: threading.Event, log_attr_name=LOG_ATTR_NAME) -> None
       cloudlog.exception("athena.log_handler.exception")
 
 
-def stat_handler(end_event: threading.Event, stats_dir=None, is_sunnylink=False) -> None:
-  stats_dir = stats_dir or Paths.stats_root()
-  last_scan = 0.0
-
+def ws_proxy_recv(ws: WebSocket, local_sock: socket.socket, ssock: socket.socket, end_event: threading.Event) -> None:
   while not end_event.is_set():
-    curr_scan = time.monotonic()
-    try:
-      if curr_scan - last_scan > 10:
-        stat_filenames = list(filter(lambda name: not name.startswith(tempfile.gettempprefix()), os.listdir(stats_dir)))
-        if len(stat_filenames) > 0:
-          stat_path = os.path.join(stats_dir, stat_filenames[0])
-          with open(stat_path) as f:
-            payload = f.read()
-            is_compressed = False
-
-            # Log the current size of the file
-            if is_sunnylink:
-              # Compress and encode the data if it exceeds the maximum size
-              compressed_data = gzip.compress(payload.encode())
-              payload = base64.b64encode(compressed_data).decode()
-              is_compressed = True
-
-            params: dict[str, str | bool] = {"stats": payload}
-            if is_sunnylink and is_compressed:
-              params["compressed"] = is_compressed
-
-            jsonrpc: dict = {
-              "method": "storeStats",
-              "params": params,
-              "jsonrpc": "2.0",
-              "id": stat_filenames[0]
-            }
-
-            send_queue_push(json.dumps(jsonrpc), SEND_PRIORITY_LOW)
-          os.remove(stat_path)
-        last_scan = curr_scan
-    except Exception:
-      cloudlog.exception("athena.stat_handler.exception")
-    time.sleep(0.1)
-
-
-def ws_proxy_recv(ws: WebSocket, local_sock: socket.socket, ssock: socket.socket, end_event: threading.Event,
-                  global_end_event: threading.Event | None = None) -> None:
-  while not (end_event.is_set() or (global_end_event is not None and global_end_event.is_set())):
     try:
       sock = ws.sock
       if sock is None:
@@ -1178,7 +1054,7 @@ def ws_manage(ws: WebSocket, end_event: threading.Event) -> None:
   onroad_prev = None
   sock = ws.sock
 
-  while not end_event.wait(5):
+  while True:
     onroad = not params.get_bool("IsOffroad")
     if onroad != onroad_prev:
       onroad_prev = onroad
@@ -1191,10 +1067,12 @@ def ws_manage(ws: WebSocket, end_event: threading.Event) -> None:
           sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 16000 if onroad else 0)
           sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 7 if onroad else 30)
         elif sys.platform == 'darwin':
-          sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
           sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPALIVE, 7 if onroad else 30)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 7 if onroad else 10)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 2 if onroad else 3)
+
+    if end_event.wait(5):
+      break
 
 
 def backoff(retries: int) -> int:

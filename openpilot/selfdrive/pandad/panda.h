@@ -60,20 +60,21 @@ public:
   // Panda functionality
   cereal::PandaState::PandaType get_hw_type();
   void set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16_t safety_param=0U);
-  void set_alternative_experience(uint16_t alternative_experience, uint16_t safety_param_sp=0U);
+  void set_alternative_experience(uint16_t alternative_experience);
   std::string serial_read(int port_number = 0);
   void set_fan_speed(uint16_t fan_speed);
   uint16_t get_fan_speed();
   void set_ir_pwr(uint16_t ir_pwr);
   std::optional<health_t> get_state();
+  std::optional<WrxTxStats> get_wrx_tx(bool factory) { return handle->read_wrx_tx(factory); }
   std::optional<can_health_t> get_can_state(uint16_t can_number);
   void set_loopback(bool loopback);
   std::optional<std::vector<uint8_t>> get_firmware_version();
   bool up_to_date();
   void set_power_saving(bool power_saving);
-  void send_heartbeat(bool engaged, bool engaged_mads);
+  void send_heartbeat(bool engaged, bool engaged_mads = false);
   void set_can_fd_auto(uint16_t bus, bool enabled);
-  void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
+  void can_send(cereal::Event::Reader event);
   bool can_receive(std::vector<can_frame>& out_vec);
   void can_reset_communications();
 
@@ -84,7 +85,8 @@ protected:
 
   Panda() {}
   void pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data_list,
-                         std::function<void(uint8_t *, size_t)> write_func);
+                         std::function<void(uint8_t *, size_t)> write_func,
+                         std::function<void(cereal::CanData::Reader)> write_angle = {});
   bool unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec);
   uint8_t calculate_checksum(uint8_t *data, uint32_t len);
 };

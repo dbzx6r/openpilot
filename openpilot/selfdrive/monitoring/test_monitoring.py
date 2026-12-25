@@ -1,10 +1,9 @@
 from math import radians
 from unittest.mock import patch
 
-from openpilot.common.parameterized import parameterized
+from opendbc.car.structs import car
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
-from opendbc.car.structs import car
 from openpilot.common.realtime import DT_DMON
 from openpilot.selfdrive.monitoring.policy import AlwaysOnSleepFilter, DriverMonitoring, DRIVER_MONITOR_SETTINGS
 
@@ -54,6 +53,48 @@ always_true = [True] * int(TEST_TIMESPAN / DT_DMON)
 always_false = [False] * int(TEST_TIMESPAN / DT_DMON)
 
 class TestMonitoring(OpenpilotTestCase):
+  @staticmethod
+  def _wrx_standby(driver, wheel_code):
+    speed = wheel_code * 0.057 / 3.6
+    cs = car.CarState.new_message(vEgo=speed, vEgoRaw=speed, gearShifter="drive", wrxStandbyDrive=True)
+    cs.cruiseState.wrxMainQualified = True
+    model = log.ModelDataV2.new_message()
+    model.meta.disengagePredictions.brakeDisengageProbs = [0.]
+    return {"carState": cs, "selfdriveState": log.SelfdriveState.new_message(wrxMadsEngaged=True),
+            "driverStateV2": driver, "modelV2": model, "extrinsicsCalibration": log.ExtrinsicsCalibration.new_message(rpyCalib=[0., 0., 0.])}
+
+  def test_wrx_standby_monitoring(self):
+    # First wheel codes above 10 mph at entry and 3 mph on hold or qualified restart.
+    # Keep the original 5 mph coverage between them.
+    for code in (283, 142, 85):
+      for driver, timeout in ((msg_DISTRACTED, DISTRACTED_SECONDS_TO_RED), (msg_NO_FACE_DETECTED, INVISIBLE_SECONDS_TO_RED)):
+        dm = DriverMonitoring()
+        sm = self._wrx_standby(driver, code)
+        assert (sm["carState"].vEgo < dm.settings._ALERT_MIN_SPEED) == (code != 283)
+        for _ in range(int(timeout / DT_DMON)):
+          dm.run_step(sm)
+        assert dm.alert_level == log.DriverMonitoringState.AlertLevel.three, (code, timeout)
+
+  def test_wrx_low_speed_exemption(self):
+    for case in ("stopped", "blocked", "unqualified", "acc", "mads_off"):
+      dm = DriverMonitoring()
+      sm = self._wrx_standby(msg_DISTRACTED, 85)
+      cs, sd = sm["carState"], sm["selfdriveState"]
+      if case == "stopped":
+        cs.vEgo = cs.vEgoRaw = 0.
+        cs.standstill = True
+      elif case == "blocked":
+        cs.blockPcmEnable = True
+      elif case == "unqualified":
+        cs.cruiseState.wrxMainQualified = False
+      elif case == "acc":
+        sd.enabled = cs.cruiseState.enabled = True
+      else:
+        sd.wrxMadsEngaged = False
+      for _ in range(int(DISTRACTED_SECONDS_TO_RED / DT_DMON)):
+        dm.run_step(sm)
+        assert dm.alert_level == log.DriverMonitoringState.AlertLevel.none, case
+
   def _run_seq(self, msgs, interaction, engaged, lowspeed):
     DM = DriverMonitoring()
     alert_lvls = []
@@ -373,52 +414,3 @@ class TestMonitoring(OpenpilotTestCase):
     with patch.object(AlwaysOnSleepFilter, 'update'):
       normal_levels, _ = self._run_seq([sleep] * 380 + [msg_ATTENTIVE] * 40, always_false, [True] * 419 + [False], always_false)
     assert levels == normal_levels
-
-
-def _build_sm(selfdrive_enabled, lat_active, steering_pressed, gas_pressed):
-  cs = car.CarState.new_message()
-  cs.vEgo = 30.0
-  cs.gearShifter = car.CarState.GearShifter.drive
-  cs.steeringPressed = steering_pressed
-  cs.gasPressed = gas_pressed
-  ss = log.SelfdriveState.new_message()
-  ss.enabled = selfdrive_enabled
-  cc = car.CarControl.new_message()
-  cc.latActive = lat_active
-  mv2 = log.ModelDataV2.new_message()
-  mv2.meta.disengagePredictions.brakeDisengageProbs = [0.0]
-  lc = log.ExtrinsicsCalibration.new_message()
-  lc.rpyCalib = [0.0, 0.0, 0.0]
-  return {
-    'carState': cs, 'selfdriveState': ss, 'carControl': cc,
-    'modelV2': mv2, 'extrinsicsCalibration': lc, 'driverStateV2': make_msg(False),
-  }
-
-
-class TestRunStepEngagement(OpenpilotTestCase):
-  @parameterized.expand([
-    (False, False, False, False, False, False),  # disabled
-    (True,  False, False, False, True,  False),  # OP enabled
-    (False, True,  False, False, True,  False),  # MADS lat-only
-    (True,  True,  False, False, True,  False),  # both active
-    (False, True,  False, True,  True,  False),  # MADS lat-only + gas
-    (True,  True,  False, True,  True,  True),   # full op + gas: override
-    (False, True,  True,  False, True,  True),   # MADS lat-only + wheel touch: override
-  ], names=["selfdrive_enabled", "lat_active", "steering", "gas",
-            "expected_op_engaged", "expected_driver_engaged"])
-  def test_run_step_engagement(self, selfdrive_enabled, lat_active, steering, gas,
-                               expected_op_engaged, expected_driver_engaged):
-    sm = _build_sm(selfdrive_enabled, lat_active, steering, gas)
-    dm = DriverMonitoring()
-    captured = {}
-    orig = dm._update_events
-
-    def spy(driver_engaged, op_engaged, lowspeed, wrong_gear):
-      captured['driver_engaged'] = driver_engaged
-      captured['op_engaged'] = op_engaged
-      return orig(driver_engaged, op_engaged, lowspeed, wrong_gear)
-
-    object.__setattr__(dm, '_update_events', spy)
-    dm.run_step(sm, demo=False)
-    assert captured['op_engaged'] == expected_op_engaged
-    assert captured['driver_engaged'] == expected_driver_engaged

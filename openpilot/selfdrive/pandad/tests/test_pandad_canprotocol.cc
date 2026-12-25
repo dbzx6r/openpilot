@@ -2,7 +2,7 @@
 
 #include "common/tests/native_test.h"
 #include "openpilot/cereal/messaging/messaging.h"
-#include "selfdrive/pandad/panda.h"
+#include "selfdrive/pandad/pandad.h"
 
 struct PandaTest : public Panda {
   PandaTest(int can_list_size, cereal::PandaState::PandaType hw_type);
@@ -110,6 +110,118 @@ void test_can_protocol() {
   }
 }
 
+void test_mads_heartbeat() {
+  SubMaster sm({"selfdriveState", "selfdriveStateSP"});
+  const uint64_t now = 1000000000ULL;
+  MessageBuilder ordinary_msg, sp_msg;
+  auto ordinary = ordinary_msg.initEvent();
+  ordinary.setLogMonoTime(now);
+  ordinary.initSelfdriveState().setEnabled(false);
+  auto sp = sp_msg.initEvent();
+  sp.setLogMonoTime(now);
+  auto mads = sp.initSelfdriveStateSP().initMads();
+
+  sm.update_msgs(now, {{"selfdriveState", ordinary.asReader()}});
+  CHECK(!mads_engaged(sm, now));
+  auto update = [&]() {
+    sm.update_msgs(now, {{"selfdriveState", ordinary.asReader()}, {"selfdriveStateSP", sp.asReader()}});
+    return mads_engaged(sm, now);
+  };
+  CHECK(!update());
+  mads.setEnabled(true);
+  mads.setActive(false);  // paused
+  CHECK(update());
+  mads.setActive(true);
+  CHECK(update());
+  CHECK(!mads_engaged(sm, now + 100000000ULL));
+  sp.setLogMonoTime(now + 1);
+  CHECK(!update());
+  sp.setLogMonoTime(now);
+  sp.setValid(false);
+  CHECK(!update());
+  sp.setValid(true);
+  ordinary.setValid(false);
+  CHECK(!update());
+  ordinary.setValid(true);
+  ordinary.getSelfdriveState().setEnabled(true);
+  mads.setEnabled(false);
+  CHECK(!update());
+}
+
+void test_panda_permissions() {
+  for (bool ordinary : {false, true}) {
+    for (bool independent : {false, true}) {
+      health_t health{};
+      health.flags_pkt = (ordinary ? HEALTH_FLAG_CONTROLS_ALLOWED : 0U) |
+                         (independent ? HEALTH_FLAG_CONTROLS_ALLOWED_MADS : 0U);
+      MessageBuilder msg;
+      auto ps = msg.initEvent().initPandaStates(1)[0];
+      fill_panda_state(ps, cereal::PandaState::PandaType::CUATRO, health);
+      CHECK(ps.getControlsAllowed() == ordinary);
+      CHECK(ps.getControlsAllowedLongitudinal() == ordinary);
+      CHECK(ps.getControlsAllowedLateral() == (ordinary || independent));
+      CHECK(ps.getControlsAllowedMads() == independent);
+    }
+  }
+}
+
+void test_wrx_tx_reporting() {
+  const WrxTxStats sample{16, 6, 5, 3, 2, 1, 4, 1, 173};
+  CHECK(sample.consistent());
+  WrxTxStats invalid{};
+  invalid.submitted = 1;
+  CHECK(!invalid.consistent());
+  invalid.pending = invalid.submitted = 2;
+  CHECK(!invalid.consistent());
+  WrxTxStats wrapped{};
+  wrapped.sent = UINT32_MAX;
+  wrapped.cancelled = 1;
+  CHECK(wrapped.consistent());
+
+  using Type = cereal::PandaState::PandaType;
+  using Model = cereal::CarParams::SafetyModel;
+  for (Type type : {Type::CUATRO, Type::RED_PANDA}) {
+    for (Model model : {Model::SUBARU, Model::NO_OUTPUT}) {
+      for (uint16_t param : {9, 25, 0x109, 0x209}) {
+        health_t health{};
+        health.safety_mode_pkt = static_cast<uint8_t>(model);
+        health.safety_param_pkt = param;
+        MessageBuilder msg;
+        auto ps = msg.initEvent().initPeripheralState();
+        ps.setPandaType(type);
+        int reads = 0;
+        log_wrx_tx(ps, health, [&](bool factory) {
+          ++reads;
+          return factory ? WrxTxStats{} : sample;
+        });
+        const bool eligible = type == Type::CUATRO && model == Model::SUBARU && (param == 0x109 || param == 0x209);
+        CHECK(reads == (eligible ? 2 : 0));
+        CHECK(ps.hasWrxHostTx() == eligible);
+        CHECK(ps.hasWrxFactoryTx() == eligible);
+        if (!eligible) continue;
+        auto tx = ps.getWrxHostTx();
+        CHECK(tx.getSubmitted() == 16 && tx.getCancelRequests() == 6 && tx.getSent() == 5);
+        CHECK(tx.getCancelled() == 3 && tx.getSentDespiteCancel() == 2 && tx.getSentWithoutCancelFlag() == 1);
+        CHECK(tx.getUnknown() == 4 && tx.getPending() == 1 && tx.getLastCancelObservationUs() == 173);
+        CHECK(tx.getReadEndMonoTime() >= tx.getReadStartMonoTime());
+        CHECK(ps.getWrxFactoryTx().getSubmitted() == 0);
+
+        MessageBuilder partial;
+        auto snapshot = partial.initEvent().initPeripheralState();
+        snapshot.setPandaType(type);
+        log_wrx_tx(snapshot, health, [&](bool factory) { return factory ? std::make_optional(sample) : std::nullopt; });
+        CHECK(!snapshot.hasWrxHostTx() && snapshot.hasWrxFactoryTx());
+        CHECK(snapshot.getWrxFactoryTx().getSent() == 5);
+      }
+    }
+  }
+}
+
 int main() {
-  return run_native_test(test_can_protocol);
+  return run_native_test([]() {
+    test_can_protocol();
+    test_mads_heartbeat();
+    test_panda_permissions();
+    test_wrx_tx_reporting();
+  });
 }
