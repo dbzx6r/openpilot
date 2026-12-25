@@ -7,7 +7,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import CONFIDENCE_BALL_WIDTH, BlindSpotIndicators
-from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import NavigationBubble
+from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import NavigateButton, NavigationBubble
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
@@ -187,8 +187,12 @@ class AugmentedRoadView(CameraView):
     self._blind_spot_indicators = BlindSpotIndicators()
     self._lead_speed = LeadSpeed(self._model_renderer.project_lead)
     self._navigation_bubble = self._child(NavigationBubble(navigate_callback))
+    self._navigate_button = self._child(NavigateButton(navigate_callback))
     self._navigation_bubble.set_enabled(lambda: self.enabled)
-    self._navigation_bubble.set_touch_valid_callback(lambda: self._touch_valid() and not self.is_swiping_left())
+    # Alerts close the picker, so it can't be opened during one
+    self._navigate_button.set_enabled(lambda: self.enabled and ui_state.started and self._alert_renderer.will_render()[0] is None)
+    for widget in (self._navigation_bubble, self._navigate_button):
+      widget.set_touch_valid_callback(lambda: self._touch_valid() and not self.is_swiping_left())
     self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
@@ -225,7 +229,7 @@ class AugmentedRoadView(CameraView):
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered, or the navigate button took the tap
-    if not self._bookmark_icon.interacting() and not self._navigation_bubble.contains(mouse_pos):
+    if not self._bookmark_icon.interacting() and not any(w.contains(mouse_pos) for w in (self._navigation_bubble, self._navigate_button)):
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
@@ -340,9 +344,11 @@ class AugmentedRoadView(CameraView):
     dm_size = self._driver_state_renderer.rect.width
     self._driver_state_renderer.set_position(left_rect.x + (left_rect.width - dm_size) / 2, left_rect.y + 36 - dm_size / 2)
     self._driver_state_renderer.render()
-    self._long_indicator.set_should_draw(not show_navigation or not self._hud_renderer.drawing_top_icons())
+    # The navigate button takes this spot
+    self._long_indicator.set_should_draw(not ui_state.wrx_navigation and (not show_navigation or not self._hud_renderer.drawing_top_icons()))
     self._long_indicator.set_has_lead(ui_state.started and self._model_renderer.has_lead)
     self._long_indicator.render(left_rect)
+    self._navigate_button.render_in(left_rect)
     self._hud_renderer.render_steering_wheel(left_rect)
 
   def close(self):
