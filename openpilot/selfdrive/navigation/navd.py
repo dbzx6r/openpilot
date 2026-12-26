@@ -19,6 +19,15 @@ ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route 
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
 
 
+ROUNDABOUTS = ('roundabout', 'rotary', 'roundabout turn')
+EXITS = ('uturn', 'sharp right', 'right', 'slight right', 'straight', 'slight left', 'left', 'sharp left')
+
+
+def exit_direction(degrees) -> str:
+  """Mapbox's modifier for a roundabout is the way in. The exit is an angle, 180 straight through. Empty when unknown."""
+  return '' if degrees is None else EXITS[round(degrees / 45) % 8]
+
+
 def set_banner(instruction, banners, distance_to_maneuver):
   """Fill the banner fields from the banner to show now: the last one still ahead of the ego, else the first."""
   if not banners:
@@ -29,6 +38,8 @@ def set_banner(instruction, banners, distance_to_maneuver):
   instruction.maneuverPrimaryText = primary.get('text') or ''
   instruction.maneuverType = primary.get('type') or ''
   instruction.maneuverModifier = primary.get('modifier') or ''
+  if instruction.maneuverType in ROUNDABOUTS:
+    instruction.maneuverModifier = exit_direction(primary.get('degrees'))
   if banner.get('secondary') is not None:
     instruction.maneuverSecondaryText = banner['secondary']['text']
 

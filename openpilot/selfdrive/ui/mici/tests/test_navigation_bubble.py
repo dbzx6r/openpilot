@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from openpilot.selfdrive.navigation import navd
 from openpilot.selfdrive.ui.mici.onroad import navigation_bubble
 from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import ARROWS, NavigationBubble, format_arrival, format_duration, maneuver_arrow, turn_is_near
 
@@ -23,6 +24,13 @@ class TestNavigationBubble(unittest.TestCase):
     for modifier in ("", "straight"):
       self.assertFalse(turn_is_near(instruction(50, modifier), 10))
       self.assertTrue(turn_is_near(instruction(50, modifier, "arrive"), 10))
+
+  def test_roundabout_straight_through_is_still_shown(self):
+    for modifier in ("", "straight", "right"):
+      self.assertTrue(turn_is_near(instruction(50, modifier, "roundabout"), 10))
+      self.assertFalse(turn_is_near(instruction(5000, modifier, "roundabout"), 10))
+    self.assertEqual(set(navigation_bubble.ROUNDABOUT_EXITS), set(navd.EXITS))
+    self.assertEqual(navigation_bubble.ROUNDABOUTS, navd.ROUNDABOUTS)
 
   def test_arrival_clock(self):
     noon_utc = datetime.datetime(2026, 12, 23, 12, tzinfo=datetime.UTC)

@@ -310,6 +310,16 @@ class TestRouteEngine(unittest.TestCase):
       set_banner(instruction, banners, distance)
       self.assertEqual((instruction.maneuverPrimaryText, instruction.maneuverSecondaryText, instruction.showFull), expected)
 
+  def test_roundabout_shows_the_way_out(self):
+    # Mapbox's modifier is the way in, right on every roundabout of a recorded drive.
+    for degrees, expected in ((90, 'right'), (180, 'straight'), (200, 'straight'), (270, 'left'), (45, 'sharp right'), (359, 'uturn'), (None, '')):
+      primary = {'text': 'Main St', 'type': 'roundabout', 'modifier': 'right'} | ({} if degrees is None else {'degrees': degrees})
+      instruction = messaging.new_message('navInstruction').navInstruction
+      set_banner(instruction, [{'distanceAlongGeometry': 100, 'primary': primary}], 50)
+      self.assertEqual((instruction.maneuverType, instruction.maneuverModifier), ('roundabout', expected))
+    set_banner(instruction, [{'distanceAlongGeometry': 100, 'primary': {'text': 'x', 'type': 'turn', 'modifier': 'left', 'degrees': 90}}], 50)
+    self.assertEqual(instruction.maneuverModifier, 'left')
+
   def test_route_sent_on_change_and_periodically(self):
     sent = lambda: sum(call.args[0] == 'navRoute' for call in self.pm.send.call_args_list)  # noqa: E731
     self.sm.frame = 1

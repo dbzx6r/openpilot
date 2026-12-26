@@ -23,8 +23,12 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 
 BUTTON_SIZE = (54, 54)
 BUTTON_Y = 120  # center, in place of the speedometer
-TRIP_SIZE = (198, 54)
-TURN_SIZE = (240, 92)
+TRIP_HEIGHT = 46
+TRIP_PADDING = 16
+TURN_HEIGHT = 78
+TURN_TEXT_X = 66
+TURN_PADDING = 18
+TURN_WIDTH = (150, 240)  # a longer street name scrolls
 RESUME_SIZE = (220, 64)
 MARGIN = 12
 TOUCH_MARGIN = 14
@@ -48,6 +52,10 @@ ARROWS = {
   "sharp right": [(-9, 15), (-9, -12), (10, 8)],
   "uturn": [(10, 15), (10, -5), (6, -12), (0, -14), (-6, -12), (-10, -5), (-10, 10)],
 }
+
+ROUNDABOUTS = ("roundabout", "rotary", "roundabout turn")
+# Degrees around the circle from the entrance at the bottom, driving on the right. navd replaces the way in with the way out.
+ROUNDABOUT_EXITS = {"sharp right": 45, "right": 90, "slight right": 135, "straight": 180, "slight left": 225, "left": 270, "sharp left": 315, "uturn": 330}
 
 
 def maneuver_arrow(modifier: str) -> list[tuple[float, float]]:
@@ -73,9 +81,14 @@ def format_arrival(seconds: float, zone: str, metric: bool, now: datetime.dateti
 
 
 def turn_is_near(instruction, v_ego: float) -> bool:
-  if instruction.maneuverModifier in ("", "straight") and instruction.maneuverType != "arrive":
+  if instruction.maneuverModifier in ("", "straight") and instruction.maneuverType not in ("arrive", *ROUNDABOUTS):
     return False
   return instruction.maneuverDistance < np.clip(v_ego * TURN_SECONDS, *TURN_DISTANCE)
+
+
+def text_width(text: str, size: int, weight: FontWeight) -> float:
+  """Every digit counts as a 0, so a countdown does not make the bubble twitch."""
+  return measure_text_cached(gui_app.font(weight), "".join("0" if c.isdigit() else c for c in text), size).x
 
 
 def expand(r: rl.Rectangle, margin: float) -> rl.Rectangle:
@@ -197,9 +210,22 @@ class NavigationBubble(Widget):
         self._content = wanted
     elif self._content == "none" or self._alpha.update(float(wanted == self._content)) < 0.1:
       self._content = wanted
-    width, height = {"none": BUTTON_SIZE, "trip": TRIP_SIZE, "turn": TURN_SIZE, "resume": RESUME_SIZE}[wanted]
+    width, height = self._wanted_size(wanted)
     self._width.update(width)
     self._height.update(height)
+
+  def _wanted_size(self, content: str) -> tuple[float, float]:
+    """Just large enough for the text."""
+    if content == "trip":
+      big, size, small = self._trip_text()
+      width = text_width(big, size, FontWeight.BOLD) + (8 + text_width(small, 18, FontWeight.MEDIUM) if small else 0)
+      return width + 2 * TRIP_PADDING + 4, TRIP_HEIGHT
+    if content == "turn":
+      instruction = ui_state.sm["navInstruction"]
+      width = max(text_width(format_distance(max(0., instruction.maneuverDistance)), 35, FontWeight.BOLD),
+                  text_width(instruction.maneuverPrimaryText, 21, FontWeight.MEDIUM))
+      return float(np.clip(TURN_TEXT_X + width + 4 + TURN_PADDING, *TURN_WIDTH)), TURN_HEIGHT
+    return RESUME_SIZE if content == "resume" else BUTTON_SIZE
 
   def render_in(self, bounds: rl.Rectangle):
     """Anchored to the top right corner, clear of the confidence ball."""
@@ -210,7 +236,7 @@ class NavigationBubble(Widget):
     if self._content == "none":
       return
     background = PRESSED if self.is_pressed else BACKGROUND
-    rl.draw_rectangle_rounded(rect, 54 / rect.height, 20, rl.Color(background.r, background.g, background.b, round(background.a * self._shown.x)))
+    rl.draw_rectangle_rounded(rect, min(1., 54 / rect.height), 20, rl.Color(background.r, background.g, background.b, round(background.a * self._shown.x)))
     alpha = self._alpha.x * self._shown.x
     if self._content == "turn":
       self._draw_turn(rect, alpha)
@@ -231,41 +257,73 @@ class NavigationBubble(Widget):
     gui_label(rl.Rectangle(x, middle - 26, width, 28), "resume trip", 24, white, FontWeight.BOLD)
     gui_label(rl.Rectangle(x, middle + 1, width, 22), self._resume_name, 18, muted, FontWeight.MEDIUM)
 
-  def _draw_trip(self, rect: rl.Rectangle, alpha: float):
-    white, muted = (rl.Color(*c, round(255 * alpha)) for c in ((255, 255, 255), MUTED))
-    x, width = rect.x + 18, rect.width - 36
+  def _trip_text(self) -> tuple[str, int, str]:
+    """Large text, its size and the small text after it."""
     if not self._routing:
       waited = 0. if self._destination_time is None else rl.get_time() - self._destination_time
-      gui_label(rl.Rectangle(x, rect.y, width, rect.height), "no route yet" if waited > NO_ROUTE_SECONDS else "finding route",
-                22, white, FontWeight.SEMI_BOLD)
-      return
+      return "no route yet" if waited > NO_ROUTE_SECONDS else "finding route", 22, ""
     instruction = ui_state.sm["navInstruction"]
     remaining, seconds = max(0., instruction.distanceRemaining), max(0., instruction.timeRemaining)
     if remaining < ARRIVED_DISTANCE:
-      gui_label(rl.Rectangle(x, rect.y, width, rect.height), "arrived", 28, white, FontWeight.BOLD)
-      return
+      return "arrived", 26, ""
     duration = format_duration(seconds)
     arrival = format_arrival(seconds, ui_state.nav_time_zone, ui_state.is_metric)
     big, small = (arrival, duration) if arrival else (duration, format_distance(remaining))
-    big_size = 30 if len(big) + len(small) < 13 else 25
-    big_width = measure_text_cached(gui_app.font(FontWeight.BOLD), big, big_size).x
-    gui_label(rl.Rectangle(x, rect.y, big_width + 4, rect.height), big, big_size, white, FontWeight.BOLD)
-    gui_label(rl.Rectangle(x + big_width + 8, rect.y + 3, width - big_width - 8, rect.height), small, 18, muted, FontWeight.MEDIUM)
+    return big, 30 if len(big) + len(small) < 13 else 25, small
+
+  def _draw_trip(self, rect: rl.Rectangle, alpha: float):
+    white, muted = (rl.Color(*c, round(255 * alpha)) for c in ((255, 255, 255), MUTED))
+    big, size, small = self._trip_text()
+    # The digits are not equally wide, so keep the text centered in the bubble
+    big_width = measure_text_cached(gui_app.font(FontWeight.BOLD), big, size).x
+    small_width = measure_text_cached(gui_app.font(FontWeight.MEDIUM), small, 18).x if small else 0
+    x = rect.x + (rect.width - big_width - (8 + small_width if small else 0)) / 2
+    gui_label(rl.Rectangle(x, rect.y, big_width + 4, rect.height), big, size, white, FontWeight.BOLD)
+    if small:
+      gui_label(rl.Rectangle(x + big_width + 8, rect.y + 3, small_width + 4, rect.height), small, 18, muted, FontWeight.MEDIUM)
 
   def _draw_turn(self, rect: rl.Rectangle, alpha: float):
     instruction = ui_state.sm["navInstruction"]
     white, muted, green = (rl.Color(*c, round(255 * alpha)) for c in ((255, 255, 255), MUTED, (0, 235, 80)))
-    x, y = rect.x + 40, rect.y + 46
+    x, y = rect.x + 36, rect.y + rect.height / 2
     if instruction.maneuverType == "arrive":
       rl.draw_ring(rl.Vector2(x, y), 11, 18, 0, 360, 40, green)
       rl.draw_circle_v(rl.Vector2(x, y), 5, green)
+    elif instruction.maneuverType in ROUNDABOUTS:
+      self._draw_roundabout(x, y, ROUNDABOUT_EXITS.get(instruction.maneuverModifier), green, rl.Color(255, 255, 255, round(70 * alpha)))
     else:
       self._draw_arrow(x, y, maneuver_arrow(instruction.maneuverModifier), green)
-    text_x, text_width = rect.x + 74, rect.width - 90
-    gui_label(rl.Rectangle(text_x, rect.y + 10, text_width, 42), format_distance(max(0., instruction.maneuverDistance)), 35, white, FontWeight.BOLD)
+    text_x, width = rect.x + TURN_TEXT_X, rect.width - TURN_TEXT_X - TURN_PADDING + 2
+    gui_label(rl.Rectangle(text_x, rect.y + 5, width, 40), format_distance(max(0., instruction.maneuverDistance)), 35, white, FontWeight.BOLD)
     self._street.set_text(instruction.maneuverPrimaryText)
     self._street.set_color(muted)
-    self._street.render(rl.Rectangle(text_x, rect.y + 52, text_width, 28))
+    self._street.render(rl.Rectangle(text_x, rect.y + 43, width, 28))
+
+  @staticmethod
+  def _draw_roundabout(x: float, y: float, exit_angle: int | None, color: rl.Color, dim: rl.Color):
+    """The circle with the way through it lit. Without a known exit the whole circle is lit and nothing points out."""
+    radius, half, reach = 11, 2.75, 23
+    out = np.zeros(2)
+    if exit_angle is not None:
+      out = np.array((math.cos(math.radians(90 - exit_angle)), math.sin(math.radians(90 - exit_angle))))
+    # Center the whole sign, not the circle
+    x, y = x - 6 * out[0], y - 1
+    rl.draw_ring(rl.Vector2(x, y), radius - half, radius + half, 0, 360, 48, color if exit_angle is None else dim)
+    entry = rl.Vector2(x, y + radius)
+    rl.draw_line_ex(entry, rl.Vector2(x, y + reach), 2 * half, color)
+    for point in (entry, rl.Vector2(x, y + reach)):
+      rl.draw_circle_v(point, half, color)
+    if exit_angle is None:
+      return
+    # Counterclockwise from the bottom. raylib counts clockwise from the right.
+    rl.draw_ring(rl.Vector2(x, y), radius - half, radius + half, 90 - exit_angle, 90, 48, color)
+    side = np.array((-out[1], out[0]))
+    center = np.array((x, y))
+    tip = center + reach * out
+    for a, b in ((center + radius * out, tip), (tip, tip - 7 * out + 7 * side), (tip, tip - 7 * out - 7 * side)):
+      rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), 2 * half, color)
+      for end in (a, b):
+        rl.draw_circle_v(rl.Vector2(*end), half, color)
 
   @staticmethod
   def _draw_arrow(x: float, y: float, shape: list[tuple[float, float]], color: rl.Color):

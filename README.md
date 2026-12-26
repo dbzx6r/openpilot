@@ -79,7 +79,7 @@ Navigation gives directions only. It never steers or changes lanes.
 | --- | --- | --- |
 | Navigate button | Starts a trip to home, work or any address from the left side of the driving screen, where the speedometer icon is. | wrxPilot |
 | Cruise icon | The speedometer icon turns green while EyeSight cruise is set. The navigate button replaces it when navigation is on. | wrxPilot |
-| Arrival and turn bubble | Shows when you will arrive and grows as a turn gets close. "eta only" hides the turns. | wrxPilot |
+| Arrival and turn bubble | Shows when you will arrive and grows as a turn or roundabout gets close. "eta only" hides the turns. | wrxPilot |
 | Address search | Finds places with OpenStreetMap. A passenger can type while the car moves. A steering or attention warning closes it. | wrxPilot, with OpenStreetMap data |
 | Resume trip | Offers an unfinished trip for 30 seconds at the next start. | wrxPilot |
 | Routes and traffic | Plans the route. Needs comma prime and a connection. | comma |
