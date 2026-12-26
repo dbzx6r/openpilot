@@ -2,10 +2,12 @@ import numpy as np
 import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA
-from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
+from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
+
+CRUISE_GREEN = rl.Color(0, 235, 80, 255)
 
 
 class LongIndicator(Widget):
@@ -16,6 +18,7 @@ class LongIndicator(Widget):
     self._lit_filters = [FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps) for _ in self._icons]
     self._alpha_filter = FirstOrderFilter(np.zeros(2), 0.05, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
+    self._cruise_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._txt_speed_dial = self._texture('speed_dial', 56, 48)
     self._should_draw = self._has_lead = False
 
@@ -34,7 +37,10 @@ class LongIndicator(Widget):
     dial_alpha, icons_alpha = self._alpha_filter.update(np.array([not long, long]) * self._should_draw).tolist()
     disengaged = self._status.weight(UIStatus.DISENGAGED)
     dial_rect = rl.Rectangle(rect.x - 2, rect.y, rect.width, rect.height)
-    self._draw_centered(self._txt_speed_dial, dial_rect, 120, (0.9 - (0.9 - DIMMED_ICON_ALPHA) * disengaged) * dial_alpha)
+    # Green while the car's cruise control is set, whoever is steering
+    cruise = self._cruise_filter.update(ui_state.started and ui_state.received_since_started('carState') and ui_state.sm['carState'].cruiseState.enabled)
+    self._draw_centered(self._txt_speed_dial, dial_rect, 120, (0.9 - (0.9 - DIMMED_ICON_ALPHA) * disengaged * (1 - cruise)) * dial_alpha,
+                        lerp_color(rl.WHITE, CRUISE_GREEN, cruise))
 
     live = ui_state.started and ui_state.received_since_started('selfdriveState')
     personality = ui_state.sm['selfdriveState'].personality.raw if live else ui_state.personality_param
@@ -44,6 +50,6 @@ class LongIndicator(Widget):
       self._draw_centered(txt, rect, y, (0.35 + (lit_alpha - 0.35) * lit) * icons_alpha)
 
   @staticmethod
-  def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:
+  def _draw_centered(texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float, color: rl.Color = rl.WHITE) -> None:
     pos = rl.Vector2(rect.x + (rect.width - texture.width) / 2, rect.y + y - texture.height / 2)
-    rl.draw_texture_ex(texture, pos, 0.0, 1.0, rl.Color(255, 255, 255, round(255 * alpha)))
+    rl.draw_texture_ex(texture, pos, 0.0, 1.0, rl.Color(color.r, color.g, color.b, round(255 * alpha)))

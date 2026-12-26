@@ -9,13 +9,13 @@ repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
 Every source build includes MADS, whether it comes from the launcher, the
 updater or `scons`. There is no build switch and no setting local to the
-checkout. The application version ends in `-C11-DEBUG-WRX-MADS`. A Panda
+checkout. The application version ends in `-C12-DEBUG-WRX-MADS`. A Panda
 image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
 stock ACC steering. The body application and bootstubs are unchanged. The
 Panda application reserves two TX slots and sets up the timer even when
 the switch is off.
 
-The host offers MADS only with matching C11 firmware. With any older label it
+The host offers MADS only with matching C12 firmware. With any older label it
 keeps the stock ACC steering. C2 to C5 allowed steering for a limited time
 in parts of a shift. C6 replaced those timers with the rule under
 "Rolling forward counts as Drive". C7 also counted slowing below 3 mph as a
@@ -194,7 +194,7 @@ wheel at all times. The checked items below cover software tests.
 - [ ] Validate steering through shifts and neutral, measured steering response and withdrawal in the WRX.
 - [x] Exercise the 0.3 m/s floor offline, including the first start of a
   session from rest and a rollback with a late direction report.
-- [x] Exercise the older qualified restart offline. The C11 application does
+- [x] Exercise the older qualified restart offline. The C12 application does
   not compile this history. It remains in the replay and legacy profiles.
   The device interface and both Panda safety copies now track restart
   history independently. The host observes an emitted steering request.
@@ -276,7 +276,7 @@ The speed limits and the direction check are engineering choices, not comma
 or Subaru requirements. On the 2026 the direction signal is unconfirmed.
 
 Run `python -m openpilot.tools.wrx.check_shift` in the native test
-environment. It uses the same `WrxDriveInterface` as card on the C11 build.
+environment. It uses the same `WrxDriveInterface` as card on the C12 build.
 
 ### Compare manual shifts offline
 
@@ -336,7 +336,9 @@ MADS falls back to SILENT on either marked profile. Stock WRX discovery keeps pa
 
 The validation target reserves two dedicated transmit buffers, one per
 steering source. It removes two elements from the receive FIFO to fit in
-the same message RAM. A valid active EyeSight 0x124 takes priority, including
+the same message RAM. With the car's LKAS setting on, EyeSight's active 0x124 is
+dropped, because openpilot owns the steering (C12). Otherwise a valid active
+EyeSight 0x124 takes priority, including
 its first inactive release. Host angles use the current inactive camera
 counter and a recomputed checksum. Both safety copies check the resulting
 payload. At most one host submission can use that camera interval. Steering

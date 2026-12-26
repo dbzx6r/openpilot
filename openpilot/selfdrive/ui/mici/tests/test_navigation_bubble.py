@@ -1,8 +1,10 @@
 import datetime
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import ARROWS, format_arrival, format_duration, maneuver_arrow, turn_is_near
+from openpilot.selfdrive.ui.mici.onroad import navigation_bubble
+from openpilot.selfdrive.ui.mici.onroad.navigation_bubble import ARROWS, NavigationBubble, format_arrival, format_duration, maneuver_arrow, turn_is_near
 
 
 def instruction(distance, modifier="right", kind="turn"):
@@ -39,6 +41,14 @@ class TestNavigationBubble(unittest.TestCase):
       self.assertGreaterEqual(len(points), 2)
       if "left" in modifier:
         self.assertEqual(points, [(-x, y) for x, y in ARROWS[modifier.replace("left", "right")]])
+
+  def test_bubble_only_takes_touches_during_a_trip(self):
+    bubble = SimpleNamespace(_rect=navigation_bubble.rl.Rectangle(200, 12, 198, 54), _resume=SimpleNamespace(offer=None), _routing=False)
+    bubble._wanted_content = lambda: NavigationBubble._wanted_content(bubble)
+    for destination, offer, width in ((False, None, 0), (True, None, 226), (False, {"name": "x"}, 226)):
+      bubble._resume.offer = offer
+      with patch.object(navigation_bubble, "ui_state", SimpleNamespace(nav_destination_set=destination, nav_eta_only=False)):
+        self.assertEqual(NavigationBubble._hit_rect.fget(bubble).width, width)
 
 
 if __name__ == "__main__":

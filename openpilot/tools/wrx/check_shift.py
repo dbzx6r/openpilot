@@ -648,6 +648,25 @@ class TestCameraTiming(DriveHarness):
     log = self.run_slots(1)
     self.assertEqual([active for _, active, _ in log], [True] + [False] * (len(log) - 1))
 
+  def test_steering_is_not_shown_while_cruise_steering_is_refused(self):
+    # Recorded on route 41: Panda refused the withdrawals too, for up to 75 seconds.
+    # Without ACC, refusals are routine while parking with the wheel turned far.
+    for acc in (True, False):
+      with self.subTest(acc=acc):
+        self.engage()
+        self.use_slots(5_000, 20_000)
+        self.run_slots(6, acc=acc)
+        self.assertEqual(self.ci.CS.out.cruiseState.enabled, acc)
+        submit = self.slots.submit
+        self.slots.submit = lambda now, frame, _, submit=submit: submit(now, frame, lambda _: False)
+        self.run_slots(6, acc=acc)
+        self.assertFalse(self.ci.CS.out.steerFaultTemporary)
+        self.run_slots(24, acc=acc)
+        self.assertEqual(self.ci.CS.out.steerFaultTemporary, acc)
+        self.slots.submit = submit
+        self.run_slots(3, acc=acc)
+        self.assertFalse(self.ci.CS.out.steerFaultTemporary)
+
   def test_missed_slot_cannot_hide_an_override(self):
     self.engage()
     self.use_slots(5_000, 20_000)
