@@ -86,6 +86,14 @@ Navigation gives directions only. It never steers or changes lanes.
 
 Everything else, including the driving model, lane changes and driver monitoring, comes from [comma's openpilot](https://github.com/commaai/openpilot).
 
+### Bug fixes to official openpilot
+
+Bugs we found in comma's own code and fixed here. Our own features are not listed.
+
+| Bug in official openpilot | Fix here |
+|---|---|
+| At a roundabout, navigation points the way you enter, not the way you leave. That is usually a right turn. | Uses your exit. The turn bubble draws a roundabout with your way through it, or a plain roundabout when the exit is unknown. Not driven yet. |
+
 ### What has been tested
 
 The software checks pass. On the road:
