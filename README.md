@@ -24,10 +24,29 @@ wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on stee
 | LKAS off for plain cruise | With MADS on in the menu, switching the car's LKAS off also stops openpilot while EyeSight cruise is set. Cruise carries on without steering. | wrxPilot |
 | No EyeSight nudge | With the car's LKAS on, hides EyeSight's keep-hands-on-wheel warning and its beep. openpilot's own driver monitoring stays on. | openpilot's filter, extended by wrxPilot |
 | Brief touch hold | A light touch shorter than 0.1 seconds does not drop steering. | wrxPilot |
-| Gentle start | Steering picks up from where the wheel is, without a jerk. | wrxPilot |
+| Gentle start | MADS picks up from where the wheel is and turns it slowly at first. See the comparison below. | wrxPilot |
 | Cruise reminder | Tells you to cancel cruise yourself when steering is off but EyeSight cruise is still on. | wrxPilot |
 | Pause when signaling | Releases the wheel while one turn signal is on below 10, 15 or 20 mph. Hazard lights do not count. | sunnypilot, adapted |
 | Road edge check | Blocks an assisted lane change when the camera sees a road edge instead of a lane. | sunnypilot, adapted |
+
+### How the steering differs from stock openpilot
+
+"Stock" here means comma's openpilot with only the WRX port added, which is our [`stock`](https://github.com/dbzx6r/openpilot/tree/stock) branch. comma's own release does not steer this car yet.
+
+**The same as stock:** the driving model, the steering calculation, the low speed smoothing and the steering limits enforced by the Panda (190° of wheel angle, plus comma's limits on cornering force and how fast it builds). Our tuning can only ask for less than those limits allow.
+
+| | Stock | wrxPilot |
+| --- | --- | --- |
+| When it steers | With EyeSight cruise set | Also without cruise, if MADS is on |
+| Start with cruise | Straight to the normal limits | Same as stock |
+| **Start with MADS (tuned)** | No MADS | The first commands move at most 5° per second and speed up from there. If the wheel is within 12° of straight, it stays at 15° per second or less for the first 0.6 seconds, unless the wheel is already turning faster. |
+| After you turn the wheel | Keeps asking to steer while you turn the wheel | MADS lets go, then waits until you have eased off for 0.15 seconds. With cruise set, same as stock. |
+| Turn signal at low speed | Keeps steering | Can let go of the wheel, if you turn that on |
+| Assisted lane change | You nudge the wheel | Same, but a road edge can block it, if you turn that on |
+| Command timing | Fixed | Moves by 0.01 seconds when needed to stay clear of the EyeSight camera's own messages |
+| EyeSight's own lane centering | Always blocked | Blocked while the car's LKAS is on |
+
+The tuned values are engineering choices based on recordings from one 2024 WRX, not limits published by comma or Subaru.
 
 ### Driving screen and alerts
 
@@ -106,7 +125,8 @@ The software checks pass. On the road:
 - **MADS** steers from about 0.7 mph (0.3 m/s), the same as sunnypilot, while all four wheels report rolling forward. Steering below 3 mph has only been driven for a few seconds.
 - **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
 - After you switch LKAS off, openpilot does not steer with EyeSight cruise either, even if you set cruise again. Switch LKAS on to get it back. With cruise set this needs 20 mph and a forward gear, the same as setting cruise. If LKAS was already off when you started the car, openpilot steers with cruise as usual, until you use the button.
-- The LKAS button was driven once, with an earlier rule where any press ended MADS. The current rule, using the button with EyeSight cruise set, and the nudge filter have only been tested on recordings.
+- The current LKAS button rule, EyeSight cruise with LKAS on, and the nudge filter have been driven once. Switching LKAS off while cruise is set has only been tested on recordings.
+- The newest gentle start tuning has only been tested on recordings.
 - MADS waits while you turn the wheel, also right after you switch it on. Ease off and it steers shortly after. It does not need lane lines to start.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.

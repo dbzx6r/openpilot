@@ -647,8 +647,25 @@ the first five steering commands. The allowed step then grows by 0.05°
 for each command until the usual limits apply. The first command starts
 from the measured wheel angle. While the wheel is still turning, for example
 after the driver lets go in a corner, the command may follow it at any speed
-the usual limits allow. ACC steering keeps the stock start. The Panda limits are unchanged. The step sizes are engineering choices
-based on 46 recorded starts on one 2024 WRX. They have been checked in
+the usual limits allow.
+
+That growth had no ceiling. At 21 mph on unmarked road it reached 30°/s after
+0.3 s and moved the wheel 9° within a second (route 43, 9:20). A start with the
+wheel within 12° of center is now held to 0.3° per command (15°/s) up to command
+30 (0.6 s). After that the step grows by 0.05° per command again. A start with the wheel
+already turned further than that is not held back, so the car does not run wide
+in a corner.
+
+The values come from replaying 96 recorded starts with a simple model in which
+the wheel follows its command 80 ms late. Above 9 mph, starts that passed 20°/s in the
+first 0.6 s fell from 34 to 9 of 85. The cost is a slower turn-in. If nothing
+corrected it, the car would be 0.09 m off the old path after 2 s in 9 of 10
+starts, and 0.47 m in the worst one. In a drive replay the wheel moves as recorded,
+so it can pass the slower command and the command then follows it. Whether the
+wheel itself turns more gently has to be confirmed on the road.
+
+ACC steering keeps the stock start. The Panda limits are unchanged. The step sizes are engineering choices
+based on recordings from one 2024 WRX. The ceiling has been checked in
 software only.
 
 ## Driver override in the PC test

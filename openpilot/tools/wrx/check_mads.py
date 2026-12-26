@@ -260,6 +260,28 @@ class TestWrxMads(WrxMadsHarness):
           self.assertTrue(all(0.05 < step < 0.111 for step in steps[:5]), steps)
           self.assertTrue(0.1 < steps[5] < 0.161 and steps[5] < steps[6] < 0.211, steps)
 
+  def test_start_near_center_is_held_gentle(self):
+    # The ramp kept growing and threw the wheel at 21 mph (route 43, 9:20).
+    slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 34)}
+    for sign in (1, -1):
+      for wheel in (0.0, 11.0, 13.0):
+        with self.subTest(sign=sign, wheel=wheel):
+          self.wheel = lambda tick, angle=sign * wheel: angle
+          self.target = sign * (wheel + 1)
+          self.engage(1)
+          self.assertFalse(any(self.cycle(True, brake=True, extra=slow)))
+          self.target = sign * (wheel + 60)
+          for _ in range(20):
+            self.assertTrue(all(self.cycle(True, extra=slow)))
+          steps = [sign * step for step in self.first_steps()]
+          self.assertGreater(len(steps), 40)
+          held = max(steps[:30])
+          if wheel < 12:
+            self.assertLess(held, 0.32, steps)
+            self.assertGreater(max(steps[30:]), 0.4, steps)  # it lets go again
+          else:
+            self.assertGreater(held, 0.6, steps)
+
   def test_start_follows_a_turning_wheel(self):
     # The wheel can still be unwinding when the driver lets go (route 21, 18:11:56).
     slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 36)}
