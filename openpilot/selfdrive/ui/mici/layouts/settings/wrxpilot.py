@@ -1,3 +1,6 @@
+import raylib_nb as rl
+
+from openpilot.selfdrive.modeld.model_list import DEFAULT_NAME, MODELS, DrivingModel, chosen_model, is_built
 from openpilot.selfdrive.navigation.address_search import ATTRIBUTION
 from openpilot.selfdrive.ui.mici.layouts.navigation import save_place
 from openpilot.selfdrive.ui.mici.scenery.wrx import PAINTS
@@ -113,6 +116,84 @@ class HomeScreenLayoutMici(NavScroller):
       widget.refresh()
 
 
+class ModelButton(BigButton):
+  """One driving model. A tap picks it. The first time, it is downloaded and built while the car is parked."""
+
+  def __init__(self, model: DrivingModel | None):
+    if model is None:
+      super().__init__(DEFAULT_NAME.lower(), "", description="comma's model. It comes with wrxPilot and is always ready.")
+    else:
+      super().__init__(model.name.lower(), "", description=f"{model.about} By {model.by}, {model.date}.\n" +
+                       f"The first time, it downloads {model.size // 1_000_000} MB and takes about 6 minutes to build, with the car off.\n" +
+                       "Every model reads the road differently. Keep your hands on the wheel and be ready to take over.")
+    self._model = model
+    self.set_click_callback(self._pick)
+    self.set_enabled(lambda: ui_state.is_offroad())
+    self._built = False
+    self._checked_built = 0.0
+    self.refresh()
+
+  def _pick(self):
+    params = ui_state.params
+    params.remove("DrivingModelStatus")
+    if self._model is None:
+      params.remove("DrivingModel")
+      params.remove("DrivingModelTask")
+    elif self._ready(True):
+      params.put("DrivingModel", self._model.key, block=True)
+      params.remove("DrivingModelTask")
+    else:
+      params.put("DrivingModelTask", self._model.key, block=True)
+    self.refresh()
+
+  def _ready(self, now: bool = False) -> bool:
+    if self._model is not None and (now or rl.get_time() - self._checked_built > 2):
+      self._built = is_built(self._model)
+      self._checked_built = rl.get_time()
+    return self._built
+
+  def refresh(self):
+    params = ui_state.params
+    chosen = chosen_model(params)
+    status = params.get("DrivingModelStatus") or {}
+    mine = self._model is not None and status.get("key") == self._model.key
+    if self._model is chosen:
+      text = "in use"
+    elif self._model is None:
+      text = "ready"
+    elif self._model.key == params.get("DrivingModelTask") and ui_state.started:
+      text = "waiting for the\ncar to be off"  # the build stops for a drive and starts over after it
+    elif mine and status.get("state") in ("downloading", "building"):
+      text = f"{status['state']} {status.get('percent', 0)}%"
+    elif self._model.key == params.get("DrivingModelTask"):
+      text = "starting"
+    elif mine and status.get("state") == "failed":
+      text = status.get("text", "failed")
+    else:
+      text = "ready" if self._ready() else "tap to download"
+    if text != self.value:
+      self.set_value(text)
+
+  def _update_state(self):
+    super()._update_state()
+    self.refresh()
+
+
+class DrivingModelLayoutMici(NavScroller):
+  """Pick the model that reads the road."""
+
+  def __init__(self):
+    super().__init__()
+    note = GreyBigButton("good to know", "a new model starts\nat your next drive", gui_app.texture("icons_mici/setup/green_info.png", 64, 64))
+    self._models = [ModelButton(None), *(ModelButton(model) for model in MODELS.values())]
+    self._scroller.add_widgets([note, *self._models])
+
+  def show_event(self):
+    super().show_event()
+    for widget in self._models:
+      widget.refresh()
+
+
 class WrxPilotLayoutMici(NavScroller):
   """Features made for this fork."""
 
@@ -128,13 +209,19 @@ class WrxPilotLayoutMici(NavScroller):
     drive_card = BigParamControl("after-drive card", "WrxDriveCard",
                                  description="A smoothness score and your route as a line of light, after you park.\n" +
                                              "It covers the whole drive, whoever steered. No map or location is saved with it.")
+    self._driving_model = DrivingModelLayoutMici()
+    self._model = BigButton("driving model", "", description="Try another model for reading the road, like sunnypilot's Chronos.\n" +
+                                                             "If a model fails, wrxPilot goes back to comma's by itself.")
+    self._model.set_click_callback(lambda: gui_app.push_widget(self._driving_model))
     self._screens = (drive_card, TimeZoneButton())
     self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle())
     for option in self._options:
       option.set_enabled(lambda: self._navigation._checked)
-    self._scroller.add_widgets([home, *self._screens, self._navigation, *self._options])
+    self._scroller.add_widgets([self._model, home, *self._screens, self._navigation, *self._options])
 
   def show_event(self):
     super().show_event()
+    chosen = chosen_model(ui_state.params)
+    self._model.set_value((chosen.name if chosen else DEFAULT_NAME).lower())
     for widget in (*self._screens, self._navigation, *self._options):
       widget.refresh()

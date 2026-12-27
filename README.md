@@ -61,6 +61,25 @@ The tuned values are engineering choices based on recordings from one 2024 WRX, 
 | Lead car alert | Chimes when you are stopped and the car ahead drives away. | sunnypilot, adapted |
 | Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. | sunnypilot, adapted |
 
+### Driving model
+
+**wrxPilot > driving model** lets you pick the model that reads the road. comma's own model stays the default.
+
+| Model | Made by | Time per frame on a comma four |
+| --- | --- | --- |
+| Crumbly Cheddar (default) | comma, December 2026 | 31 ms |
+| Chronos 1.1 | sunnypilot, December 2026 | 39 ms |
+| Sharp Cheddar | comma, November 2026 | 31 ms |
+
+- Tap a model while parked. The comma downloads the original model file, checks it against a checksum stored in this repository, and builds it with openpilot's own tools. That takes 3 to 5 minutes and about 200 MB. It is used from your next drive.
+- The list is fixed in the code, so nothing online can change what runs in the car.
+- The comma goes back to comma's model by itself if the picked model is not built, does not load, crashes, gives a bad answer or takes longer than 45 ms. If that happens during a drive, the model pauses for about half a second and openpilot may show a warning.
+- After a software update that changes the build tools, the picked model is built again the next time you park. Until then comma's model drives.
+- **Chronos uses almost all of the comma four's graphics time.** In a 4 minute test while parked no frame was missed, but driver monitoring ran much slower than usual. A hot day may be enough to trigger the fallback above.
+- On this car a model only changes steering. EyeSight controls the speed. The first Chronos is not listed because it steers exactly like Chronos 1.1.
+- Replayed on 10 recorded clips that were steered by hand (27 to 89 mph), all three asked for nearly the same steering as the driver. Chronos 1.1 was the steadiest on straight road, but asked for about 15% less steering than the driver in curves. Crumbly Cheddar was the closest in curves. A replay cannot show how the car answers, so this is not a road test.
+- The idea comes from sunnypilot's model selector. This one is written for this fork and does not use sunnypilot's second model runner.
+
 ### Your WRX on screen
 
 These are options in the **wrxPilot** menu. They are visual only and nothing is drawn while the screen is off.
@@ -102,6 +121,7 @@ The software checks pass. On the road:
 
 - **Driven on a 2024 WRX:** MADS, steering through shifts, low speed hold and restart.
 - **Driven briefly, results not reviewed yet:** the newest steering timing fix.
+- **Not driven at all:** every driving model except the default. They were built and timed on a parked comma four and replayed on recorded drives.
 - **Not confirmed on the road yet:** navigation, the new home screen and after-drive card, and every setting in the sunnypilot menu except MADS.
 - **Never tested on a 2026.**
 
@@ -161,7 +181,7 @@ The software checks pass. On the road:
 ## Credits and license
 
 - [comma](https://github.com/commaai/openpilot/tree/8773a6b3f7a92479638e2e97829a10d067f61e27): openpilot v1.0 and AGNOS 20.8.
-- [sunnypilot](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208): MADS and the features marked above.
+- [sunnypilot](https://github.com/sunnypilot/sunnypilot/tree/5e47de5df2bbd8496a3307b6b43061a626716208): MADS and the features marked above. The Chronos driving models and the code that prepares their extra camera input are also sunnypilot's.
 - [TPNxl](https://github.com/TPNxl/openpilot): the original manual WRX work.
 - © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright): address data.
 

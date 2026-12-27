@@ -19,6 +19,7 @@ if TYPE_CHECKING:
   from tinygrad.runtime.ops_amd import AMDDevice
 import math
 import pickle
+from pathlib import Path
 import threading
 import time
 import numpy as np
@@ -45,6 +46,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.light_frame import get_light_warp_matrix
+from openpilot.selfdrive.modeld.model_list import give_up, model_for_drive
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -53,6 +56,8 @@ LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
+# A model from the menu has to leave time for driver monitoring in every 50 ms.
+CHOSEN_MODEL_MAX_TIME = 0.045
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -153,8 +158,9 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __init__(self, cam_w: int, cam_h: int, chestnut: bool):
-    jits = load_oob(modeld_pkl_path(chestnut), chestnut)
+  def __init__(self, cam_w: int, cam_h: int, chestnut: bool, chosen: Path | None = None):
+    # chosen is the folder of a model picked in the menu. Without one, comma's model runs.
+    jits = load_oob(modeld_pkl_path(chestnut) if chosen is None else chosen / 'driving_tinygrad.pkl', chestnut)
     self.model_device = jits['input_specs']['new_img'][2]
     self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
@@ -163,6 +169,8 @@ class ModelState:
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
+    self.chosen = chosen
+    self.light = 'light_img' in self.input_shapes
 
     stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
     self.frame_copy_size = stride * (y_height + uv_height)
@@ -170,6 +178,11 @@ class ModelState:
     with open(MODELS_DIR / f'{"big_" if chestnut else ""}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
       self.run_warp = pickle.load(f)['run']
     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
+    if self.light:
+      assert chosen is not None
+      with open(chosen / f'light_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
+        self.run_light_warp = pickle.load(f)['run']
+      self.run_light_warp.captured._linear = lower_and_compile(self.run_light_warp.captured._linear)
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
@@ -181,7 +194,9 @@ class ModelState:
     self.input_queues = {name: Tensor(np.zeros(shape, dtype=dtype), device=self.model_device).realize()
                          for name, (shape, dtype) in self.input_shapes.items() if name in self.state_pairs}
     shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
-                                   if name not in self.state_pairs and name != 'new_img'}
+                                   if name not in self.state_pairs and name not in ('new_img', 'light_img')}
+    if self.light:
+      shapes['light_tfm'] = (3, 3)
     npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
     self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
     self.input_host = Tensor(self.packed_input, device='NPY')
@@ -197,6 +212,9 @@ class ModelState:
     self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
     self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
                         'M_inv': self.input_queues.pop('tfm')}
+    if self.light:
+      self.light_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape[1:], dtypes.uint8, npy_size),
+                           'M_inv': self.input_queues.pop('light_tfm')}
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
@@ -206,6 +224,8 @@ class ModelState:
     for i, key in enumerate(self.vision_input_names):
       np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
+    if self.light:
+      self.npy['light_tfm'][:] = transforms['light']
 
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
@@ -216,13 +236,15 @@ class ModelState:
 
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+    if self.light:
+      self.input_queues['light_img'] = self.run_light_warp(**self.light_inputs).reshape(self.input_shapes['light_img'][0])
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
       after_enqueue()
     model_output = self.copy_outputs().numpy()[0]
-    if self.chestnut and not np.all(np.isfinite(model_output)):
+    if (self.chestnut or self.chosen is not None) and not np.all(np.isfinite(model_output)):
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
@@ -236,7 +258,7 @@ class ModelState:
     dummy_frames = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
     eye = np.eye(3, dtype=np.float32)
     dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
-    self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
+    self.run(dummy_frames, dict.fromkeys((*self.vision_input_names, 'light'), eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
     self.packed_input[:] = 0
     for key in self.state_pairs:
       self.input_queues[key].assign(0).realize()
@@ -244,6 +266,15 @@ class ModelState:
 
 
 def main(demo=False):
+  try:
+    run_modeld(demo)
+  except KeyboardInterrupt:
+    # The manager ended the drive. After a crash this stays set, and the next drive uses comma's model.
+    Params().remove("DrivingModelStarted")
+    raise
+
+
+def run_modeld(demo: bool):
   cloudlog.warning("modeld init")
 
   # a cable is a chestnut on its way, unless a USB host is on it
@@ -308,6 +339,17 @@ def main(demo=False):
     else:
       params.put_bool("ChestnutActive", model is not None)
 
+  picked = model_for_drive(params) if model is None and not CHESTNUT else None
+  if picked is not None:
+    try:
+      model = ModelState(cam_w, cam_h, False, picked.folder)
+      model.warmup()
+      cloudlog.warning(f"driving model {picked.key} loaded")
+    except Exception:
+      cloudlog.exception("chosen driving model failed to load")
+      give_up(params, picked, "did not load")
+      model = None
+
   small_model = ModelState(cam_w, cam_h, False) if model is None or CHESTNUT else None
   if model is None:
     model = small_model
@@ -331,10 +373,12 @@ def main(demo=False):
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
   frame_id = 0
   last_vipc_frame_id = 0
+  model_time_filter = FirstOrderFilter(0., 5., 1. / ModelConstants.MODEL_RUN_FREQ)
   run_count = 0
 
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
   model_transform_extra = np.zeros((3, 3), dtype=np.float32)
+  model_transform_light = np.zeros((3, 3), dtype=np.float32)
   extrinsics_calibration_seen = False
   buf_main, buf_extra = None, None
   meta_main = FrameMeta()
@@ -404,6 +448,7 @@ def main(demo=False):
       has_wide_camera = use_extra_client or main_wide_camera
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
+      model_transform_light = get_light_warp_matrix(device_from_calib_euler, main_intrinsics)
       extrinsics_calibration_seen = True
 
     traffic_convention = np.zeros(2)
@@ -425,6 +470,7 @@ def main(demo=False):
 
     bufs = {name: buf_extra if 'big' in name else buf_main for name in model.vision_input_names}
     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
+    transforms['light'] = model_transform_light
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
     lat_action_t = lat_delay + frame_delay + action_delay
@@ -440,7 +486,16 @@ def main(demo=False):
       send_chestnut = (chestnut_state is not None and
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
+      if model.chosen is not None and model_time_filter.update(time.perf_counter() - mt1) > CHOSEN_MODEL_MAX_TIME:
+        raise RuntimeError(f"chosen driving model too slow: {model_time_filter.x:.3f} s")
     except Exception:
+      if picked is not None and model.chosen is not None:
+        # Loading comma's model takes about half a second (measured on a comma four).
+        cloudlog.exception("chosen driving model failed")
+        give_up(params, picked, "too slow or stopped during a drive")
+        model = ModelState(cam_w, cam_h, False)
+        run_count = 0
+        continue
       if not model.chestnut:
         raise
       # fallback to small model

@@ -675,6 +675,31 @@ affected starts reaches the first 10° about 0.1 s sooner. The biggest gap falls
 ACC steering keeps the stock start. The Panda limits are unchanged. The step sizes are engineering choices
 based on recordings from one 2024 WRX.
 
+## Driving model
+
+`selfdrive/modeld/model_list.py` holds the models that can be picked, each with the sha256 of its
+original ONNX file. `model_builder.py` runs only while the car is off. It downloads the file, checks
+it, and builds it into `/data/wrx_models/<key>/` with `tinygrad_repo/examples/openpilot/compile_onnx.py`
+and the same flags as comma's model. The build is rejected if the model needs more than 44 ms per
+frame. `built.json` is written last and records the checksum and the tinygrad commit, so an update
+that changes tinygrad makes the model build again.
+
+`modeld` loads the picked model at the start of a drive and falls back to comma's model if it is
+not built, does not load, did not stop normally last time, returns a value that is not finite, or
+takes longer than 45 ms (5 second average). The Chronos models get a second, zoomed in crop of the
+road camera (`light_frame.py`, from sunnypilot).
+
+Run the checks with:
+
+```sh
+python -m unittest openpilot.selfdrive.modeld.tests.test_model_list
+```
+
+Measured on a parked comma four, with the driver monitoring model running and frames sent at the
+recorded camera timing: Crumbly Cheddar 30.7 ms, Sharp Cheddar 30.8 ms, Chronos 1.1 38.5 ms. With
+Chronos 1.1 no frame was missed in 4 minutes, but the driver monitoring model's median time rose
+from 14 ms to 49 ms.
+
 ## Driver override in the PC test
 
 The WRX uses the stock `steeringPressed` threshold (absolute sensor torque
