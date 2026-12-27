@@ -4,6 +4,8 @@ openpilot for the 6-speed manual Subaru WRX, on the comma four.
 
 wrxPilot starts from comma's openpilot v1.0. It adds sunnypilot's always-on steering (MADS), a set of sunnypilot features, and navigation made for this fork. The car's EyeSight system still controls speed.
 
+**Want the stock experience?** Use the [`stock`](https://github.com/dbzx6r/openpilot/tree/stock) branch. It is comma's openpilot with only the WRX port added: it steers while EyeSight cruise is set, with no MADS and no extra menus or features. Install it from `installer.comma.ai/dbzx6r/stock`. It passes the software checks on recorded drives but has not been driven yet.
+
 > [!WARNING]
 > This is experimental software. Keep your hands on the wheel, watch the road and be ready to take over. It is not affiliated with comma, sunnypilot or Subaru.
 
@@ -127,6 +129,7 @@ The software checks pass. On the road:
 | `wrx-mads-dev` | Newest changes. Passes the software checks but may not have been driven. |
 | `wrx-mads` | Staging. Currently older than both, with MADS but without the menus and navigation. |
 | `master` | Release. Everything listed above. See Limits for what has not been driven yet. |
+| `stock` | comma's openpilot from December 9, 2026 plus the WRX port, and nothing else. No MADS, so skip steps 2 to 5. Not driven yet. |
 
 ## Limits
 
