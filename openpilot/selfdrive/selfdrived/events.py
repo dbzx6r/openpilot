@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import WRX_CARS
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
@@ -351,6 +352,13 @@ def low_memory_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaste
 
 def modeld_lagging_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   return NormalPermanentAlert("Driving Model Lagging", f"{sm['modelV2'].frameDropPerc:.1f}% frames dropped")
+
+
+def acc_faulted_alert(alert: Alert, wrx_alert: Alert) -> AlertCallbackType:
+  """EyeSight also reports a fault when it cannot see. A restart does not clear that, and it can end during the drive."""
+  def func(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+    return wrx_alert if CP.carFingerprint in WRX_CARS else alert
+  return func
 
 
 def wrong_car_mode_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -953,9 +961,10 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.accFaulted: {
-    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Cruise Fault: Restart the Car"),
-    ET.PERMANENT: NormalPermanentAlert("Cruise Fault: Restart the car to engage"),
-    ET.NO_ENTRY: NoEntryAlert("Cruise Fault: Restart the Car"),
+    ET.IMMEDIATE_DISABLE: acc_faulted_alert(ImmediateDisableAlert("Cruise Fault: Restart the Car"), ImmediateDisableAlert("EyeSight Turned Off")),
+    ET.PERMANENT: acc_faulted_alert(NormalPermanentAlert("Cruise Fault: Restart the car to engage"),
+                                    NormalPermanentAlert("EyeSight Is Off", "It may come back by itself")),
+    ET.NO_ENTRY: acc_faulted_alert(NoEntryAlert("Cruise Fault: Restart the Car"), NoEntryAlert("EyeSight Is Off")),
   },
 
   EventName.espActive: {

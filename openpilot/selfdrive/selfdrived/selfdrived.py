@@ -49,6 +49,7 @@ SafetyModel = car.CarParams.SafetyModel
 AlertLevel = log.DriverMonitoringState.AlertLevel
 MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 
+WRX_CRUISE_DROP_TIME = 0.2  # seconds
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 LANE_CHANGE_EVENTS = (EventName.preLaneChangeLeft, EventName.preLaneChangeRight, EventName.laneChangeBlocked,
                       EventName.laneChangeRoadEdge, EventName.laneChange)
@@ -143,6 +144,7 @@ class SelfdriveD:
     self.dm_uncertain_alerted = False
     self.stop_alerts = StopAlerts()
     self.state_machine = StateMachine()
+    self.wrx_cruise_only_frames = 0
     self.mads = ModularAssistiveDrivingSystem(self) if wrx_mads else None
     self.mads_car_state_valid = False
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -626,7 +628,10 @@ class SelfdriveD:
       # Evaluate after the transition, including denied engagements and shifts.
       # Never claim EyeSight has canceled while it still reports active.
       # Switching LKAS off asks for cruise without steering, so nothing is wrong.
-      if self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and not self.enabled and not CS.wrxLkasReleased:
+      # When the clutch cancels cruise, EyeSight reports it about 0.05 s later.
+      cruise_only = self.CP.carFingerprint in WRX_CARS and CS.cruiseState.enabled and not self.enabled and not CS.wrxLkasReleased
+      self.wrx_cruise_only_frames = self.wrx_cruise_only_frames + 1 if cruise_only else 0
+      if self.wrx_cruise_only_frames * DT_CTRL > WRX_CRUISE_DROP_TIME:
         self.events.add(EventName.wrxCruiseActive)
     if self.mads is not None:
       self.mads.update(CS, self.mads_car_state_valid)

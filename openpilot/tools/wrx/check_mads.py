@@ -282,6 +282,24 @@ class TestWrxMads(WrxMadsHarness):
           else:
             self.assertGreater(held, 0.6, steps)
 
+  def test_slow_start_in_a_turn_builds_up_faster(self):
+    # At 17 mph the wheel fell 43 deg behind and the driver finished the turn (route 49, 9:00).
+    for kph, gain in ((36, 0.1), (45, 0.05)):
+      speed = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), kph)}
+      for sign in (1, -1):
+        with self.subTest(kph=kph, sign=sign):
+          self.wheel = lambda tick, angle=sign * 13.0: angle
+          self.target = sign * 14.0
+          self.engage(1)
+          self.assertFalse(any(self.cycle(True, brake=True, extra=speed)))
+          self.target = -sign * 60.0
+          for _ in range(3):
+            self.assertTrue(all(self.cycle(True, extra=speed)))
+          steps = [-sign * step for step in self.first_steps()][:12]
+          self.assertTrue(all(step < 0.111 for step in steps[:5]), steps)
+          for i, step in enumerate(steps[5:], 1):
+            self.assertAlmostEqual(step, 0.1 + gain * i, delta=0.02, msg=f"{steps}")
+
   def test_start_follows_a_turning_wheel(self):
     # The wheel can still be unwinding when the driver lets go (route 21, 18:11:56).
     slow = {"Wheel_Speeds": dict.fromkeys(("FL", "FR", "RL", "RR"), 36)}

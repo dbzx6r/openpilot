@@ -38,7 +38,14 @@ class TestCarInterfaces(OpenpilotTestCase):
         sd.events = Events()
         cs.cruiseState.enabled = cruise
         sd.state_machine.update.return_value = (enabled, enabled)
-        SelfdriveD.step(sd)
+        # Cruise the clutch just canceled is not worth a warning. Cruise that stays on is.
+        sd.wrx_cruise_only_frames = 0
+        for _ in range(20):
+          SelfdriveD.step(sd)
+        self.assertNotIn(EventName.wrxCruiseActive, sd.events.names)
+        for _ in range(2):
+          sd.events = Events()
+          SelfdriveD.step(sd)
         warning = platform != SUBARU.SUBARU_FORESTER_2022 and cruise and not enabled
         self.assertEqual(EventName.wrxCruiseActive in sd.events.names, warning)
         if warning:
@@ -51,6 +58,16 @@ class TestCarInterfaces(OpenpilotTestCase):
           SelfdriveD.step(sd)
           self.assertNotIn(EventName.wrxCruiseActive, sd.events.names)
           cs.wrxLkasReleased = False
+
+  def test_eyesight_fault_text(self):
+    from openpilot.selfdrive.selfdrived.events import EVENTS
+    for platform in (SUBARU.SUBARU_WRX_2024, SUBARU.SUBARU_WRX_2026, SUBARU.SUBARU_FORESTER_2022):
+      cp = car.CarParams.new_message(carFingerprint=platform)
+      for alert in EVENTS[EventName.accFaulted].values():
+        shown = alert(cp, car.CarState.new_message(), None, False, 0, None)
+        text = f"{shown.alert_text_1} {shown.alert_text_2}"
+        self.assertEqual("Restart" in text, platform == SUBARU.SUBARU_FORESTER_2022)
+        self.assertEqual("EyeSight" in text, platform != SUBARU.SUBARU_FORESTER_2022)
 
   def test_SUBARU_WRX_2024_shift_events(self):
     cp = interfaces[SUBARU.SUBARU_WRX_2024].get_non_essential_params(SUBARU.SUBARU_WRX_2024)

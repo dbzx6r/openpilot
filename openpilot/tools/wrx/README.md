@@ -664,9 +664,16 @@ starts, and 0.47 m in the worst one. In a drive replay the wheel moves as record
 so it can pass the slower command and the command then follows it. Whether the
 wheel itself turns more gently has to be confirmed on the road.
 
+It was confirmed on routes 45 to 56. In 23 starts near center the command peaked
+at 16°/s or less in the first 0.6 s. Three starts in a turn below 20 mph
+fell 18° to 43° behind the wanted angle after 0.5 s, and the driver finished two of
+them. Below 25 mph, a start beyond 12° now grows by 0.1° per command, up to
+1.2° (60°/s). The slower ramp still applies once it allows more. Replaying the 12
+affected starts reaches the first 10° about 0.1 s sooner. The biggest gap falls by up to
+6°. The usual limits and ACC steering are unchanged. This part has not been driven.
+
 ACC steering keeps the stock start. The Panda limits are unchanged. The step sizes are engineering choices
-based on recordings from one 2024 WRX. The ceiling has been checked in
-software only.
+based on recordings from one 2024 WRX.
 
 ## Driver override in the PC test
 
