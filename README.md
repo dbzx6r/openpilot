@@ -119,23 +119,23 @@ Bugs we found in comma's own code and fixed here. Our own features are not liste
 
 The software checks pass. On the road:
 
-- **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
+- **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, switching LKAS off while cruise is set, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
 - **Switched on during those drives:** lead car speed, blind spot display, pause when signaling, the wrxPilot home screen and the after-drive card.
 - **Used on the road, newest changes not driven yet:** navigation. The roundabout icon and the smaller bubble came after the last navigated drive.
 - **Installed but not driven yet:** the faster start in a slow turn, the "EyeSight Is Off" alerts, and every driving model except the default. The models were built and timed on a parked comma four and replayed on recorded drives.
-- **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check, resume trip and switching LKAS off while cruise is set.
+- **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check and resume trip.
 - **Driven for only a few seconds:** steering below 3 mph.
-- **2026 WRX tS:** recognized and driven by another owner (TPNxl). The recordings behind the numbers above are all from one 2024.
+- **2026 WRX tS:** recognized and driven on [TPNxl's fork](https://github.com/TPNxl/openpilot), which is stock openpilot with the WRX port and is what this fork is partly built on. MADS and the other additions here have not been driven on a 2026. Everything else in this list is from one 2024.
 
 ## Supported cars
 
 | Car | Recognized | MADS | Driven |
 | --- | --- | --- | --- |
 | 2024 WRX 6MT | yes | yes | yes |
-| 2026 WRX tS 6MT | yes | yes | yes, by another owner |
+| 2026 WRX tS 6MT | yes | yes | yes, with EyeSight cruise on TPNxl's fork. MADS not yet |
 
 - The camera and ABS firmware must exactly match a known car. If the engine computer replies, it must match too. Other firmware and automatic cars stay in dashcam mode.
-- The 2026 tS has been recognized and driven. It uses the clutch, neutral, gear, direction and cruise signals recorded on a 2024, and we have not reviewed a 2026 recording ourselves. If a signal is missing or reads as an unknown value, MADS does not steer. On a first drive, park with the engine running and check that the gear and clutch are read correctly.
+- The 2026 tS has been recognized and driven with EyeSight cruise on TPNxl's fork. For MADS it uses the clutch, neutral, gear, direction and cruise signals recorded on a 2024, and we have not reviewed a 2026 recording ourselves. If a signal is missing or reads as an unknown value, MADS does not steer. On a first drive, park with the engine running and check that the gear and clutch are read correctly.
 - With MADS off, the 2026 keeps [TPNxl's original behavior](https://github.com/TPNxl/opendbc/commit/8177c7bd35e26954af35752d9642f1ef734124f6), which assumes a forward gear while EyeSight cruise is active.
 
 ## Install
@@ -158,7 +158,7 @@ The software checks pass. On the road:
 - **MADS** steers from about 0.7 mph (0.3 m/s), the same as sunnypilot, while all four wheels report rolling forward. Steering below 3 mph has only been driven for a few seconds.
 - **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
 - After you switch LKAS off, openpilot does not steer with EyeSight cruise either, even if you set cruise again. Switch LKAS on to get it back. With cruise set this needs 20 mph and a forward gear, the same as setting cruise. If LKAS was already off when you started the car, openpilot steers with cruise as usual, until you use the button.
-- The LKAS button rule, EyeSight cruise with LKAS on, and the nudge filter have been driven on many drives. Switching LKAS off while cruise is set has only been tested on recordings.
+- The LKAS button rule, EyeSight cruise with LKAS on, and the nudge filter have been driven on many drives. Switching LKAS off while cruise is set has been driven too, but that drive's recording has not been reviewed.
 - The gentle start with the wheel near straight has been driven. The faster build-up for starts in a turn has only been tested on recordings.
 - MADS waits while you turn the wheel, also right after you switch it on. Ease off and it steers shortly after. It does not need lane lines to start.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
