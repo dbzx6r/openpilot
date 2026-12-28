@@ -214,9 +214,10 @@ class WrxPilotLayoutMici(NavScroller):
     self._model = BigButton("driving model", "", description="Try another model for reading the road, like sunnypilot's Chronos.\n" +
                                                              "If a model fails, wrxPilot goes back to comma's by itself.")
     self._model.set_click_callback(lambda: gui_app.push_widget(self._driving_model))
-    hazards = BigParamControl("custom hazards", "WrxCustomHazards",
-                              description="While the hazards are on, the high beams flash each time the turn signals go dark.\n" +
-                                          "It works moving or stopped, and only with the hazards. High beams are never switched off.")
+    hazards = BigParamControl("enhanced hazards", "WrxCustomHazards",
+                              description="While the hazards are on, the high beams flash on every other blink.\n" +
+                                          "It works moving or stopped, and only with the hazards. High beams are never switched off.\n" +
+                                          "Each flash moves the high beam flap. Extended use can increase wear on it.")
     cross_traffic = BigParamControl("rear cross traffic", "WrxCrossTraffic",
                                     description="While you reverse, both blind spot icons flash together when the car detects " +
                                                 "traffic coming from either side.\n" +
