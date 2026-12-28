@@ -97,7 +97,7 @@ These are options in the **wrxPilot** menu. They are visual only and nothing is 
 
 An option in the **wrxPilot** menu, off by default. Stock openpilot never touches the car's lights, so this is a wrxPilot addition.
 
-- While the hazards are on, the high beams flash once in each gap where the turn signals are dark. It works moving or stopped.
+- While the hazards are on, the high beams flash once in every second gap where the turn signals are dark, starting with the first. It works moving or stopped.
 - It follows the car's own hazards. Both turn signals lit at once means hazards. A left or right signal alone does nothing.
 - High beams are never switched off. If auto high beams already has them on, they stay on.
 - **How it is limited:** the comma replaces EyeSight's auto high beam message only while the car reports both turn signals blinking. The Panda refuses it at any other time and passes EyeSight's own message through, so auto high beams work as normal without the hazards. This rule is ours and is not part of comma's safety model.
@@ -134,7 +134,7 @@ The software checks pass. On the road:
 - **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, switching LKAS off while cruise is set, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
 - **Switched on during those drives:** lead car speed, blind spot display, pause when signaling, the wrxPilot home screen and the after-drive card.
 - **Used on the road:** navigation, including the smaller bubble and a roundabout instruction on one 32 mile drive.
-- **Custom hazards, tried on the car:** parked and moving up to about 40 mph, with the low beams on. The car's own high beam flag confirmed 40 of 42 flashes, each within 0.03 seconds. The headlights click with each flash. Not tried in daylight or with the headlights off.
+- **Custom hazards, tried on the car:** parked and moving up to about 40 mph, with the low beams on. The car's own high beam flag confirmed 40 of 42 flashes, each within 0.03 seconds. The headlights click with each flash. That test flashed on every blink; the every-other-blink timing has only been tested on recordings. Not tried in daylight or with the headlights off.
 - **Driven twice:** the faster start in a slow turn, both at about 20 mph with the wheel over 20 degrees. The wheel followed the request with no fault and the driver reported both as smooth.
 - **Installed but not confirmed yet:** rear cross traffic, the "EyeSight Is Off" alerts, and every driving model except the default. Rear cross traffic has been switched on for six drives with over a minute in reverse, but nothing crossed behind the car, so its signal is still not confirmed. The models were built and timed on a parked comma four and replayed on recorded drives.
 - **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check and resume trip.
@@ -179,7 +179,7 @@ The software checks pass. On the road:
 - If the EyeSight camera cannot see, for example in snow, it turns cruise, lane keeping and pre-collision braking off. The comma shows "EyeSight Is Off". It can come back by itself during the drive.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
 - Lane changes need 20 mph.
-- Custom hazards needs the ignition on. The 2024 WRX Limited's headlights click with each flash, so they use a moving shutter for high beam. Each flash moves it once, and long use adds wear. Keep it for emergencies.
+- Custom hazards needs the ignition on. The 2024 WRX Limited's headlights click with each flash, so they use a moving shutter for high beam. Each flash moves it once, which is why it flashes on every other blink (about 45 times a minute). Long use still adds wear. Keep it for emergencies.
 - wrxPilot navigation and comma's navigation (alpha) share the screen, so turning one on turns the other off.
 
 ## Privacy
