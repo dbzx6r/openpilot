@@ -49,6 +49,7 @@ class Controls:
     self.wrx_release_last = 0
     self.wrx_lane_change_override = False
     self.blinker_pause = BlinkerPause()
+    self.custom_hazards = self.params.get_bool("WrxCustomHazards")
     self.blinker_pause.read_params(self.params)
     extra = ['selfdriveStateSP', 'pandaStates'] if self.wrx_mads else []
     self.sm = messaging.SubMaster(['lateralDelay', 'vehicleParameters', 'lateralTorqueParameters', 'modelV2', 'selfdriveState',
@@ -149,6 +150,7 @@ class Controls:
       if CC.wrxMadsMonoTime:
         CC.wrxMadsMonoTime = 0
         self.wrx_release_start = 0
+    CC.wrxHazardFlash = self.custom_hazards
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
 
     actuators = CC.actuators
@@ -286,6 +288,7 @@ class Controls:
   def params_thread(self, evt):
     while not evt.wait(0.5):
       self.blinker_pause.read_params(self.params)
+      self.custom_hazards = self.params.get_bool("WrxCustomHazards")
 
   def run(self):
     evt = threading.Event()

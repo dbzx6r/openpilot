@@ -213,7 +213,10 @@ class WrxPilotLayoutMici(NavScroller):
     self._model = BigButton("driving model", "", description="Try another model for reading the road, like sunnypilot's Chronos.\n" +
                                                              "If a model fails, wrxPilot goes back to comma's by itself.")
     self._model.set_click_callback(lambda: gui_app.push_widget(self._driving_model))
-    self._screens = (drive_card, TimeZoneButton())
+    hazards = BigParamControl("custom hazards", "WrxCustomHazards",
+                              description="While the hazards are on, the high beams flash each time the turn signals go dark.\n" +
+                                          "It works moving or stopped, and only with the hazards. High beams are never switched off.")
+    self._screens = (drive_card, hazards, TimeZoneButton())
     self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle())
     for option in self._options:
       option.set_enabled(lambda: self._navigation._checked)

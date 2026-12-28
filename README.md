@@ -92,6 +92,17 @@ These are options in the **wrxPilot** menu. They are visual only and nothing is 
 | After-drive card | For up to a minute after you park, shows a smoothness score, your speed and your route as a line of light. Tap the car on the home screen to see it again. The score is about comfort, not safety. It saves the route's shape without a map or location. | wrxPilot |
 | Time zone | Sets the clock for the greeting and arrival times. | wrxPilot |
 
+### Custom hazards
+
+An option in the **wrxPilot** menu, off by default. Stock openpilot never touches the car's lights, so this is a wrxPilot addition.
+
+- While the hazards are on, the high beams flash once in each gap where the turn signals are dark. It works moving or stopped.
+- It follows the car's own hazards. Both turn signals lit at once means hazards. A left or right signal alone does nothing.
+- High beams are never switched off. If auto high beams already has them on, they stay on.
+- **How it is limited:** the comma replaces EyeSight's auto high beam message only while the car reports both turn signals blinking. The Panda refuses it at any other time and passes EyeSight's own message through, so auto high beams work as normal without the hazards. This rule is ours and is not part of comma's safety model.
+- The flash is 0.25 s, timed from a recorded hazard test (0.33 s on, 0.33 s off).
+- At night the flashes can glare at oncoming drivers, and flashing high beams on the road is restricted in some places. Check your local rules.
+
 ### Navigation
 
 Navigation gives directions only. It never steers or changes lanes.
@@ -122,7 +133,7 @@ The software checks pass. On the road:
 - **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, switching LKAS off while cruise is set, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
 - **Switched on during those drives:** lead car speed, blind spot display, pause when signaling, the wrxPilot home screen and the after-drive card.
 - **Used on the road, newest changes not driven yet:** navigation. The roundabout icon and the smaller bubble came after the last navigated drive.
-- **Installed but not driven yet:** the faster start in a slow turn, the "EyeSight Is Off" alerts, and every driving model except the default. The models were built and timed on a parked comma four and replayed on recorded drives.
+- **Installed but not driven yet:** the faster start in a slow turn, the "EyeSight Is Off" alerts, and custom hazards, and every driving model except the default. Custom hazards has never been tried on a car, so it is not yet known whether the high beams follow the flash. The models were built and timed on a parked comma four and replayed on recorded drives.
 - **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check and resume trip.
 - **Driven for only a few seconds:** steering below 3 mph.
 - **2026 WRX tS:** recognized and driven on [TPNxl's fork](https://github.com/TPNxl/openpilot), which is stock openpilot with the WRX port and is what this fork is partly built on. MADS and the other additions here have not been driven on a 2026. Everything else in this list is from one 2024.
@@ -150,7 +161,7 @@ The software checks pass. On the road:
 | --- | --- |
 | `wrx-mads-dev` | Newest changes. Passes the software checks but may not have been driven. |
 | `wrx-mads` | Staging. Currently older than both, with MADS but without the menus and navigation. |
-| `master` | Release. Older than `wrx-mads-dev`: it does not have the tuned slow start with MADS, the driving model menu, the roundabout icon or the "EyeSight Is Off" alerts yet. |
+| `master` | Release. Older than `wrx-mads-dev`: it does not have the tuned slow start with MADS, the driving model menu, custom hazards, the roundabout icon or the "EyeSight Is Off" alerts yet. |
 | `stock` | comma's openpilot from December 9, 2026 plus the WRX port, and nothing else. No MADS, so skip steps 2 to 5. Not driven yet. |
 
 ## Limits
@@ -165,6 +176,7 @@ The software checks pass. On the road:
 - If the EyeSight camera cannot see, for example in snow, it turns cruise, lane keeping and pre-collision braking off. The comma shows "EyeSight Is Off". It can come back by itself during the drive.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
 - Lane changes need 20 mph.
+- Custom hazards needs the ignition on. If your headlights use a moving shutter for high beam, long use adds wear to it.
 - wrxPilot navigation and comma's navigation (alpha) share the screen, so turning one on turns the other off.
 
 ## Privacy
