@@ -125,7 +125,7 @@ Bugs we found in comma's own code and fixed here. Our own features are not liste
 
 | Bug in official openpilot | Fix here |
 |---|---|
-| At a roundabout, navigation points the way you enter, not the way you leave. That is usually a right turn. | Uses your exit. The turn bubble draws a roundabout with your way through it, or a plain roundabout when the exit is unknown. Not driven yet. |
+| At a roundabout, navigation points the way you enter, not the way you leave. That is usually a right turn. | Uses your exit. The turn bubble draws a roundabout with your way through it, or a plain roundabout when the exit is unknown. Shown on one navigated drive. |
 
 ### What has been tested
 
@@ -133,8 +133,10 @@ The software checks pass. On the road:
 
 - **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, switching LKAS off while cruise is set, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
 - **Switched on during those drives:** lead car speed, blind spot display, pause when signaling, the wrxPilot home screen and the after-drive card.
-- **Used on the road, newest changes not driven yet:** navigation. The roundabout icon and the smaller bubble came after the last navigated drive.
-- **Installed but not driven yet:** the faster start in a slow turn, the "EyeSight Is Off" alerts, and custom hazards, rear cross traffic, and every driving model except the default. No recorded drive has a detection while reversing, so the rear cross traffic signal is not confirmed on a car yet. Custom hazards has never been tried on a car, so it is not yet known whether the high beams follow the flash. The models were built and timed on a parked comma four and replayed on recorded drives.
+- **Used on the road:** navigation, including the smaller bubble and a roundabout instruction on one 32 mile drive.
+- **Custom hazards, tried on the car:** parked and moving up to about 40 mph, with the low beams on. The car's own high beam flag confirmed 40 of 42 flashes, each within 0.03 seconds. Not tried in daylight or with the headlights off.
+- **Driven twice:** the faster start in a slow turn, both at about 20 mph with the wheel over 20 degrees. The wheel followed the request with no fault.
+- **Installed but not confirmed yet:** rear cross traffic, the "EyeSight Is Off" alerts, and every driving model except the default. Rear cross traffic has been switched on for six drives with over a minute in reverse, but nothing crossed behind the car, so its signal is still not confirmed. The models were built and timed on a parked comma four and replayed on recorded drives.
 - **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check and resume trip.
 - **Driven for only a few seconds:** steering below 3 mph.
 - **2026 WRX tS:** recognized and driven on [TPNxl's fork](https://github.com/TPNxl/openpilot), which is stock openpilot with the WRX port and is what this fork is partly built on. MADS and the other additions here have not been driven on a 2026. Everything else in this list is from one 2024.
@@ -171,7 +173,7 @@ The software checks pass. On the road:
 - **Without MADS**, steering needs EyeSight cruise. It starts at 20 mph and drops out below 16 mph. MADS does not have this limit.
 - After you switch LKAS off, openpilot does not steer with EyeSight cruise either, even if you set cruise again. Switch LKAS on to get it back. With cruise set this needs 20 mph and a forward gear, the same as setting cruise. If LKAS was already off when you started the car, openpilot steers with cruise as usual, until you use the button.
 - The LKAS button rule, EyeSight cruise with LKAS on, and the nudge filter have been driven on many drives. Switching LKAS off while cruise is set has been driven too, but that drive's recording has not been reviewed.
-- The gentle start with the wheel near straight has been driven. The faster build-up for starts in a turn has only been tested on recordings.
+- The gentle start with the wheel near straight has been driven. The faster build-up for starts in a turn has been driven twice.
 - MADS waits while you turn the wheel, also right after you switch it on. Ease off and it steers shortly after. It does not need lane lines to start.
 - Steering stops in reverse, when any wheel does not report forward, and when you turn the wheel. If it stopped, it does not come back while you are still braking.
 - If the EyeSight camera cannot see, for example in snow, it turns cruise, lane keeping and pre-collision braking off. The comma shows "EyeSight Is Off". It can come back by itself during the drive.
