@@ -9,13 +9,13 @@ repository. It has been driven on one 2024 WRX. It has never run on a 2026.
 
 Every source build includes MADS, whether it comes from the launcher, the
 updater or `scons`. There is no build switch and no setting local to the
-checkout. The application version ends in `-C12-DEBUG-WRX-MADS`. A Panda
+checkout. The application version ends in `-C13-DEBUG-WRX-MADS`. A Panda
 image signed with `RELEASE=1` leaves MADS out, and the host then keeps the
 stock ACC steering. The body application and bootstubs are unchanged. The
 Panda application reserves two TX slots and sets up the timer even when
 the switch is off.
 
-The host offers MADS only with matching C12 firmware. With any older label it
+The host offers MADS only with matching C13 firmware. With any older label it
 keeps the stock ACC steering. C2 to C5 allowed steering for a limited time
 in parts of a shift. C6 replaced those timers with the rule under
 "Rolling forward counts as Drive". C7 also counted slowing below 3 mph as a
