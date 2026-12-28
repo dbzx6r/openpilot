@@ -134,8 +134,8 @@ The software checks pass. On the road:
 - **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, switching LKAS off while cruise is set, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
 - **Switched on during those drives:** lead car speed, blind spot display, pause when signaling, the wrxPilot home screen and the after-drive card.
 - **Used on the road:** navigation, including the smaller bubble and a roundabout instruction on one 32 mile drive.
-- **Custom hazards, tried on the car:** parked and moving up to about 40 mph, with the low beams on. The car's own high beam flag confirmed 40 of 42 flashes, each within 0.03 seconds. Not tried in daylight or with the headlights off.
-- **Driven twice:** the faster start in a slow turn, both at about 20 mph with the wheel over 20 degrees. The wheel followed the request with no fault.
+- **Custom hazards, tried on the car:** parked and moving up to about 40 mph, with the low beams on. The car's own high beam flag confirmed 40 of 42 flashes, each within 0.03 seconds. The headlights click with each flash. Not tried in daylight or with the headlights off.
+- **Driven twice:** the faster start in a slow turn, both at about 20 mph with the wheel over 20 degrees. The wheel followed the request with no fault and the driver reported both as smooth.
 - **Installed but not confirmed yet:** rear cross traffic, the "EyeSight Is Off" alerts, and every driving model except the default. Rear cross traffic has been switched on for six drives with over a minute in reverse, but nothing crossed behind the car, so its signal is still not confirmed. The models were built and timed on a parked comma four and replayed on recorded drives.
 - **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check and resume trip.
 - **Driven for only a few seconds:** steering below 3 mph.
@@ -179,7 +179,7 @@ The software checks pass. On the road:
 - If the EyeSight camera cannot see, for example in snow, it turns cruise, lane keeping and pre-collision braking off. The comma shows "EyeSight Is Off". It can come back by itself during the drive.
 - openpilot cannot cancel EyeSight cruise on a manual WRX. Cancel it with the brake or the cruise switch.
 - Lane changes need 20 mph.
-- Custom hazards needs the ignition on. If your headlights use a moving shutter for high beam, long use adds wear to it.
+- Custom hazards needs the ignition on. The 2024 WRX Limited's headlights click with each flash, so they use a moving shutter for high beam. Each flash moves it once, and long use adds wear. Keep it for emergencies.
 - wrxPilot navigation and comma's navigation (alpha) share the screen, so turning one on turns the other off.
 
 ## Privacy
