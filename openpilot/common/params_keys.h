@@ -167,6 +167,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"WrxMads", {PERSISTENT, BOOL, "0"}},
     {"WrxBestDrive", {PERSISTENT, INT, "0"}},
     {"WrxCarColor", {PERSISTENT, STRING, "ceramic white"}},
+    {"WrxCrossTraffic", {PERSISTENT, BOOL, "0"}},
     {"WrxCustomHazards", {PERSISTENT, BOOL, "0"}},
     {"WrxDriveCard", {PERSISTENT, BOOL, "0"}},
     {"WrxHome", {PERSISTENT, BOOL, "0"}},

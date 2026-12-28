@@ -3,6 +3,7 @@ import raylib_nb as rl
 from openpilot.selfdrive.modeld.model_list import DEFAULT_NAME, MODELS, DrivingModel, chosen_model, is_built
 from openpilot.selfdrive.navigation.address_search import ATTRIBUTION
 from openpilot.selfdrive.ui.mici.layouts.navigation import save_place
+from openpilot.selfdrive.ui.mici.layouts.settings.sunnypilot import has_blind_spot_monitor
 from openpilot.selfdrive.ui.mici.scenery.wrx import PAINTS
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, GreyBigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -216,7 +217,12 @@ class WrxPilotLayoutMici(NavScroller):
     hazards = BigParamControl("custom hazards", "WrxCustomHazards",
                               description="While the hazards are on, the high beams flash each time the turn signals go dark.\n" +
                                           "It works moving or stopped, and only with the hazards. High beams are never switched off.")
-    self._screens = (drive_card, hazards, TimeZoneButton())
+    cross_traffic = BigParamControl("rear cross traffic", "WrxCrossTraffic",
+                                    description="While you reverse, both blind spot icons flash together when the car detects " +
+                                                "traffic coming from either side.\n" +
+                                                "Needs a car with blind spot monitoring. Always check yourself.")
+    cross_traffic.set_enabled(has_blind_spot_monitor)
+    self._screens = (drive_card, hazards, cross_traffic, TimeZoneButton())
     self._options = (PlaceButton("home", "NavHome"), PlaceButton("work", "NavWork"), DirectionsToggle())
     for option in self._options:
       option.set_enabled(lambda: self._navigation._checked)

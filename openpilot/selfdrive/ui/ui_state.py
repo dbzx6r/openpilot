@@ -98,6 +98,7 @@ class UIState:
     self.nav_destination: dict | None = self.params.get("NavDestination")
     self.nav_destination_set: bool = self.nav_destination is not None
     self.blind_spot: bool = self.params.get_bool("BlindSpot")
+    self.cross_traffic: bool = self.params.get_bool("WrxCrossTraffic")
     self.lead_speed: bool = self.params.get_bool("LeadCarSpeed")
     self.lead_gap: bool = self.params.get_bool("LeadCarGap")
     self.wrx_home: bool = self.params.get_bool("WrxHome")
@@ -290,6 +291,7 @@ class UIState:
     self.nav_destination = self.params.get("NavDestination")
     self.nav_destination_set = self.nav_destination is not None
     self.blind_spot = self.params.get_bool("BlindSpot")
+    self.cross_traffic = self.params.get_bool("WrxCrossTraffic")
     self.lead_speed = self.params.get_bool("LeadCarSpeed")
     self.lead_gap = self.params.get_bool("LeadCarGap")
     self.wrx_home = self.params.get_bool("WrxHome")

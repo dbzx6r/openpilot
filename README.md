@@ -57,6 +57,7 @@ The tuned values are engineering choices based on recordings from one 2024 WRX, 
 | Lead car speed | Shows the speed of the car ahead with a pointer to it. The WRX estimates it from the camera. | sunnypilot, adapted |
 | Seconds behind | Shows how many seconds you are behind the car ahead. Works alone or next to its speed. | sunnypilot, adapted |
 | Blind spot display | Shows the car's own blind spot detections. | sunnypilot, adapted |
+| Rear cross traffic | While you reverse, both blind spot icons flash together when the car's rear radar reports traffic coming from either side. It is in the wrxPilot menu, works with the blind spot display on or off, and is display only. | wrxPilot |
 | Green light alert | Chimes when you are stopped with no car ahead and the camera model expects to go. It is a guess, not a light detector. | sunnypilot, adapted |
 | Lead car alert | Chimes when you are stopped and the car ahead drives away. | sunnypilot, adapted |
 | Quiet mode | Mutes the engage, disengage and can't engage sounds. Every warning still plays. | sunnypilot, adapted |
@@ -133,7 +134,7 @@ The software checks pass. On the road:
 - **Driven on a 2024 WRX, over many drives:** MADS with and without EyeSight cruise, steering through shifts and while braking, the LKAS button for MADS, switching LKAS off while cruise is set, the hidden EyeSight nudge, the gentle start with the wheel near straight, and the steering timing fix.
 - **Switched on during those drives:** lead car speed, blind spot display, pause when signaling, the wrxPilot home screen and the after-drive card.
 - **Used on the road, newest changes not driven yet:** navigation. The roundabout icon and the smaller bubble came after the last navigated drive.
-- **Installed but not driven yet:** the faster start in a slow turn, the "EyeSight Is Off" alerts, and custom hazards, and every driving model except the default. Custom hazards has never been tried on a car, so it is not yet known whether the high beams follow the flash. The models were built and timed on a parked comma four and replayed on recorded drives.
+- **Installed but not driven yet:** the faster start in a slow turn, the "EyeSight Is Off" alerts, and custom hazards, rear cross traffic, and every driving model except the default. No recorded drive has a detection while reversing, so the rear cross traffic signal is not confirmed on a car yet. Custom hazards has never been tried on a car, so it is not yet known whether the high beams follow the flash. The models were built and timed on a parked comma four and replayed on recorded drives.
 - **Not confirmed on the road yet:** seconds behind, green light alert, lead car alert, quiet mode, the road edge check and resume trip.
 - **Driven for only a few seconds:** steering below 3 mph.
 - **2026 WRX tS:** recognized and driven on [TPNxl's fork](https://github.com/TPNxl/openpilot), which is stock openpilot with the WRX port and is what this fork is partly built on. MADS and the other additions here have not been driven on a 2026. Everything else in this list is from one 2024.
@@ -161,7 +162,7 @@ The software checks pass. On the road:
 | --- | --- |
 | `wrx-mads-dev` | Newest changes. Passes the software checks but may not have been driven. |
 | `wrx-mads` | Staging. Currently older than both, with MADS but without the menus and navigation. |
-| `master` | Release. Older than `wrx-mads-dev`: it does not have the tuned slow start with MADS, the driving model menu, custom hazards, the roundabout icon or the "EyeSight Is Off" alerts yet. |
+| `master` | Release. Older than `wrx-mads-dev`: it does not have the tuned slow start with MADS, the driving model menu, custom hazards, rear cross traffic, the roundabout icon or the "EyeSight Is Off" alerts yet. |
 | `stock` | comma's openpilot from December 9, 2026 plus the WRX port, and nothing else. No MADS, so skip steps 2 to 5. Not driven yet. |
 
 ## Limits
